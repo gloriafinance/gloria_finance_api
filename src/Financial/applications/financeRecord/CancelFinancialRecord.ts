@@ -17,16 +17,14 @@ import {
   type DatabaseTransactionContext,
 } from "@/Shared/adapter/DatabaseTransaction.adapter"
 import { DateBR } from "@/Shared/helpers"
-import type {
-  IAvailabilityAccountRepository,
-  IFinancialRecordRepository,
-} from "@/Financial/domain/interfaces"
+import type { IFinancialRecordRepository } from "@/Financial/domain/interfaces"
 import { GenericException } from "@/Shared/domain"
 import { type IQueueService, QueueName } from "@/package/queue/domain"
 import { FinancialMonthValidator } from "@/ConsolidatedFinancial/applications"
 import { DispatchUpdateAvailabilityAccountBalance } from "@/Financial/applications/dispatchers/DispatchUpdateAvailabilityAccountBalance"
 import { DispatchUpdateCostCenterMaster } from "@/Financial/applications/dispatchers/DispatchUpdateCostCenterMaster"
 import { UpdateFinancialRecord } from "@/Financial/applications/financeRecord/UpdateFinancialRecord"
+import type { IAvailabilityAccountRepository } from "@/FinanceConfig/domain"
 
 type CancellationSideEffects = {
   availabilityAccount: AvailabilityAccount
