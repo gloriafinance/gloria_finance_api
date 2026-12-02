@@ -169,6 +169,12 @@ CI compara el resultado del pull request con su rama base y, antes de desplegar,
 compara `main` con la revisión anterior. `bun run typecheck:strict` muestra todos
 los errores, incluida la deuda existente, y falla si queda alguno.
 
+La revisión base no siempre existe en el clon (historial reescrito con force-push,
+checkout superficial o `github.event.before` vacío en el primer push): en ese caso
+el script intenta traerla con `git fetch origin <ref>` y, si el remoto tampoco la
+sirve, compara contra `origin/main` avisándolo en el log. Un argumento vacío usa
+`origin/main`.
+
 ## Convenciones de commits (Conventional Commits)
 
 Usamos **Conventional Commits** para mantener un historial consistente y facilitar automatizaciones (releases, changelog, etc.).

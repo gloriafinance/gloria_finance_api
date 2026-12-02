@@ -104,15 +104,22 @@ export class ProcessRecurringPaymentBankingUpdate {
       transfer.externalReference
     )
     const payment = recurring.getCurrentPayment()
-    if (!payment)
+    if (!payment) {
+      this.logger.error("RECURRING_PAYMENT_BANKING_REFERENCE_MISMATCH", event)
       throw new PaymentError("RECURRING_PAYMENT_BANKING_REFERENCE_MISMATCH")
+    }
+
     if (Math.round(payment.amount * 100) !== transfer.amountInCents) {
+      this.logger.error("RECURRING_PAYMENT_BANKING_REFERENCE_MISMATCH", event)
       throw new PaymentError("RECURRING_PAYMENT_BANKING_REFERENCE_MISMATCH")
     }
     if (transfer.status === "DONE") {
       const paymentDate = new Date(event.occurredAt)
-      if (Number.isNaN(paymentDate.getTime()))
+      if (Number.isNaN(paymentDate.getTime())) {
+        this.logger.error("RECURRING_PAYMENT_BANKING_REFERENCE_MISMATCH", event)
         throw new PaymentError("RECURRING_PAYMENT_BANKING_REFERENCE_MISMATCH")
+      }
+
       await this.recordConfirmed(
         recurring,
         payment,
@@ -162,14 +169,24 @@ export class ProcessRecurringPaymentBankingUpdate {
       bill.externalReference
     )
     const payment = recurring.getCurrentPayment()
-    if (!payment)
+    if (!payment) {
+      this.logger.error(
+        "RECURRING_PAYMENT_BANKING_REFERENCE_MISMATCH processBill",
+        event
+      )
       throw new PaymentError("RECURRING_PAYMENT_BANKING_REFERENCE_MISMATCH")
+    }
     if (bill.status === "PAID") {
       const paymentDate = bill.paymentDate
         ? new Date(bill.paymentDate)
         : new Date(event.occurredAt)
-      if (Number.isNaN(paymentDate.getTime()))
+      if (Number.isNaN(paymentDate.getTime())) {
+        this.logger.error(
+          "RECURRING_PAYMENT_BANKING_REFERENCE_MISMATCH processBill",
+          event
+        )
         throw new PaymentError("RECURRING_PAYMENT_BANKING_REFERENCE_MISMATCH")
+      }
       await this.recordConfirmed(
         recurring,
         // The billed amount is authoritative: a reservation that declared another
@@ -202,18 +219,22 @@ export class ProcessRecurringPaymentBankingUpdate {
   ) {
     const recurring = await this.recurringRepository.one({
       "currentPayment.externalReference": externalReference,
+      churchId: externalAccountId,
     })
+
     const payment = recurring?.getCurrentPayment()
     if (
       !recurring ||
       !payment ||
-      recurring.getChurchId() !== externalAccountId ||
       externalReference !==
         recurringPaymentExternalReference(
           recurring.getRecurringPaymentId(),
           payment.competence
         )
     ) {
+      this.logger.error(
+        `RECURRING_PAYMENT_BANKING_REFERENCE_MISMATCH; externalAccountId: ${externalAccountId}, externalAccountId: ${externalAccountId} `
+      )
       throw new PaymentError("RECURRING_PAYMENT_BANKING_REFERENCE_MISMATCH")
     }
     return recurring

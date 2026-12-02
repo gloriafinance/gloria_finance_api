@@ -10,7 +10,8 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
 const root = realpathSync(resolve(import.meta.dir, ".."))
-const baseRef = process.argv[2] ?? "origin/main"
+const baseRef = process.argv[2]?.trim() || "origin/main"
+const fallbackRefs = ["origin/main", "origin/HEAD", "HEAD"]
 const diagnosticHeader = /^.+\(\d+,\d+\): error TS\d+: /
 const decoder = new TextDecoder()
 
@@ -22,6 +23,49 @@ function run(command: string[], cwd: string, input?: Uint8Array) {
     )
   }
   return result.stdout
+}
+
+function tryResolve(ref: string): string | undefined {
+  const result = Bun.spawnSync(
+    [
+      "git",
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      "--end-of-options",
+      `${ref}^{commit}`,
+    ],
+    { cwd: root }
+  )
+  return result.success ? decoder.decode(result.stdout).trim() : undefined
+}
+
+/**
+ * CI may hand over a commit that the local clone cannot see: force-pushed
+ * history, a shallow checkout, or an empty `github.event.before` on the first
+ * push. Fetch it when the remote still serves it, then fall back to the
+ * branch the check compares against by default.
+ */
+function resolveBase(ref: string): { commit: string; label: string } {
+  let commit = tryResolve(ref)
+  if (
+    !commit &&
+    Bun.spawnSync(["git", "fetch", "--no-tags", "--quiet", "origin", ref], {
+      cwd: root,
+    }).success
+  ) {
+    commit = tryResolve(ref) ?? tryResolve("FETCH_HEAD")
+  }
+  if (commit) return { commit, label: ref }
+
+  for (const fallback of fallbackRefs) {
+    const fallbackCommit = tryResolve(fallback)
+    if (fallbackCommit) return { commit: fallbackCommit, label: fallback }
+  }
+  throw new Error(
+    `git cannot resolve the base revision "${ref}" nor any of ${fallbackRefs.join(", ")}. ` +
+      "Fetch the base branch (git fetch origin main) or pass one explicitly."
+  )
 }
 
 function collectDiagnostics(cwd: string): string[] {
@@ -86,20 +130,12 @@ const current = collectDiagnostics(root)
 if (current.length === 0) {
   console.log("TypeScript: no errors.")
 } else {
-  const base = decoder
-    .decode(
-      run(
-        [
-          "git",
-          "rev-parse",
-          "--verify",
-          "--end-of-options",
-          `${baseRef}^{commit}`,
-        ],
-        root
-      )
+  const { commit: base, label: baseLabel } = resolveBase(baseRef)
+  if (baseLabel !== baseRef) {
+    console.warn(
+      `TypeScript: base revision "${baseRef}" is not available in this clone; comparing against "${baseLabel}" instead.`
     )
-    .trim()
+  }
   const baselineDir = mkdtempSync(
     join(realpathSync(tmpdir()), "gloria-typecheck-")
   )
@@ -141,12 +177,12 @@ if (current.length === 0) {
 
     if (regressions.length) {
       console.error(
-        `TypeScript: ${regressions.length} new errors against ${baseRef}.\n${regressions.join("\n")}`
+        `TypeScript: ${regressions.length} new errors against ${baseLabel}.\n${regressions.join("\n")}`
       )
       process.exitCode = 1
     } else {
       console.log(
-        `TypeScript: no new errors against ${baseRef} (${current.length} existing, ${baseline.length} in base).`
+        `TypeScript: no new errors against ${baseLabel} (${current.length} existing, ${baseline.length} in base).`
       )
     }
   } finally {
