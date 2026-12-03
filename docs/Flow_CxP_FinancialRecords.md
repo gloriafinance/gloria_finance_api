@@ -49,6 +49,8 @@ El tesorero aprueba y paga la factura desde el módulo CxP.
   redondeos de centavos) o cuando el saldo pendiente llega a cero.
 - Todo el dinero se calcula en centavos: pagar `333,33 + 333,33 + 333,34` sobre una NF de `1.000,00` liquida la cuenta
   exactamente.
+- Los importes de pago con más de dos decimales (`99,999`) se rechazan con `422`; no se redondean, porque el valor
+  aplicado a la parcela dejaría de coincidir con el movimiento registrado en `financial_records`.
 
 ### Acción sobre `financial_records`
 

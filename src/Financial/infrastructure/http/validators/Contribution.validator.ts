@@ -1,5 +1,6 @@
 import { Validator } from "node-input-validator"
-import { HttpStatus } from "@/Shared/domain"
+import { HttpStatus, hasCentPrecision } from "@/Shared/domain"
+import { centPrecisionError } from "@/Shared/infrastructure/http/validators/centPrecision"
 import { Logger } from "@/Shared/adapter"
 import type {
   NextFunction,
@@ -35,6 +36,12 @@ export default async (
 
   if (!matched) {
     return res.status(HttpStatus.UNPROCESSABLE_ENTITY).send(v.errors)
+  }
+
+  if (!hasCentPrecision(Number(payload.amount))) {
+    return res
+      .status(HttpStatus.UNPROCESSABLE_ENTITY)
+      .send(centPrecisionError("amount"))
   }
 
   next()

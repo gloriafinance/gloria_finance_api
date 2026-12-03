@@ -1,5 +1,5 @@
 import { PayInstallment } from "@/Shared/applications"
-import { InstallmentsStatus } from "@/Shared/domain"
+import { InstallmentsStatus, InvalidPaymentAmount } from "@/Shared/domain"
 
 describe("PayInstallment", () => {
   const logger = {
@@ -83,5 +83,23 @@ describe("PayInstallment", () => {
     expect(installment.amountPaid).toBe(333.34)
     expect(installment.amountPending).toBe(0)
     expect(installment.status).toBe(InstallmentsStatus.PAID)
+  })
+
+  it("should reject an amount with sub-cent decimals instead of rounding it", () => {
+    const installment = {
+      installmentId: "inst-5",
+      amount: 100,
+      amountPaid: 0,
+      amountPending: 100,
+      status: InstallmentsStatus.PENDING,
+      dueDate: new Date(),
+    }
+
+    expect(() => PayInstallment(installment, 99.999, logger)).toThrow(
+      InvalidPaymentAmount
+    )
+    expect(installment.amountPaid).toBe(0)
+    expect(installment.amountPending).toBe(100)
+    expect(installment.status).toBe(InstallmentsStatus.PENDING)
   })
 })

@@ -12,3 +12,20 @@ export const toCents = (amount: number): number =>
 
 /** Converts integer cents back to a two-decimal monetary amount. */
 export const fromCents = (cents: number): number => cents / CENTS_PER_UNIT
+
+/**
+ * Whether an amount is already expressed in cents (at most two decimals).
+ *
+ * Amounts with sub-cent decimals (99.999) must be rejected instead of
+ * rounded: rounding them would settle an installment for more money than the
+ * amount recorded in the financial ledger.
+ */
+export const hasCentPrecision = (amount: number): boolean => {
+  if (!Number.isFinite(amount)) {
+    return false
+  }
+
+  const cents = amount * CENTS_PER_UNIT
+
+  return Math.abs(cents - Math.round(cents)) < 1e-9
+}

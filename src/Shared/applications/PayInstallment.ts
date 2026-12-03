@@ -1,7 +1,9 @@
 import {
   type Installments,
   InstallmentsStatus,
+  InvalidPaymentAmount,
   fromCents,
+  hasCentPrecision,
   toCents,
 } from "@/Shared/domain"
 import { DateBR } from "@/Shared/helpers"
@@ -11,6 +13,10 @@ export const PayInstallment = (
   amountTransferred: number,
   logger: any
 ): number => {
+  if (!hasCentPrecision(amountTransferred)) {
+    throw new InvalidPaymentAmount(amountTransferred)
+  }
+
   if (installment.status === InstallmentsStatus.PAID) {
     installment.paymentDate = installment.paymentDate ?? DateBR()
     logger.debug(`Installment ${installment.installmentId} already paid`)
