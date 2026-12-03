@@ -1,4 +1,9 @@
-import { type Installments, InstallmentsStatus } from "@/Shared/domain"
+import {
+  type Installments,
+  InstallmentsStatus,
+  fromCents,
+  toCents,
+} from "@/Shared/domain"
 import { DateBR } from "@/Shared/helpers"
 
 export const PayInstallment = (
@@ -16,20 +21,21 @@ export const PayInstallment = (
     `Installment ${installment.installmentId} is was ${installment.status!.toLowerCase()} payment`
   )
 
-  const amountPending = installment.amountPending ?? installment.amount
-  const amountPaid = installment.amountPaid ?? 0
-  const amountApplied = Math.min(amountTransferred, amountPending)
+  const pendingCents = toCents(installment.amountPending ?? installment.amount)
+  const paidCents = toCents(installment.amountPaid ?? 0)
+  const transferredCents = toCents(amountTransferred)
+  const appliedCents = Math.min(transferredCents, pendingCents)
 
   installment.status =
-    amountApplied === amountPending
+    appliedCents === pendingCents
       ? InstallmentsStatus.PAID
       : InstallmentsStatus.PARTIAL
 
   installment.paymentDate = DateBR()
-  installment.amountPending = amountPending - amountApplied
-  installment.amountPaid = amountPaid + amountApplied
+  installment.amountPending = fromCents(pendingCents - appliedCents)
+  installment.amountPaid = fromCents(paidCents + appliedCents)
 
   logger.info(`Installment ${installment.installmentId} updated`, installment)
 
-  return amountTransferred - amountApplied
+  return fromCents(transferredCents - appliedCents)
 }

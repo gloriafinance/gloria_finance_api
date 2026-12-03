@@ -10,6 +10,8 @@ import {
   type Installments,
   InstallmentsStatus,
   PaymentAmountExceedsPending,
+  fromCents,
+  toCents,
 } from "@/Shared/domain"
 import {
   AggregateRoot,
@@ -204,12 +206,15 @@ export class AccountReceivable extends AggregateRoot {
   }
 
   updateAmount(amountPaid: AmountValue) {
-    if (amountPaid.getValue() > this.amountPending) {
+    const paidCents = toCents(amountPaid.getValue())
+    const pendingCents = toCents(this.amountPending)
+
+    if (paidCents > pendingCents) {
       throw new PaymentAmountExceedsPending()
     }
 
-    this.amountPaid += amountPaid.getValue()
-    this.amountPending -= amountPaid.getValue()
+    this.amountPaid = fromCents(toCents(this.amountPaid) + paidCents)
+    this.amountPending = fromCents(pendingCents - paidCents)
 
     if (this.amountPending === 0) {
       this.status = AccountsReceivableStatus.PAID

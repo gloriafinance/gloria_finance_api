@@ -9,6 +9,7 @@ export { PaymentAmountExceedsPending } from "./exceptions/PaymentAmountExceedsPe
 
 export { StringValue } from "./value-object/StringValue"
 export { AmountValue } from "./value-object/AmountValue"
+export { toCents, fromCents } from "./money/Money"
 
 export { HttpStatus } from "./enums/HttpStatus.enum"
 export { InstallmentsStatus } from "./enums/InstallmentsStatus.enum"

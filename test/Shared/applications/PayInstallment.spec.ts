@@ -65,4 +65,23 @@ describe("PayInstallment", () => {
     expect(installment.status).toBe(InstallmentsStatus.PAID)
     expect(logger.debug).toHaveBeenCalledWith("Installment inst-3 already paid")
   })
+
+  it("should settle the installment exactly when partial payments add up to a cent-based amount", () => {
+    const installment = {
+      installmentId: "inst-4",
+      amount: 333.34,
+      amountPaid: 0,
+      amountPending: 333.34,
+      status: InstallmentsStatus.PENDING,
+      dueDate: new Date(),
+    }
+
+    PayInstallment(installment, 300.01, logger)
+    const remaining = PayInstallment(installment, 33.33, logger)
+
+    expect(remaining).toBe(0)
+    expect(installment.amountPaid).toBe(333.34)
+    expect(installment.amountPending).toBe(0)
+    expect(installment.status).toBe(InstallmentsStatus.PAID)
+  })
 })
