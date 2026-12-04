@@ -3,6 +3,8 @@ import {
   type Installments,
   InstallmentsStatus,
   PaymentAmountExceedsPending,
+  fromCents,
+  toCents,
 } from "@/Shared/domain"
 import { DateBR } from "@/Shared/helpers"
 import { IdentifyEntity } from "@/Shared/adapter"
@@ -381,23 +383,43 @@ export class AccountPayable extends AggregateRoot {
   }
 
   updateAmount(amountPaid: AmountValue) {
-    if (amountPaid.getValue() > this.amountPending) {
+    const paidCents = toCents(amountPaid.getValue())
+    const pendingCents = toCents(this.amountPending)
+
+    // Con cronograma de parcelas el tope del pago lo define el cronograma:
+    // PayInstallment ya rechaza cualquier sobrante antes de llegar aquí.
+    if (this.installments.length === 0 && paidCents > pendingCents) {
       throw new PaymentAmountExceedsPending()
     }
 
-    this.amountPaid += amountPaid.getValue()
-    this.amountPending -= amountPaid.getValue()
+    this.amountPaid = fromCents(toCents(this.amountPaid) + paidCents)
+    this.amountPending = fromCents(Math.max(pendingCents - paidCents, 0))
 
-    if (this.amountPending <= 0) {
-      this.status = AccountPayableStatus.PAID
-      this.amountPending = 0
-    } else if (this.amountPending < this.amountTotal) {
-      this.status = AccountPayableStatus.PARTIAL
-    } else {
-      this.status = AccountPayableStatus.PENDING
-    }
+    this.reconcileStatus()
 
     this.updatedAt = DateBR()
+  }
+
+  /**
+   * El cronograma de parcelas es la fuente de verdad del saldo: si no queda
+   * ninguna parcela pendiente, la cuenta está liquidada aunque el acumulador
+   * arrastre una diferencia por pagos históricos.
+   */
+  private reconcileStatus() {
+    const allInstallmentsPaid =
+      this.installments.length > 0 &&
+      this.installments.every((i) => i.status === InstallmentsStatus.PAID)
+
+    if (this.amountPending <= 0 || allInstallmentsPaid) {
+      this.amountPending = 0
+      this.status = AccountPayableStatus.PAID
+      return
+    }
+
+    this.status =
+      this.amountPaid > 0
+        ? AccountPayableStatus.PARTIAL
+        : AccountPayableStatus.PENDING
   }
 
   getAmountPending() {

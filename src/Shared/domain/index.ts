@@ -6,9 +6,11 @@ export { GenericException } from "./exceptions/generic-exception"
 export { InvalidProfilePhotoContent } from "./exceptions/InvalidProfilePhotoContent.exception"
 export { InvalidArgumentError } from "./exceptions/invalid-argument-error"
 export { PaymentAmountExceedsPending } from "./exceptions/PaymentAmountExceedsPending.exception"
+export { InvalidPaymentAmount } from "./exceptions/InvalidPaymentAmount.exception"
 
 export { StringValue } from "./value-object/StringValue"
 export { AmountValue } from "./value-object/AmountValue"
+export { toCents, fromCents, hasCentPrecision } from "./money/Money"
 
 export { HttpStatus } from "./enums/HttpStatus.enum"
 export { InstallmentsStatus } from "./enums/InstallmentsStatus.enum"

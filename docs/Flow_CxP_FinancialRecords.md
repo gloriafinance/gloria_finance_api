@@ -41,6 +41,17 @@ El usuario crea una obligación (factura, proveedor, gasto futuro). JSON Básico
 El tesorero aprueba y paga la factura desde el módulo CxP.  
 `accounts_payable.status` pasa a `PAID`.
 
+📌 **Regla de liquidación:**
+
+- Cada pago se aplica a una o más parcelas del cronograma (`installments`).
+- Mientras quede alguna parcela pendiente la cuenta queda `PARTIAL`.
+- La cuenta pasa a `PAID` y `amountPending = 0` cuando se paga la última parcela del cronograma (sin importar
+  redondeos de centavos) o cuando el saldo pendiente llega a cero.
+- Todo el dinero se calcula en centavos: pagar `333,33 + 333,33 + 333,34` sobre una NF de `1.000,00` liquida la cuenta
+  exactamente.
+- Los importes de pago con más de dos decimales (`99,999`) se rechazan con `422`; no se redondean, porque el valor
+  aplicado a la parcela dejaría de coincidir con el movimiento registrado en `financial_records`.
+
 ### Acción sobre `financial_records`
 
 El sistema genera un registro financiero por el pago realizado:
