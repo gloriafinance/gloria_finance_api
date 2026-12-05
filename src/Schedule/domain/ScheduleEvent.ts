@@ -20,8 +20,6 @@ import type {
 
 const TITLE_MAX_LENGTH = 150
 const DESCRIPTION_MAX_LENGTH = 1000
-const SPECIAL_PARTICIPATION_MAX_LENGTH = 500
-const ROLE_MAX_LENGTH = 60
 
 const ALLOWED_STATUS_TRANSITIONS: Record<
   ScheduleEventStatus,
@@ -55,7 +53,6 @@ type CreateScheduleEventParams = {
   location: ScheduleLocationDTO
   director: SchedulePersonRefDTO
   preacher?: SchedulePersonRefDTO
-  specialParticipation?: string
   teams: ScheduleTeamDTO[]
   visibility: ScheduleEventVisibility
   createdByUserId: string
@@ -89,7 +86,6 @@ export class ScheduleEvent extends AggregateRoot {
   private location: ScheduleLocationDTO
   private director: SchedulePersonRefDTO
   private preacher?: SchedulePersonRefDTO
-  private specialParticipation?: string
   private teams: ScheduleTeamDTO[]
   private visibility: ScheduleEventVisibility
   private status: ScheduleEventStatus
@@ -123,11 +119,6 @@ export class ScheduleEvent extends AggregateRoot {
       params.preacher,
       "preacher",
       false
-    )
-    event.specialParticipation = ScheduleEvent.normalizeOptionalText(
-      params.specialParticipation,
-      "specialParticipation",
-      SPECIAL_PARTICIPATION_MAX_LENGTH
     )
     event.teams = ScheduleEvent.normalizeTeams(params.teams)
     event.visibility = ScheduleEvent.requireVisibility(params.visibility)
@@ -176,11 +167,6 @@ export class ScheduleEvent extends AggregateRoot {
       "preacher",
       false
     )
-    event.specialParticipation = ScheduleEvent.normalizeOptionalText(
-      plainData?.specialParticipation,
-      "specialParticipation",
-      SPECIAL_PARTICIPATION_MAX_LENGTH
-    )
     event.teams = ScheduleEvent.normalizeTeams(plainData?.teams)
     event.visibility = ScheduleEvent.requireVisibility(plainData?.visibility)
     event.status = ScheduleEvent.requireStatus(plainData?.status)
@@ -226,11 +212,6 @@ export class ScheduleEvent extends AggregateRoot {
       params.preacher,
       "preacher",
       false
-    )
-    this.specialParticipation = ScheduleEvent.normalizeOptionalText(
-      params.specialParticipation,
-      "specialParticipation",
-      SPECIAL_PARTICIPATION_MAX_LENGTH
     )
     this.teams = ScheduleEvent.normalizeTeams(params.teams)
     this.visibility = ScheduleEvent.requireVisibility(params.visibility)
@@ -298,10 +279,6 @@ export class ScheduleEvent extends AggregateRoot {
     return this.preacher
   }
 
-  getSpecialParticipation(): string | undefined {
-    return this.specialParticipation
-  }
-
   getTeams(): ScheduleTeamDTO[] {
     return this.teams
   }
@@ -343,7 +320,6 @@ export class ScheduleEvent extends AggregateRoot {
       location: this.location,
       director: this.director,
       preacher: this.preacher,
-      specialParticipation: this.specialParticipation,
       teams: this.teams,
       visibility: this.visibility,
       status: this.status,
@@ -457,11 +433,6 @@ export class ScheduleEvent extends AggregateRoot {
     const location = value as Record<string, unknown>
     return {
       name: ScheduleEvent.requireString(location.name, "location.name"),
-      address: ScheduleEvent.normalizeOptionalText(
-        location.address,
-        "location.address",
-        300
-      ),
     }
   }
 
@@ -550,15 +521,6 @@ export class ScheduleEvent extends AggregateRoot {
 
       const participant = participantValue as Record<string, unknown>
 
-      if (
-        participant.confirmed !== undefined &&
-        typeof participant.confirmed !== "boolean"
-      ) {
-        throw new InvalidScheduleEvent(
-          `teams[${teamIndex}].participants[${participantIndex}].confirmed must be a boolean`
-        )
-      }
-
       const name = ScheduleEvent.requireString(
         participant.name,
         `teams[${teamIndex}].participants[${participantIndex}].name`
@@ -567,11 +529,6 @@ export class ScheduleEvent extends AggregateRoot {
         participant.memberId === undefined || participant.memberId === null
           ? undefined
           : String(participant.memberId).trim() || undefined
-      const role = ScheduleEvent.normalizeOptionalText(
-        participant.role,
-        `teams[${teamIndex}].participants[${participantIndex}].role`,
-        ROLE_MAX_LENGTH
-      )
       const key = memberId ?? `guest:${name.toLowerCase()}`
       if (seen.has(key)) {
         throw new InvalidScheduleEvent(
@@ -583,8 +540,6 @@ export class ScheduleEvent extends AggregateRoot {
       return {
         memberId,
         name,
-        role,
-        confirmed: participant.confirmed === true,
       }
     })
   }

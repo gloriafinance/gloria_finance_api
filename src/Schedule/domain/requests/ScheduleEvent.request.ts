@@ -19,7 +19,6 @@ export type CreateScheduleEventBody = {
   location: ScheduleLocationDTO
   director: SchedulePersonRefDTO
   preacher?: SchedulePersonRefDTO
-  specialParticipation?: string
   teams: ScheduleTeamDTO[]
   visibility: ScheduleEventVisibility
 }
@@ -39,7 +38,6 @@ export type UpdateScheduleEventBody = {
   location: ScheduleLocationDTO
   director: SchedulePersonRefDTO
   preacher?: SchedulePersonRefDTO
-  specialParticipation?: string
   teams: ScheduleTeamDTO[]
   visibility: ScheduleEventVisibility
 }

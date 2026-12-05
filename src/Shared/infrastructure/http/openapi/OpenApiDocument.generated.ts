@@ -12004,9 +12004,6 @@ export const openApiDocument = {
                       name: {
                         type: "string",
                       },
-                      address: {
-                        type: "string",
-                      },
                     },
                     required: ["name"],
                     additionalProperties: false,
@@ -12026,9 +12023,6 @@ export const openApiDocument = {
                   },
                   preacher: {
                     description: "TypeScript type: SchedulePersonRefDTO",
-                  },
-                  specialParticipation: {
-                    type: "string",
                   },
                   teams: {
                     type: "array",
@@ -12051,12 +12045,6 @@ export const openApiDocument = {
                               },
                               name: {
                                 type: "string",
-                              },
-                              role: {
-                                type: "string",
-                              },
-                              confirmed: {
-                                type: "boolean",
                               },
                             },
                             required: ["name"],
@@ -12117,7 +12105,6 @@ export const openApiDocument = {
                       timezone: "2026-01-01T00:00:00.000Z",
                       location: {
                         name: "Gloria Finance",
-                        address: "Gloria Finance",
                       },
                       director: {
                         memberId: "00000000-0000-0000-0000-000000000001",
@@ -12127,7 +12114,6 @@ export const openApiDocument = {
                         memberId: "00000000-0000-0000-0000-000000000001",
                         name: "Gloria Finance",
                       },
-                      specialParticipation: "Gloria Finance",
                       teams: [
                         {
                           departmentId: "00000000-0000-0000-0000-000000000001",
@@ -12136,8 +12122,6 @@ export const openApiDocument = {
                             {
                               memberId: "00000000-0000-0000-0000-000000000001",
                               name: "Gloria Finance",
-                              role: "Gloria Finance",
-                              confirmed: true,
                             },
                           ],
                         },
@@ -12213,7 +12197,6 @@ export const openApiDocument = {
                       timezone: "2026-01-01T00:00:00.000Z",
                       location: {
                         name: "Gloria Finance",
-                        address: "Gloria Finance",
                       },
                       director: {
                         memberId: "00000000-0000-0000-0000-000000000001",
@@ -12223,7 +12206,6 @@ export const openApiDocument = {
                         memberId: "00000000-0000-0000-0000-000000000001",
                         name: "Gloria Finance",
                       },
-                      specialParticipation: "Gloria Finance",
                       teams: [
                         {
                           departmentId: "00000000-0000-0000-0000-000000000001",
@@ -12232,8 +12214,6 @@ export const openApiDocument = {
                             {
                               memberId: "00000000-0000-0000-0000-000000000001",
                               name: "Gloria Finance",
-                              role: "Gloria Finance",
-                              confirmed: true,
                             },
                           ],
                         },
@@ -12328,9 +12308,6 @@ export const openApiDocument = {
                       name: {
                         type: "string",
                       },
-                      address: {
-                        type: "string",
-                      },
                     },
                     required: ["name"],
                     additionalProperties: false,
@@ -12350,9 +12327,6 @@ export const openApiDocument = {
                   },
                   preacher: {
                     description: "TypeScript type: SchedulePersonRefDTO",
-                  },
-                  specialParticipation: {
-                    type: "string",
                   },
                   teams: {
                     type: "array",
@@ -12375,12 +12349,6 @@ export const openApiDocument = {
                               },
                               name: {
                                 type: "string",
-                              },
-                              role: {
-                                type: "string",
-                              },
-                              confirmed: {
-                                type: "boolean",
                               },
                             },
                             required: ["name"],
@@ -12441,7 +12409,6 @@ export const openApiDocument = {
                       timezone: "2026-01-01T00:00:00.000Z",
                       location: {
                         name: "Gloria Finance",
-                        address: "Gloria Finance",
                       },
                       director: {
                         memberId: "00000000-0000-0000-0000-000000000001",
@@ -12451,7 +12418,6 @@ export const openApiDocument = {
                         memberId: "00000000-0000-0000-0000-000000000001",
                         name: "Gloria Finance",
                       },
-                      specialParticipation: "Gloria Finance",
                       teams: [
                         {
                           departmentId: "00000000-0000-0000-0000-000000000001",
@@ -12460,8 +12426,6 @@ export const openApiDocument = {
                             {
                               memberId: "00000000-0000-0000-0000-000000000001",
                               name: "Gloria Finance",
-                              role: "Gloria Finance",
-                              confirmed: true,
                             },
                           ],
                         },
@@ -12561,7 +12525,6 @@ export const openApiDocument = {
                       timezone: "2026-01-01T00:00:00.000Z",
                       location: {
                         name: "Gloria Finance",
-                        address: "Gloria Finance",
                       },
                       director: {
                         memberId: "00000000-0000-0000-0000-000000000001",
@@ -12571,7 +12534,6 @@ export const openApiDocument = {
                         memberId: "00000000-0000-0000-0000-000000000001",
                         name: "Gloria Finance",
                       },
-                      specialParticipation: "Gloria Finance",
                       teams: [
                         {
                           departmentId: "00000000-0000-0000-0000-000000000001",
@@ -12580,8 +12542,6 @@ export const openApiDocument = {
                             {
                               memberId: "00000000-0000-0000-0000-000000000001",
                               name: "Gloria Finance",
-                              role: "Gloria Finance",
-                              confirmed: true,
                             },
                           ],
                         },

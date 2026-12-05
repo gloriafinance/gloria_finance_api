@@ -53,8 +53,8 @@ const buildRequest = (event: ScheduleEvent) => ({
       departmentId: "dept-1",
       departmentName: "Nombre del cliente",
       participants: [
-        { memberId: "member-1", name: "Nombre del cliente", role: "Voz" },
-        { name: "Invitado", role: "Guitarra" },
+        { memberId: "member-1", name: "Nombre del cliente" },
+        { name: "Invitado" },
       ],
     },
   ],
@@ -125,10 +125,8 @@ describe("UpdateScheduleEvent", () => {
         {
           memberId: "member-1",
           name: "Carlos Mendoza",
-          role: "Voz",
-          confirmed: false,
         },
-        { name: "Invitado", role: "Guitarra", confirmed: false },
+        { name: "Invitado" },
       ],
     })
     expect(scheduleRepository.upsert).toHaveBeenCalledWith(event)

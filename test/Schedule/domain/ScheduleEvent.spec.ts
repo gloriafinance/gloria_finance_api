@@ -45,7 +45,7 @@ describe("ScheduleEvent", () => {
     const team = {
       departmentId: "dept-1",
       departmentName: "Alabanza",
-      participants: [{ memberId: "member-3", name: "Carlos", role: "Voz" }],
+      participants: [{ memberId: "member-3", name: "Carlos" }],
     }
 
     expect(() =>
@@ -62,8 +62,8 @@ describe("ScheduleEvent", () => {
           {
             ...team,
             participants: [
-              { memberId: "member-3", name: "Carlos", role: "Voz" },
-              { memberId: "member-3", name: "Carlos", role: "Guitarra" },
+              { memberId: "member-3", name: "Carlos" },
+              { memberId: "member-3", name: "Carlos" },
             ],
           },
         ],
@@ -88,22 +88,7 @@ describe("ScheduleEvent", () => {
           {
             departmentId: "dept-1",
             departmentName: "Alabanza",
-            participants: [{ role: "Voz" } as any],
-          },
-        ],
-      })
-    ).toThrow(InvalidScheduleEvent)
-  })
-
-  it("rejects a non-boolean confirmed field", () => {
-    expect(() =>
-      ScheduleEvent.create({
-        ...baseParams,
-        teams: [
-          {
-            departmentId: "dept-1",
-            departmentName: "Alabanza",
-            participants: [{ name: "Carlos", confirmed: "true" as any }],
+            participants: [{} as any],
           },
         ],
       })

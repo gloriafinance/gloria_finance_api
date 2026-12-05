@@ -168,13 +168,6 @@ export async function resolveScheduleEventAssignments(
   ): ScheduleParticipantDTO => {
     const field = `teams[${teamIndex}].participants[${participantIndex}]`
 
-    if (
-      participant.confirmed !== undefined &&
-      typeof participant.confirmed !== "boolean"
-    ) {
-      throw new InvalidScheduleEvent(`${field}.confirmed must be a boolean`)
-    }
-
     const memberId = participant.memberId?.trim()
 
     if (memberId) {
@@ -187,8 +180,6 @@ export async function resolveScheduleEventAssignments(
       return {
         memberId,
         name: member.getName(),
-        role: participant.role?.trim() || undefined,
-        confirmed: participant.confirmed === true,
       }
     }
 
@@ -199,8 +190,6 @@ export async function resolveScheduleEventAssignments(
 
     return {
       name,
-      role: participant.role?.trim() || undefined,
-      confirmed: participant.confirmed === true,
     }
   }
 

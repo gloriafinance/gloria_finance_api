@@ -6,7 +6,6 @@ import type {
 
 export type ScheduleLocationDTO = {
   name: string
-  address?: string
 }
 
 export type SchedulePersonRefDTO = {
@@ -17,8 +16,6 @@ export type SchedulePersonRefDTO = {
 export type ScheduleParticipantDTO = {
   memberId?: string
   name: string
-  role?: string
-  confirmed?: boolean
 }
 
 export type ScheduleTeamDTO = {
@@ -39,7 +36,6 @@ export type ScheduleEventDTO = {
   location: ScheduleLocationDTO
   director: SchedulePersonRefDTO
   preacher?: SchedulePersonRefDTO
-  specialParticipation?: string
   teams: ScheduleTeamDTO[]
   visibility: ScheduleEventVisibility
   status: ScheduleEventStatus

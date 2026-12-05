@@ -209,8 +209,6 @@ components:
       properties:
         name:
           type: string
-        address:
-          type: string
       required: [name]
     SchedulePersonRef:
       type: object
@@ -227,11 +225,6 @@ components:
           type: string
         name:
           type: string
-        role:
-          type: string
-        confirmed:
-          type: boolean
-          default: false
       required: [name]
     ScheduleTeam:
       type: object
@@ -271,9 +264,6 @@ components:
           $ref: "#/components/schemas/SchedulePersonRef"
         preacher:
           $ref: "#/components/schemas/SchedulePersonRef"
-        specialParticipation:
-          type: string
-          maxLength: 500
         teams:
           type: array
           items:
