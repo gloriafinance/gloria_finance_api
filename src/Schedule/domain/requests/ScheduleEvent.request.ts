@@ -29,7 +29,20 @@ export type CreateScheduleEventRequest = CreateScheduleEventBody & {
   currentUserId: string
 }
 
-export type UpdateScheduleEventBody = CreateScheduleEventBody
+export type UpdateScheduleEventBody = {
+  type: ScheduleEventType
+  title: string
+  description?: string
+  startsAt: string
+  endsAt: string
+  timezone: string
+  location: ScheduleLocationDTO
+  director: SchedulePersonRefDTO
+  preacher?: SchedulePersonRefDTO
+  specialParticipation?: string
+  teams: ScheduleTeamDTO[]
+  visibility: ScheduleEventVisibility
+}
 
 export type UpdateScheduleEventRequest = UpdateScheduleEventBody & {
   churchId: string

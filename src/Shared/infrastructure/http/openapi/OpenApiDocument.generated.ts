@@ -12290,17 +12290,128 @@ export const openApiDocument = {
               schema: {
                 type: "object",
                 properties: {
-                  churchId: {
+                  type: {
+                    type: "string",
+                    enum: [
+                      "SUNDAY_SERVICE",
+                      "BIBLE_STUDY",
+                      "YOUTH_MEETING",
+                      "WOMEN_MEETING",
+                      "MEN_MEETING",
+                      "CHILDREN_MEETING",
+                      "PRAYER_VIGIL",
+                      "REHEARSAL",
+                      "CELL",
+                      "MINISTRY_MEETING",
+                      "SPECIAL_EVENT",
+                      "OTHER",
+                    ],
+                  },
+                  title: {
                     type: "string",
                   },
-                  scheduleId: {
+                  description: {
                     type: "string",
                   },
-                  currentUserId: {
+                  startsAt: {
                     type: "string",
+                  },
+                  endsAt: {
+                    type: "string",
+                  },
+                  timezone: {
+                    type: "string",
+                  },
+                  location: {
+                    type: "object",
+                    properties: {
+                      name: {
+                        type: "string",
+                      },
+                      address: {
+                        type: "string",
+                      },
+                    },
+                    required: ["name"],
+                    additionalProperties: false,
+                  },
+                  director: {
+                    type: "object",
+                    properties: {
+                      memberId: {
+                        type: "string",
+                      },
+                      name: {
+                        type: "string",
+                      },
+                    },
+                    required: ["name"],
+                    additionalProperties: false,
+                  },
+                  preacher: {
+                    description: "TypeScript type: SchedulePersonRefDTO",
+                  },
+                  specialParticipation: {
+                    type: "string",
+                  },
+                  teams: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      properties: {
+                        departmentId: {
+                          type: "string",
+                        },
+                        departmentName: {
+                          type: "string",
+                        },
+                        participants: {
+                          type: "array",
+                          items: {
+                            type: "object",
+                            properties: {
+                              memberId: {
+                                type: "string",
+                              },
+                              name: {
+                                type: "string",
+                              },
+                              role: {
+                                type: "string",
+                              },
+                              confirmed: {
+                                type: "boolean",
+                              },
+                            },
+                            required: ["name"],
+                            additionalProperties: false,
+                          },
+                        },
+                      },
+                      required: [
+                        "departmentId",
+                        "departmentName",
+                        "participants",
+                      ],
+                      additionalProperties: false,
+                    },
+                  },
+                  visibility: {
+                    type: "string",
+                    enum: ["PUBLIC", "INTERNAL_LEADERS"],
                   },
                 },
-                required: ["churchId", "scheduleId", "currentUserId"],
+                required: [
+                  "type",
+                  "title",
+                  "startsAt",
+                  "endsAt",
+                  "timezone",
+                  "location",
+                  "director",
+                  "teams",
+                  "visibility",
+                ],
                 additionalProperties: false,
               },
             },
