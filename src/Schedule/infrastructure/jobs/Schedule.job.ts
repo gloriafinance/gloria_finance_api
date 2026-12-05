@@ -1,5 +1,6 @@
 import type { IListQueue } from "@/package/queue/domain"
 import { NotifyScheduleDay } from "@/Schedule/application/jobs/NotifyScheduleDay.ts"
+import { NotificationEventsAgent } from "@/Schedule/application/jobs/agents/NotificationEvents.agent.ts"
 import { ChurchMongoRepository } from "@/Church/infrastructure"
 import { ScheduleEventMongoRepository } from "@/Schedule/infrastructure"
 import { QueueService } from "@/package/queue/infrastructure"
@@ -14,6 +15,7 @@ export const ScheduleQueue = (): IListQueue[] => [
       ScheduleEventMongoRepository.getInstance(),
       QueueService.getInstance(),
       CacheProviderService.getInstance(),
+      new NotificationEventsAgent(),
     ],
     scheduler: {
       pattern: "0 6 * * *",

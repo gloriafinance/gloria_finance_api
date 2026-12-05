@@ -1,14 +1,10 @@
-import {
-  type Church,
-  ChurchStatus,
-  type IChurchRepository,
-} from "@/Church/domain"
-import {
-  ScheduleEventStatus,
-  type IScheduleEventRepository,
-  type ScheduleEvent,
-} from "@/Schedule/domain"
-import { Logger } from "@/Shared/adapter"
+import type { Church } from "@/Church/domain/Church"
+import { ChurchStatus } from "@/Church/domain/enums/ChurchStatus.enum"
+import type { IChurchRepository } from "@/Church/domain/interfaces/ChurchRepository.interface"
+import { ScheduleEventStatus } from "@/Schedule/domain/enums/ScheduleEventType"
+import type { IScheduleEventRepository } from "@/Schedule/domain/interfaces/ScheduleEventRepository.interface"
+import type { ScheduleEvent } from "@/Schedule/domain/ScheduleEvent"
+import { Logger } from "@/Shared/adapter/CustomLogger"
 import {
   Criteria,
   Filters,
@@ -26,7 +22,7 @@ import {
   NotificationsTopic,
 } from "@/PushNotifications/domain"
 import type { ICacheService } from "@/Shared/domain"
-import { NotificationEventsAgent } from "@/Schedule/application/jobs/agents/NotificationEvents.agent.ts"
+import type { NotificationEventsAgent } from "@/Schedule/application/jobs/agents/NotificationEvents.agent.ts"
 import dayjs, { type Dayjs } from "dayjs"
 import utc from "dayjs/plugin/utc"
 import timezone from "dayjs/plugin/timezone"
@@ -44,7 +40,8 @@ export class NotifyScheduleDay implements IJob {
     private readonly churchRepository: IChurchRepository,
     private readonly scheduleRepository: IScheduleEventRepository,
     private queueService: IQueueService,
-    private readonly cacheService: ICacheService
+    private readonly cacheService: ICacheService,
+    private readonly notificationAgent: NotificationEventsAgent
   ) {}
 
   async handle(args: any) {
@@ -141,11 +138,12 @@ export class NotifyScheduleDay implements IJob {
       .second(0)
       .millisecond(0)
     const delayMs = Math.max(0, reminderAt.diff(localNow, "millisecond"))
+    const eventTimezone = event.getTimezone() || churchTimezone
     const eventTime = dayjs(event.getStartsAt())
-      .tz(churchTimezone)
+      .tz(eventTimezone)
       .format("HH:mm")
 
-    const notificationData = await new NotificationEventsAgent().execute({
+    const notificationData = await this.notificationAgent.execute({
       church_doctrinal_profile_text: church
         .getDoctrinalBases()
         .map((base) => base.title)
