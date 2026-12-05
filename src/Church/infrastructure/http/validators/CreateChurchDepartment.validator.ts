@@ -18,7 +18,7 @@ export const CreateChurchDepartmentValidator = async (
     name: "required|string|maxLength:80",
     description: "sometimes|string|maxLength:500",
     isActive: "sometimes|boolean",
-    leaders: "sometimes|array|maxLength:10",
+    leaders: "sometimes|array",
     "leaders.*.memberId": "required|string",
     "leaders.*.role": "required|string|maxLength:60",
   }

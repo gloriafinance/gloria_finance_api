@@ -28,6 +28,21 @@ describe("ChurchDepartment", () => {
     ).toThrow(InvalidChurchDepartment)
   })
 
+  it("rejects more than ten leaders", () => {
+    const leaders = Array.from({ length: 11 }).map((_, index) => ({
+      memberId: `member-${index}`,
+      name: `Leader ${index}`,
+      role: "Líder",
+    }))
+
+    expect(() =>
+      ChurchDepartment.create({
+        ...baseParams,
+        leaders,
+      })
+    ).toThrow(InvalidChurchDepartment)
+  })
+
   it("rejects the same member as leader more than once", () => {
     expect(() =>
       ChurchDepartment.create({
