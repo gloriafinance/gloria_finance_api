@@ -1,6 +1,7 @@
 export { Member } from "./Member"
 export { Church } from "./Church"
 export { Minister } from "./Minister"
+export { ChurchDepartment } from "./ChurchDepartment"
 export { DevotionalWeeklyPlan } from "./DevotionalWeeklyPlan"
 export { Devotional } from "./Devotional"
 export { DevotionalDeliveryLog } from "./DevotionalDeliveryLog"
@@ -10,6 +11,7 @@ export { DevotionalComment } from "./DevotionalComment"
 export type { IChurchRepository } from "./interfaces/ChurchRepository.interface"
 export type { IMemberRepository } from "./interfaces/MemberRepository.interface"
 export type { IMinisterRepository } from "./interfaces/MinisterRepository.interface"
+export type { IChurchDepartmentRepository } from "./interfaces/ChurchDepartmentRepository.interface"
 export type { IDevotionalWeeklyPlanRepository } from "./interfaces/DevotionalWeeklyPlanRepository.interface"
 export type { IDevotionalRepository } from "./interfaces/DevotionalRepository.interface"
 export type { IDevotionalDeliveryLogRepository } from "./interfaces/DevotionalDeliveryLogRepository.interface"
@@ -27,6 +29,9 @@ export { MemberNotPendingReview } from "./exceptions/MemberNotPendingReview.exce
 export { MemberMissingUserCredentials } from "./exceptions/MemberMissingUserCredentials.exception"
 export { MemberSelfDeletionNotAllowed } from "./exceptions/MemberSelfDeletionNotAllowed.exception"
 export { MinisterNotFound } from "./exceptions/MinisterNotFound.exception"
+export { ChurchDepartmentNotFound } from "./exceptions/ChurchDepartmentNotFound.exception"
+export { ChurchDepartmentAlreadyExists } from "./exceptions/ChurchDepartmentAlreadyExists.exception"
+export { InvalidChurchDepartment } from "./exceptions/InvalidChurchDepartment.exception"
 export { WhatsappCredentialAlreadyAssigned } from "./exceptions/WhatsappCredentialAlreadyAssigned.exception"
 export { WhatsappCredentialsNotConfigured } from "./exceptions/WhatsappCredentialsNotConfigured.exception"
 export { DevotionalNotFound } from "./exceptions/DevotionalNotFound.exception"
@@ -43,6 +48,16 @@ export type { ChurchPaginateRequest } from "./requests/ChurchPaginate.request"
 export type { CreateMemberRequest } from "./requests/CreateMember.request"
 export type { UpdateMemberRequest } from "./requests/UpdateMember.request"
 export type { MemberPaginateRequest } from "./requests/MemberPaginate.request"
+export type {
+  CreateChurchDepartmentRequest,
+  UpdateChurchDepartmentRequest,
+  CreateChurchDepartmentBody,
+  UpdateChurchDepartmentBody,
+  ListChurchDepartmentsRequest,
+  ChangeChurchDepartmentStatusRequest,
+  ChurchDepartmentListQuery,
+  ChurchDepartmentStatusBody,
+} from "./requests/ChurchDepartment.request"
 export type { SendWhatsappTextMessageRequest } from "./requests/SendWhatsappTextMessage.request"
 export type { UpsertDevotionalWeeklyPlanRequest } from "./requests/UpsertDevotionalWeeklyPlan.request"
 export type { ListDevotionalAgendaRequest } from "./requests/ListDevotionalAgenda.request"
@@ -83,6 +98,7 @@ export {
 } from "./enums/DevotionalReactionType.enum"
 
 export type * from "./type/MemberSettings.type"
+export type * from "./types/ChurchDepartment.type"
 export type * from "./type/DevotionalResponse.type.ts"
 export type * from "./type/DevotionalWeeklyPlan.type"
 export type * from "./type/Devotional.type"

@@ -1,4 +1,5 @@
 import { ChurchController } from "./Church.controller"
+import { ChurchDepartmentController } from "./ChurchDepartment.controller"
 import { DevotionalCommunityController } from "./DevotionalCommunity.controller"
 import { DevotionalController } from "./Devotional.controller"
 import { IntegrationsController } from "./Integrations.controller"
@@ -9,6 +10,7 @@ import { PublicMemberRegistrationController } from "./PublicMemberRegistration.c
 
 export const churchControllers = () => [
   ChurchController,
+  ChurchDepartmentController,
   IntegrationsController,
   MinisterController,
   MemberController,

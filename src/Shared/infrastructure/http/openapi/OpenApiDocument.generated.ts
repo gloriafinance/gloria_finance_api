@@ -2581,6 +2581,462 @@ export const openApiDocument = {
         },
       },
     },
+    "/api/v1/church/department": {
+      get: {
+        tags: ["ChurchDepartment"],
+        summary: "list",
+        description:
+          "Implemented by ChurchDepartmentController.list. The runtime endpoint validates its input and response contract.",
+        operationId: "get_ChurchDepartment_list",
+        parameters: [
+          {
+            name: "page",
+            in: "query",
+            required: true,
+            schema: {
+              type: "number",
+            },
+          },
+          {
+            name: "perPage",
+            in: "query",
+            required: true,
+            schema: {
+              type: "number",
+            },
+          },
+          {
+            name: "search",
+            in: "query",
+            required: false,
+            schema: {
+              type: "string",
+            },
+          },
+          {
+            name: "isActive",
+            in: "query",
+            required: false,
+            schema: {
+              type: "string",
+            },
+          },
+        ],
+        security: [
+          {
+            bearerAuth: [],
+          },
+        ],
+        responses: {
+          "200": {
+            description: "Successful response",
+            content: {
+              "application/json": {
+                examples: {
+                  success: {
+                    summary: "Successful response",
+                    value: {
+                      count: 0,
+                      nextPag: null,
+                      results: [],
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "400": {
+            description: "Invalid request or domain validation error",
+          },
+          "401": {
+            description: "Authentication is required",
+          },
+          "403": {
+            description: "The authenticated user is not authorized",
+          },
+          "422": {
+            description: "Request validation failed",
+          },
+          "500": {
+            description: "Unexpected server error",
+          },
+        },
+      },
+      post: {
+        tags: ["ChurchDepartment"],
+        summary: "create",
+        description:
+          "Implemented by ChurchDepartmentController.create. The runtime endpoint validates its input and response contract.",
+        operationId: "post_ChurchDepartment_create",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  name: {
+                    type: "string",
+                  },
+                  description: {
+                    type: "string",
+                  },
+                  isActive: {
+                    type: "boolean",
+                  },
+                  leaders: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      properties: {
+                        memberId: {
+                          type: "string",
+                        },
+                        role: {
+                          type: "string",
+                        },
+                      },
+                      required: ["memberId", "role"],
+                      additionalProperties: false,
+                    },
+                  },
+                },
+                required: ["name"],
+                additionalProperties: false,
+              },
+            },
+          },
+        },
+        security: [
+          {
+            bearerAuth: [],
+          },
+        ],
+        responses: {
+          "201": {
+            description: "Successful response",
+            content: {
+              "application/json": {
+                examples: {
+                  success: {
+                    summary: "Successful response",
+                    value: {
+                      departmentId: "00000000-0000-0000-0000-000000000001",
+                      churchId: "00000000-0000-0000-0000-000000000001",
+                      name: "Gloria Finance",
+                      description: "Gloria Finance",
+                      isActive: true,
+                      leaders: [
+                        {
+                          memberId: "00000000-0000-0000-0000-000000000001",
+                          name: "Gloria Finance",
+                          role: "Gloria Finance",
+                        },
+                      ],
+                      createdAt: "2026-01-01T00:00:00.000Z",
+                      createdByUserId: "00000000-0000-0000-0000-000000000001",
+                      updatedAt: "2026-01-01T00:00:00.000Z",
+                      updatedByUserId: "2026-01-01T00:00:00.000Z",
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "400": {
+            description: "Invalid request or domain validation error",
+          },
+          "401": {
+            description: "Authentication is required",
+          },
+          "403": {
+            description: "The authenticated user is not authorized",
+          },
+          "422": {
+            description: "Request validation failed",
+          },
+          "500": {
+            description: "Unexpected server error",
+          },
+        },
+      },
+    },
+    "/api/v1/church/department/{departmentId}": {
+      get: {
+        tags: ["ChurchDepartment"],
+        summary: "get",
+        description:
+          "Implemented by ChurchDepartmentController.get. The runtime endpoint validates its input and response contract.",
+        operationId: "get_ChurchDepartment_get",
+        parameters: [
+          {
+            name: "departmentId",
+            in: "path",
+            required: true,
+            schema: {
+              type: "string",
+            },
+          },
+        ],
+        security: [
+          {
+            bearerAuth: [],
+          },
+        ],
+        responses: {
+          "200": {
+            description: "Successful response",
+            content: {
+              "application/json": {
+                examples: {
+                  success: {
+                    summary: "Successful response",
+                    value: {
+                      departmentId: "00000000-0000-0000-0000-000000000001",
+                      churchId: "00000000-0000-0000-0000-000000000001",
+                      name: "Gloria Finance",
+                      description: "Gloria Finance",
+                      isActive: true,
+                      leaders: [
+                        {
+                          memberId: "00000000-0000-0000-0000-000000000001",
+                          name: "Gloria Finance",
+                          role: "Gloria Finance",
+                        },
+                      ],
+                      createdAt: "2026-01-01T00:00:00.000Z",
+                      createdByUserId: "00000000-0000-0000-0000-000000000001",
+                      updatedAt: "2026-01-01T00:00:00.000Z",
+                      updatedByUserId: "2026-01-01T00:00:00.000Z",
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "400": {
+            description: "Invalid request or domain validation error",
+          },
+          "401": {
+            description: "Authentication is required",
+          },
+          "403": {
+            description: "The authenticated user is not authorized",
+          },
+          "422": {
+            description: "Request validation failed",
+          },
+          "500": {
+            description: "Unexpected server error",
+          },
+        },
+      },
+      put: {
+        tags: ["ChurchDepartment"],
+        summary: "update",
+        description:
+          "Implemented by ChurchDepartmentController.update. The runtime endpoint validates its input and response contract.",
+        operationId: "put_ChurchDepartment_update",
+        parameters: [
+          {
+            name: "departmentId",
+            in: "path",
+            required: true,
+            schema: {
+              type: "string",
+            },
+          },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  churchId: {
+                    type: "string",
+                  },
+                  departmentId: {
+                    type: "string",
+                  },
+                  name: {
+                    type: "string",
+                  },
+                  description: {
+                    type: "string",
+                  },
+                  isActive: {
+                    type: "boolean",
+                  },
+                  leaders: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      properties: {
+                        memberId: {
+                          type: "string",
+                        },
+                        role: {
+                          type: "string",
+                        },
+                      },
+                      required: ["memberId", "role"],
+                      additionalProperties: false,
+                    },
+                  },
+                  currentUserId: {
+                    type: "string",
+                  },
+                },
+                required: ["churchId", "departmentId", "name", "currentUserId"],
+                additionalProperties: false,
+              },
+            },
+          },
+        },
+        security: [
+          {
+            bearerAuth: [],
+          },
+        ],
+        responses: {
+          "200": {
+            description: "Successful response",
+            content: {
+              "application/json": {
+                examples: {
+                  success: {
+                    summary: "Successful response",
+                    value: {
+                      departmentId: "00000000-0000-0000-0000-000000000001",
+                      churchId: "00000000-0000-0000-0000-000000000001",
+                      name: "Gloria Finance",
+                      description: "Gloria Finance",
+                      isActive: true,
+                      leaders: [
+                        {
+                          memberId: "00000000-0000-0000-0000-000000000001",
+                          name: "Gloria Finance",
+                          role: "Gloria Finance",
+                        },
+                      ],
+                      createdAt: "2026-01-01T00:00:00.000Z",
+                      createdByUserId: "00000000-0000-0000-0000-000000000001",
+                      updatedAt: "2026-01-01T00:00:00.000Z",
+                      updatedByUserId: "2026-01-01T00:00:00.000Z",
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "400": {
+            description: "Invalid request or domain validation error",
+          },
+          "401": {
+            description: "Authentication is required",
+          },
+          "403": {
+            description: "The authenticated user is not authorized",
+          },
+          "422": {
+            description: "Request validation failed",
+          },
+          "500": {
+            description: "Unexpected server error",
+          },
+        },
+      },
+    },
+    "/api/v1/church/department/{departmentId}/status": {
+      patch: {
+        tags: ["ChurchDepartment"],
+        summary: "change status",
+        description:
+          "Implemented by ChurchDepartmentController.changeStatus. The runtime endpoint validates its input and response contract.",
+        operationId: "patch_ChurchDepartment_changeStatus",
+        parameters: [
+          {
+            name: "departmentId",
+            in: "path",
+            required: true,
+            schema: {
+              type: "string",
+            },
+          },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  isActive: {
+                    type: "boolean",
+                  },
+                },
+                required: ["isActive"],
+                additionalProperties: false,
+              },
+            },
+          },
+        },
+        security: [
+          {
+            bearerAuth: [],
+          },
+        ],
+        responses: {
+          "200": {
+            description: "Successful response",
+            content: {
+              "application/json": {
+                examples: {
+                  success: {
+                    summary: "Successful response",
+                    value: {
+                      departmentId: "00000000-0000-0000-0000-000000000001",
+                      churchId: "00000000-0000-0000-0000-000000000001",
+                      name: "Gloria Finance",
+                      description: "Gloria Finance",
+                      isActive: true,
+                      leaders: [
+                        {
+                          memberId: "00000000-0000-0000-0000-000000000001",
+                          name: "Gloria Finance",
+                          role: "Gloria Finance",
+                        },
+                      ],
+                      createdAt: "2026-01-01T00:00:00.000Z",
+                      createdByUserId: "00000000-0000-0000-0000-000000000001",
+                      updatedAt: "2026-01-01T00:00:00.000Z",
+                      updatedByUserId: "2026-01-01T00:00:00.000Z",
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "400": {
+            description: "Invalid request or domain validation error",
+          },
+          "401": {
+            description: "Authentication is required",
+          },
+          "403": {
+            description: "The authenticated user is not authorized",
+          },
+          "422": {
+            description: "Request validation failed",
+          },
+          "500": {
+            description: "Unexpected server error",
+          },
+        },
+      },
+    },
     "/api/v1/church/devotional/{devotionalId}": {
       get: {
         tags: ["Devotional"],
