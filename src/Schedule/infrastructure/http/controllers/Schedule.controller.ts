@@ -22,7 +22,11 @@ import {
   UpdateScheduleEvent,
 } from "@/Schedule/application"
 import { ScheduleEventMongoRepository } from "@/Schedule/infrastructure"
-import { ChurchMongoRepository } from "@/Church/infrastructure"
+import {
+  ChurchDepartmentMongoRepository,
+  ChurchMongoRepository,
+  MemberMongoRepository,
+} from "@/Church/infrastructure"
 import type {
   ChangeScheduleEventStatusBody,
   CreateScheduleEventBody,
@@ -64,7 +68,9 @@ export class ScheduleController {
     try {
       const event = await new CreateScheduleEvent(
         ScheduleEventMongoRepository.getInstance(),
-        ChurchMongoRepository.getInstance()
+        ChurchMongoRepository.getInstance(),
+        MemberMongoRepository.getInstance(),
+        ChurchDepartmentMongoRepository.getInstance()
       ).execute({
         ...body,
         churchId,
@@ -149,7 +155,9 @@ export class ScheduleController {
 
     try {
       const event = await new UpdateScheduleEvent(
-        ScheduleEventMongoRepository.getInstance()
+        ScheduleEventMongoRepository.getInstance(),
+        MemberMongoRepository.getInstance(),
+        ChurchDepartmentMongoRepository.getInstance()
       ).execute({
         ...body,
         churchId,
