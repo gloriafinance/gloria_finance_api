@@ -48,7 +48,6 @@ export class CreateScheduleEvent {
       location: request.location,
       director: assignments.director,
       preacher: assignments.preacher,
-      specialParticipation: request.specialParticipation,
       teams: assignments.teams,
       visibility: request.visibility,
       createdByUserId: request.currentUserId,

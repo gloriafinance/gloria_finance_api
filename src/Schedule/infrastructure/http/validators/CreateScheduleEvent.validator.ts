@@ -1,6 +1,6 @@
 import { Logger } from "@/Shared/adapter/CustomLogger"
 import { HttpStatus } from "@/Shared/domain"
-import { buildScheduleEventRules } from "./scheduleEventRules"
+import { scheduleEventRules } from "./scheduleEventRules"
 import { Validator } from "node-input-validator"
 import type { NextFunction, ServerResponse } from "bun-platform-kit"
 
@@ -15,9 +15,7 @@ export const CreateScheduleEventValidator = async (
 
   logger.info("Validating create schedule event payload", payload)
 
-  const rules = buildScheduleEventRules(payload)
-
-  const v = new Validator(payload, rules)
+  const v = new Validator(payload, scheduleEventRules)
   const matched = await v.check()
 
   if (!matched) {

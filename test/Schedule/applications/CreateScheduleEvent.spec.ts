@@ -36,8 +36,8 @@ const buildRequest = (overrides: Record<string, any> = {}) => ({
       departmentId: "dept-1",
       departmentName: "Nombre del cliente",
       participants: [
-        { memberId: "member-1", name: "Nombre del cliente", role: "Voz" },
-        { name: "Invitado Especial", role: "Guitarra" },
+        { memberId: "member-1", name: "Nombre del cliente" },
+        { name: "Invitado Especial" },
       ],
     },
   ],
@@ -112,13 +112,9 @@ describe("CreateScheduleEvent", () => {
           {
             memberId: "member-1",
             name: "Carlos Mendoza",
-            role: "Voz",
-            confirmed: false,
           },
           {
             name: "Invitado Especial",
-            role: "Guitarra",
-            confirmed: false,
           },
         ],
       },
@@ -142,7 +138,7 @@ describe("CreateScheduleEvent", () => {
           {
             departmentId: "dept-1",
             departmentName: "Alabanza",
-            participants: [{ name: "Hermano Invitado", role: "Voz" }],
+            participants: [{ name: "Hermano Invitado" }],
           },
         ],
       }) as any
@@ -165,29 +161,6 @@ describe("CreateScheduleEvent", () => {
       useCase.execute(
         buildRequest({
           teams: [{ departmentId: "dept-1", departmentName: "Alabanza" }],
-        }) as any
-      )
-    ).rejects.toBeInstanceOf(InvalidScheduleEvent)
-  })
-
-  it("rejects a non-boolean participant confirmation", async () => {
-    const useCase = new CreateScheduleEvent(
-      scheduleRepository,
-      churchRepository,
-      memberRepository,
-      departmentRepository
-    )
-
-    await expect(
-      useCase.execute(
-        buildRequest({
-          teams: [
-            {
-              departmentId: "dept-1",
-              departmentName: "Alabanza",
-              participants: [{ name: "Carlos", confirmed: "true" }],
-            },
-          ],
         }) as any
       )
     ).rejects.toBeInstanceOf(InvalidScheduleEvent)

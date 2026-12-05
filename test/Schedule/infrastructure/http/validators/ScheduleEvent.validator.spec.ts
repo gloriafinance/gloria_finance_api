@@ -60,7 +60,7 @@ describe("Schedule event validators", () => {
             {
               departmentId: "dept-1",
               departmentName: "Alabanza",
-              participants: [{ name: "Carlos", role: "Voz", confirmed: true }],
+              participants: [{ name: "Carlos" }],
             },
           ],
         },
