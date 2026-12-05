@@ -96,7 +96,7 @@ export class ChurchDepartmentController {
     }
   }
 
-  @Get("/")
+  @Get("/list")
   @Use([
     PermissionMiddleware,
     Can("church", ["search", "upsert"]),

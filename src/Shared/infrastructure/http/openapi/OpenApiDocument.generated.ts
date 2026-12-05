@@ -2582,86 +2582,6 @@ export const openApiDocument = {
       },
     },
     "/api/v1/church/department": {
-      get: {
-        tags: ["ChurchDepartment"],
-        summary: "list",
-        description:
-          "Implemented by ChurchDepartmentController.list. The runtime endpoint validates its input and response contract.",
-        operationId: "get_ChurchDepartment_list",
-        parameters: [
-          {
-            name: "page",
-            in: "query",
-            required: true,
-            schema: {
-              type: "number",
-            },
-          },
-          {
-            name: "perPage",
-            in: "query",
-            required: true,
-            schema: {
-              type: "number",
-            },
-          },
-          {
-            name: "search",
-            in: "query",
-            required: false,
-            schema: {
-              type: "string",
-            },
-          },
-          {
-            name: "isActive",
-            in: "query",
-            required: false,
-            schema: {
-              type: "string",
-            },
-          },
-        ],
-        security: [
-          {
-            bearerAuth: [],
-          },
-        ],
-        responses: {
-          "200": {
-            description: "Successful response",
-            content: {
-              "application/json": {
-                examples: {
-                  success: {
-                    summary: "Successful response",
-                    value: {
-                      count: 0,
-                      nextPag: null,
-                      results: [],
-                    },
-                  },
-                },
-              },
-            },
-          },
-          "400": {
-            description: "Invalid request or domain validation error",
-          },
-          "401": {
-            description: "Authentication is required",
-          },
-          "403": {
-            description: "The authenticated user is not authorized",
-          },
-          "422": {
-            description: "Request validation failed",
-          },
-          "500": {
-            description: "Unexpected server error",
-          },
-        },
-      },
       post: {
         tags: ["ChurchDepartment"],
         summary: "create",
@@ -3013,6 +2933,88 @@ export const openApiDocument = {
                       createdByUserId: "00000000-0000-0000-0000-000000000001",
                       updatedAt: "2026-01-01T00:00:00.000Z",
                       updatedByUserId: "2026-01-01T00:00:00.000Z",
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "400": {
+            description: "Invalid request or domain validation error",
+          },
+          "401": {
+            description: "Authentication is required",
+          },
+          "403": {
+            description: "The authenticated user is not authorized",
+          },
+          "422": {
+            description: "Request validation failed",
+          },
+          "500": {
+            description: "Unexpected server error",
+          },
+        },
+      },
+    },
+    "/api/v1/church/department/list": {
+      get: {
+        tags: ["ChurchDepartment"],
+        summary: "list",
+        description:
+          "Implemented by ChurchDepartmentController.list. The runtime endpoint validates its input and response contract.",
+        operationId: "get_ChurchDepartment_list",
+        parameters: [
+          {
+            name: "page",
+            in: "query",
+            required: true,
+            schema: {
+              type: "number",
+            },
+          },
+          {
+            name: "perPage",
+            in: "query",
+            required: true,
+            schema: {
+              type: "number",
+            },
+          },
+          {
+            name: "search",
+            in: "query",
+            required: false,
+            schema: {
+              type: "string",
+            },
+          },
+          {
+            name: "isActive",
+            in: "query",
+            required: false,
+            schema: {
+              type: "string",
+            },
+          },
+        ],
+        security: [
+          {
+            bearerAuth: [],
+          },
+        ],
+        responses: {
+          "200": {
+            description: "Successful response",
+            content: {
+              "application/json": {
+                examples: {
+                  success: {
+                    summary: "Successful response",
+                    value: {
+                      count: 0,
+                      nextPag: null,
+                      results: [],
                     },
                   },
                 },
