@@ -7,9 +7,7 @@ import type { ChangeScheduleEventStatusRequest } from "@/Schedule/domain/request
 export class ChangeScheduleEventStatus {
   private readonly logger = Logger(ChangeScheduleEventStatus.name)
 
-  constructor(
-    private readonly scheduleRepository: IScheduleEventRepository
-  ) {}
+  constructor(private readonly scheduleRepository: IScheduleEventRepository) {}
 
   async execute(
     request: ChangeScheduleEventStatusRequest

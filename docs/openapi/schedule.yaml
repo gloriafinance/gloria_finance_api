@@ -1,137 +1,167 @@
 openapi: 3.0.1
 info:
   title: Church Finance API - Schedule Context
-  version: '1.0'
+  version: "1.0"
 servers:
   - url: http://localhost:5200
 security:
-  - bearerAuth: [ ]
+  - bearerAuth: []
 tags:
   - name: Schedule
-    description: Configuração e agenda semanal recorrente da igreja
+    description: Gestão de eventos da agenda da igreja
 paths:
   /api/v1/schedule:
     get:
-      summary: Lista itens de agenda configurados
-      description: Retorna a configuração recorrente dos itens de agenda da igreja (não expande ocorrências).
-      tags: [ Schedule ]
+      summary: Lista eventos da agenda
+      description: |
+        Lista eventos da igreja autenticada com paginação e filtros.
+        Os eventos são ordenados por `startsAt` ascendente.
+      tags: [Schedule]
       parameters:
+        - in: query
+          name: page
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - in: query
+          name: perPage
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 10
         - in: query
           name: type
           schema:
-            $ref: '#/components/schemas/ScheduleItemType'
+            $ref: "#/components/schemas/ScheduleEventType"
         - in: query
           name: visibility
           schema:
-            $ref: '#/components/schemas/ScheduleVisibility'
+            $ref: "#/components/schemas/ScheduleVisibility"
         - in: query
-          name: isActive
+          name: status
           schema:
-            type: boolean
-      responses:
-        '200':
-          description: Lista de configurações de agenda
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/ScheduleItemConfig'
-    post:
-      summary: Cria um item de agenda
-      description: Registra um item recorrente semanal na agenda da igreja.
-      tags: [ Schedule ]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ScheduleItemPayload'
-      responses:
-        '201':
-          description: Item criado
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ScheduleItemConfig'
-  /api/v1/schedule/{scheduleItemId}:
-    get:
-      summary: Detalhe de um item de agenda
-      description: Obtém os dados configurados de um item de agenda específico.
-      tags: [ Schedule ]
-      parameters:
-        - $ref: '#/components/parameters/ScheduleItemId'
-      responses:
-        '200':
-          description: Item encontrado
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ScheduleItemConfig'
-    put:
-      summary: Atualiza um item de agenda
-      description: Atualiza campos editáveis (título, descrição, local, recorrência, visibilidade).
-      tags: [ Schedule ]
-      parameters:
-        - $ref: '#/components/parameters/ScheduleItemId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ScheduleItemUpdatePayload'
-      responses:
-        '200':
-          description: Item atualizado
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ScheduleItemConfig'
-    delete:
-      summary: Desativa (soft delete) um item de agenda
-      description: Marca o item de agenda como inativo (isActive=false).
-      tags: [ Schedule ]
-      parameters:
-        - $ref: '#/components/parameters/ScheduleItemId'
-      responses:
-        '200':
-          description: Item desativado
-  /api/v1/schedule/{scheduleItemId}/reactivate:
-    post:
-      summary: Reativa um item de agenda
-      description: Reativa um item previamente desativado.
-      operationId: reactivateScheduleItem
-      tags: [ Schedule ]
-      parameters:
-        - $ref: '#/components/parameters/ScheduleItemId'
-      responses:
-        '200':
-          description: Item reativado
-  /api/v1/schedule/weekly:
-    get:
-      summary: Agenda semanal expandida
-      description: Expande a configuração semanal para as ocorrências na faixa de 7 dias iniciando em weekStartDate.
-      tags: [ Schedule ]
-      parameters:
+            $ref: "#/components/schemas/ScheduleStatus"
         - in: query
-          name: weekStartDate
-          required: true
+          name: from
+          description: Data/hora mínima de início (ISO 8601)
           schema:
             type: string
-            format: date
+            format: date-time
         - in: query
-          name: visibilityScope
+          name: to
+          description: Data/hora máxima de início (ISO 8601)
           schema:
-            $ref: '#/components/schemas/ScheduleVisibility'
+            type: string
+            format: date-time
       responses:
-        '200':
-          description: Lista de ocorrências semanais
+        "200":
+          description: Lista paginada de eventos
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/WeeklyOccurrence'
+                $ref: "#/components/schemas/ScheduleEventList"
+        "401":
+          description: Autenticação necessária
+        "403":
+          description: Sem permissão `schedule:read` ou `schedule:configure`
+    post:
+      summary: Cria um evento
+      description: |
+        Cria um evento com uma única data/hora de início e fim.
+        O evento é criado com status `DRAFT`.
+      tags: [Schedule]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScheduleEventPayload"
+      responses:
+        "201":
+          description: Evento criado
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScheduleEvent"
+        "400":
+          description: Erro de validação de domínio
+        "403":
+          description: Sem permissão `schedule:configure`
+        "422":
+          description: Payload inválido
+  /api/v1/schedule/{scheduleId}:
+    get:
+      summary: Detalha um evento
+      tags: [Schedule]
+      parameters:
+        - $ref: "#/components/parameters/ScheduleId"
+      responses:
+        "200":
+          description: Evento encontrado
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScheduleEvent"
+        "404":
+          description: Evento não encontrado
+    put:
+      summary: Atualiza um evento
+      description: Substitui os dados editáveis do evento. O status é alterado pelo endpoint de status.
+      tags: [Schedule]
+      parameters:
+        - $ref: "#/components/parameters/ScheduleId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScheduleEventPayload"
+      responses:
+        "200":
+          description: Evento atualizado
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScheduleEvent"
+        "400":
+          description: Erro de validação de domínio
+        "404":
+          description: Evento não encontrado
+        "422":
+          description: Payload inválido
+  /api/v1/schedule/{scheduleId}/status:
+    patch:
+      summary: Altera o status do evento
+      description: |
+        Transições permitidas:
+        - DRAFT → PUBLISHED, CANCELLED
+        - PUBLISHED → SUSPENDED, CANCELLED, COMPLETED
+        - SUSPENDED → PUBLISHED, CANCELLED
+        - CANCELLED e COMPLETED são finais.
+      tags: [Schedule]
+      parameters:
+        - $ref: "#/components/parameters/ScheduleId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScheduleStatusPayload"
+      responses:
+        "200":
+          description: Status atualizado
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScheduleEvent"
+        "400":
+          description: Transição de status inválida
+        "404":
+          description: Evento não encontrado
 components:
   securitySchemes:
     bearerAuth:
@@ -139,131 +169,138 @@ components:
       scheme: bearer
       bearerFormat: JWT
   parameters:
-    ScheduleItemId:
+    ScheduleId:
       in: path
-      name: scheduleItemId
+      name: scheduleId
       required: true
       schema:
         type: string
   schemas:
-    ScheduleItemType:
+    ScheduleEventType:
       type: string
       enum:
-        - SERVICE
+        - SUNDAY_SERVICE
+        - BIBLE_STUDY
+        - YOUTH_MEETING
+        - WOMEN_MEETING
+        - MEN_MEETING
+        - CHILDREN_MEETING
+        - PRAYER_VIGIL
+        - REHEARSAL
         - CELL
         - MINISTRY_MEETING
-        - REGULAR_EVENT
+        - SPECIAL_EVENT
         - OTHER
     ScheduleVisibility:
       type: string
       enum:
         - PUBLIC
         - INTERNAL_LEADERS
-    Location:
+    ScheduleStatus:
+      type: string
+      enum:
+        - DRAFT
+        - PUBLISHED
+        - SUSPENDED
+        - CANCELLED
+        - COMPLETED
+    ScheduleLocation:
       type: object
       properties:
         name:
           type: string
         address:
           type: string
-      required: [ name ]
-    RecurrencePattern:
+      required: [name]
+    SchedulePersonRef:
+      type: object
+      properties:
+        memberId:
+          type: string
+        name:
+          type: string
+      required: [name]
+    ScheduleParticipant:
+      type: object
+      properties:
+        memberId:
+          type: string
+        name:
+          type: string
+        role:
+          type: string
+        confirmed:
+          type: boolean
+          default: false
+      required: [name]
+    ScheduleTeam:
+      type: object
+      properties:
+        departmentId:
+          type: string
+        departmentName:
+          type: string
+        participants:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScheduleParticipant"
+      required: [departmentId, departmentName, participants]
+    ScheduleEventPayload:
       type: object
       properties:
         type:
+          $ref: "#/components/schemas/ScheduleEventType"
+        title:
           type: string
-          enum: [ WEEKLY ]
-        dayOfWeek:
+          maxLength: 150
+        description:
           type: string
-          enum:
-            - SUNDAY
-            - MONDAY
-            - TUESDAY
-            - WEDNESDAY
-            - THURSDAY
-            - FRIDAY
-            - SATURDAY
-        time:
+          maxLength: 1000
+        startsAt:
           type: string
-          example: "10:00"
-        durationMinutes:
-          type: integer
-          minimum: 1
+          format: date-time
+        endsAt:
+          type: string
+          format: date-time
         timezone:
           type: string
           example: America/Sao_Paulo
-        startDate:
-          type: string
-          format: date
-        endDate:
-          type: string
-          format: date
-          nullable: true
-      required:
-        - type
-        - dayOfWeek
-        - time
-        - durationMinutes
-        - timezone
-        - startDate
-    ScheduleItemPayload:
-      type: object
-      properties:
-        type:
-          $ref: '#/components/schemas/ScheduleItemType'
-        title:
-          type: string
-        description:
-          type: string
         location:
-          $ref: '#/components/schemas/Location'
-        recurrencePattern:
-          $ref: '#/components/schemas/RecurrencePattern'
-        visibility:
-          $ref: '#/components/schemas/ScheduleVisibility'
+          $ref: "#/components/schemas/ScheduleLocation"
         director:
-          type: string
+          $ref: "#/components/schemas/SchedulePersonRef"
         preacher:
+          $ref: "#/components/schemas/SchedulePersonRef"
+        specialParticipation:
           type: string
-        observations:
-          type: string
+          maxLength: 500
+        teams:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScheduleTeam"
+        visibility:
+          $ref: "#/components/schemas/ScheduleVisibility"
       required:
         - type
         - title
+        - startsAt
+        - endsAt
+        - timezone
         - location
-        - recurrencePattern
-        - visibility
         - director
-    ScheduleItemUpdatePayload:
-      type: object
-      properties:
-        title:
-          type: string
-        description:
-          type: string
-        location:
-          $ref: '#/components/schemas/Location'
-        recurrencePattern:
-          $ref: '#/components/schemas/RecurrencePattern'
-        visibility:
-          $ref: '#/components/schemas/ScheduleVisibility'
-        director:
-          type: string
-        preacher:
-          type: string
-        observations:
-          type: string
-    ScheduleItemConfig:
+        - teams
+        - visibility
+    ScheduleEvent:
       allOf:
-        - $ref: '#/components/schemas/ScheduleItemPayload'
+        - $ref: "#/components/schemas/ScheduleEventPayload"
         - type: object
           properties:
-            scheduleItemId:
+            scheduleId:
               type: string
             churchId:
               type: string
-            isActive:
-              type: boolean
+            status:
+              $ref: "#/components/schemas/ScheduleStatus"
             createdAt:
               type: string
               format: date-time
@@ -276,25 +313,21 @@ components:
             updatedByUserId:
               type: string
               nullable: true
-    WeeklyOccurrence:
+    ScheduleEventList:
       type: object
       properties:
-        scheduleItemId:
-          type: string
-        title:
-          type: string
-        type:
-          $ref: '#/components/schemas/ScheduleItemType'
-        date:
-          type: string
-          format: date
-        startTime:
-          type: string
-          example: "10:00"
-        endTime:
-          type: string
-          example: "11:30"
-        location:
-          $ref: '#/components/schemas/Location'
-        visibility:
-          $ref: '#/components/schemas/ScheduleVisibility'
+        count:
+          type: integer
+        nextPag:
+          type: integer
+          nullable: true
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScheduleEvent"
+    ScheduleStatusPayload:
+      type: object
+      properties:
+        status:
+          $ref: "#/components/schemas/ScheduleStatus"
+      required: [status]

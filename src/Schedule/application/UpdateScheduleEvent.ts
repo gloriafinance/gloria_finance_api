@@ -7,13 +7,9 @@ import type { UpdateScheduleEventRequest } from "@/Schedule/domain/requests/Sche
 export class UpdateScheduleEvent {
   private readonly logger = Logger(UpdateScheduleEvent.name)
 
-  constructor(
-    private readonly scheduleRepository: IScheduleEventRepository
-  ) {}
+  constructor(private readonly scheduleRepository: IScheduleEventRepository) {}
 
-  async execute(
-    request: UpdateScheduleEventRequest
-  ): Promise<ScheduleEvent> {
+  async execute(request: UpdateScheduleEventRequest): Promise<ScheduleEvent> {
     this.logger.info("Updating schedule event", request)
 
     const event = await this.scheduleRepository.one({

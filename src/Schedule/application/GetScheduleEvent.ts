@@ -6,9 +6,7 @@ import type { ScheduleEvent } from "@/Schedule/domain/ScheduleEvent"
 export class GetScheduleEvent {
   private readonly logger = Logger(GetScheduleEvent.name)
 
-  constructor(
-    private readonly scheduleRepository: IScheduleEventRepository
-  ) {}
+  constructor(private readonly scheduleRepository: IScheduleEventRepository) {}
 
   async execute(params: {
     churchId: string

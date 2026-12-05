@@ -14,9 +14,7 @@ import type { ListScheduleEventsFiltersRequest } from "@/Schedule/domain/request
 export class ListScheduleEvents {
   private readonly logger = Logger(ListScheduleEvents.name)
 
-  constructor(
-    private readonly scheduleRepository: IScheduleEventRepository
-  ) {}
+  constructor(private readonly scheduleRepository: IScheduleEventRepository) {}
 
   async execute(
     request: ListScheduleEventsFiltersRequest

@@ -1,9 +1,6 @@
 import { Logger } from "@/Shared/adapter/CustomLogger"
 import { HttpStatus } from "@/Shared/domain"
-import {
-  ScheduleEventType,
-  ScheduleEventVisibility,
-} from "@/Schedule/domain"
+import { ScheduleEventType, ScheduleEventVisibility } from "@/Schedule/domain"
 import { Validator } from "node-input-validator"
 import type { NextFunction, ServerResponse } from "bun-platform-kit"
 

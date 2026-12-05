@@ -13,9 +13,7 @@ export class CreateScheduleEvent {
     private readonly churchRepository: IChurchRepository
   ) {}
 
-  async execute(
-    request: CreateScheduleEventRequest
-  ): Promise<ScheduleEvent> {
+  async execute(request: CreateScheduleEventRequest): Promise<ScheduleEvent> {
     this.logger.info("Creating schedule event", request)
 
     const church = await this.churchRepository.one({
