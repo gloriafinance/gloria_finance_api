@@ -1,2 +1,1 @@
-export * from "./persistence/ScheduleItemMongoRepository"
-export * from "./services/ScheduleReminderDayjsService"
+export * from "./persistence/ScheduleEventMongoRepository"
