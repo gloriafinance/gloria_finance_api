@@ -21,3 +21,11 @@ export type ChurchDepartmentDTO = {
   updatedAt?: Date
   updatedByUserId?: string
 }
+
+/**
+ * Persistence representation. It includes internal indexed fields such as
+ * nameKey that must never be exposed through the HTTP response DTO.
+ */
+export type ChurchDepartmentPrimitives = ChurchDepartmentDTO & {
+  nameKey: string
+}

@@ -48,7 +48,10 @@ import { ensureChurchScope } from "../utils/churchScope"
 
 const toDepartmentResponse = (
   department: ChurchDepartment
-): ChurchDepartmentDTO => department.toPrimitives()
+): ChurchDepartmentDTO => {
+  const { nameKey: _nameKey, ...response } = department.toPrimitives()
+  return response
+}
 
 const parseOptionalBoolean = (
   value: string | boolean | undefined

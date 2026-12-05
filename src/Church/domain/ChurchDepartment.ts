@@ -6,8 +6,8 @@ import {
 } from "@abejarano/ts-mongodb-criteria"
 import { InvalidChurchDepartment } from "./exceptions/InvalidChurchDepartment.exception"
 import type {
-  ChurchDepartmentDTO,
   ChurchDepartmentLeaderDTO,
+  ChurchDepartmentPrimitives,
 } from "./types/ChurchDepartment.type"
 
 const NAME_MAX_LENGTH = 80
@@ -47,7 +47,10 @@ export class ChurchDepartment extends AggregateRoot {
   }): ChurchDepartment {
     const department = new ChurchDepartment()
     department.departmentId = IdentifyEntity.get("department")
-    department.churchId = params.churchId
+    department.churchId = ChurchDepartment.requireString(
+      params.churchId,
+      "churchId"
+    )
     department.name = ChurchDepartment.normalizeName(params.name)
     department.nameKey = ChurchDepartment.normalizeNameKey(department.name)
     department.description = ChurchDepartment.normalizeDescription(
@@ -56,33 +59,71 @@ export class ChurchDepartment extends AggregateRoot {
     department.isActive = params.isActive ?? true
     department.leaders = ChurchDepartment.normalizeLeaders(params.leaders ?? [])
     department.createdAt = params.createdAt ?? DateBR()
-    department.createdByUserId = params.createdByUserId
+    department.createdByUserId = ChurchDepartment.requireString(
+      params.createdByUserId,
+      "createdByUserId"
+    )
 
     return department
   }
 
   static fromPrimitives(plainData: any): ChurchDepartment {
     const department = new ChurchDepartment()
-    department.departmentId = plainData.departmentId
-    department.churchId = plainData.churchId
-    department.name = ChurchDepartment.normalizeName(plainData.name)
-    department.nameKey =
-      plainData.nameKey ?? ChurchDepartment.normalizeNameKey(department.name)
+    const departmentId = ChurchDepartment.requireString(
+      plainData?.departmentId,
+      "departmentId"
+    )
+    const churchId = ChurchDepartment.requireString(
+      plainData?.churchId,
+      "churchId"
+    )
+    const name = ChurchDepartment.normalizeName(plainData?.name)
+    const nameKey = ChurchDepartment.requireString(
+      plainData?.nameKey,
+      "nameKey"
+    )
+    const expectedNameKey = ChurchDepartment.normalizeNameKey(name)
+
+    if (nameKey !== expectedNameKey) {
+      throw new InvalidChurchDepartment(
+        "Persisted church department nameKey does not match its name"
+      )
+    }
+
+    if (!Array.isArray(plainData?.leaders)) {
+      throw new InvalidChurchDepartment(
+        "Persisted church department is missing required field: leaders"
+      )
+    }
+
+    department.departmentId = departmentId
+    department.churchId = churchId
+    department.name = name
+    department.nameKey = nameKey
     department.description = ChurchDepartment.normalizeDescription(
-      plainData.description
+      plainData?.description
     )
-    department.isActive = plainData.isActive ?? true
-    department.leaders = ChurchDepartment.normalizeLeaders(
-      plainData.leaders ?? []
+    department.isActive = ChurchDepartment.requireBoolean(
+      plainData?.isActive,
+      "isActive"
     )
-    department.createdAt = plainData.createdAt
-      ? StringToDate(plainData.createdAt)
-      : DateBR()
-    department.createdByUserId = plainData.createdByUserId ?? ""
-    department.updatedAt = plainData.updatedAt
-      ? StringToDate(plainData.updatedAt)
-      : undefined
-    department.updatedByUserId = plainData.updatedByUserId
+    department.leaders = ChurchDepartment.normalizeLeaders(plainData.leaders)
+    department.createdAt = ChurchDepartment.requireDate(
+      plainData?.createdAt,
+      "createdAt"
+    )
+    department.createdByUserId = ChurchDepartment.requireString(
+      plainData?.createdByUserId,
+      "createdByUserId"
+    )
+    department.updatedAt = ChurchDepartment.optionalDate(
+      plainData?.updatedAt,
+      "updatedAt"
+    )
+    department.updatedByUserId =
+      plainData?.updatedByUserId === undefined
+        ? undefined
+        : String(plainData.updatedByUserId)
 
     return department
   }
@@ -156,6 +197,47 @@ export class ChurchDepartment extends AggregateRoot {
 
   getUpdatedByUserId(): string | undefined {
     return this.updatedByUserId
+  }
+
+  private static requireString(value: unknown, field: string): string {
+    const normalized = String(value ?? "").trim()
+    if (!normalized) {
+      throw new InvalidChurchDepartment(
+        `Church department field "${field}" is required`
+      )
+    }
+    return normalized
+  }
+
+  private static requireBoolean(value: unknown, field: string): boolean {
+    if (typeof value !== "boolean") {
+      throw new InvalidChurchDepartment(
+        `Church department field "${field}" must be a boolean`
+      )
+    }
+    return value
+  }
+
+  private static requireDate(value: unknown, field: string): Date {
+    const date =
+      value instanceof Date
+        ? value
+        : value
+          ? StringToDate(String(value))
+          : undefined
+
+    if (!date || Number.isNaN(date.getTime())) {
+      throw new InvalidChurchDepartment(
+        `Church department field "${field}" must be a valid date`
+      )
+    }
+
+    return date
+  }
+
+  private static optionalDate(value: unknown, field: string): Date | undefined {
+    if (value === undefined || value === null) return undefined
+    return ChurchDepartment.requireDate(value, field)
   }
 
   static normalizeName(name: string): string {
@@ -237,11 +319,12 @@ export class ChurchDepartment extends AggregateRoot {
     })
   }
 
-  toPrimitives(): ChurchDepartmentDTO {
+  toPrimitives(): ChurchDepartmentPrimitives {
     return {
       departmentId: this.departmentId,
       churchId: this.churchId,
       name: this.name,
+      nameKey: this.nameKey,
       description: this.description,
       isActive: this.isActive,
       leaders: this.leaders,

@@ -50,4 +50,58 @@ describe("ChurchDepartment", () => {
       { memberId: "member-1", name: "John", role: "Líder" },
     ])
   })
+
+  it("persists nameKey and round-trips two departments", () => {
+    const first = ChurchDepartment.create({
+      ...baseParams,
+      name: "Louvor",
+    })
+    const second = ChurchDepartment.create({
+      ...baseParams,
+      name: "Missões",
+    })
+
+    const firstStored = first.toPrimitives()
+    const secondStored = second.toPrimitives()
+
+    expect(firstStored.nameKey).toBe("louvor")
+    expect(secondStored.nameKey).toBe("missoes")
+
+    const firstRestored = ChurchDepartment.fromPrimitives(firstStored)
+    const secondRestored = ChurchDepartment.fromPrimitives(secondStored)
+
+    expect(firstRestored.getNameKey()).toBe("louvor")
+    expect(secondRestored.getNameKey()).toBe("missoes")
+  })
+
+  it("rejects persisted departments with missing required fields", () => {
+    const stored = ChurchDepartment.create(baseParams).toPrimitives()
+
+    expect(() =>
+      ChurchDepartment.fromPrimitives({ ...stored, nameKey: undefined })
+    ).toThrow(InvalidChurchDepartment)
+    expect(() =>
+      ChurchDepartment.fromPrimitives({ ...stored, isActive: undefined })
+    ).toThrow(InvalidChurchDepartment)
+    expect(() =>
+      ChurchDepartment.fromPrimitives({ ...stored, leaders: undefined })
+    ).toThrow(InvalidChurchDepartment)
+    expect(() =>
+      ChurchDepartment.fromPrimitives({ ...stored, createdAt: undefined })
+    ).toThrow(InvalidChurchDepartment)
+    expect(() =>
+      ChurchDepartment.fromPrimitives({
+        ...stored,
+        createdByUserId: undefined,
+      })
+    ).toThrow(InvalidChurchDepartment)
+  })
+
+  it("rejects a persisted nameKey that does not match the name", () => {
+    const stored = ChurchDepartment.create(baseParams).toPrimitives()
+
+    expect(() =>
+      ChurchDepartment.fromPrimitives({ ...stored, nameKey: "otro" })
+    ).toThrow(InvalidChurchDepartment)
+  })
 })
