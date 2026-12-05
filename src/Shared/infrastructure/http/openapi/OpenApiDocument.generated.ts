@@ -11829,10 +11829,10 @@ export const openApiDocument = {
     "/api/v1/schedule": {
       get: {
         tags: ["Schedule"],
-        summary: "list schedule items",
+        summary: "list",
         description:
-          "Implemented by ScheduleController.listScheduleItems. The runtime endpoint validates its input and response contract.",
-        operationId: "get_Schedule_listScheduleItems",
+          "Implemented by ScheduleController.list. The runtime endpoint validates its input and response contract.",
+        operationId: "get_Schedule_list",
         parameters: [
           {
             name: "type",
@@ -11841,10 +11841,17 @@ export const openApiDocument = {
             schema: {
               type: "string",
               enum: [
-                "SERVICE",
+                "SUNDAY_SERVICE",
+                "BIBLE_STUDY",
+                "YOUTH_MEETING",
+                "WOMEN_MEETING",
+                "MEN_MEETING",
+                "CHILDREN_MEETING",
+                "PRAYER_VIGIL",
+                "REHEARSAL",
                 "CELL",
                 "MINISTRY_MEETING",
-                "REGULAR_EVENT",
+                "SPECIAL_EVENT",
                 "OTHER",
               ],
             },
@@ -11864,7 +11871,45 @@ export const openApiDocument = {
             required: false,
             schema: {
               type: "string",
-              enum: ["ACTIVE", "SUSPENDED", "FINALIZED"],
+              enum: [
+                "DRAFT",
+                "PUBLISHED",
+                "SUSPENDED",
+                "CANCELLED",
+                "COMPLETED",
+              ],
+            },
+          },
+          {
+            name: "from",
+            in: "query",
+            required: false,
+            schema: {
+              type: "string",
+            },
+          },
+          {
+            name: "to",
+            in: "query",
+            required: false,
+            schema: {
+              type: "string",
+            },
+          },
+          {
+            name: "page",
+            in: "query",
+            required: true,
+            schema: {
+              type: "number",
+            },
+          },
+          {
+            name: "perPage",
+            in: "query",
+            required: true,
+            schema: {
+              type: "number",
             },
           },
         ],
@@ -11882,8 +11927,8 @@ export const openApiDocument = {
                   success: {
                     summary: "Successful response",
                     value: {
-                      nextPag: null,
                       count: 0,
+                      nextPag: null,
                       results: [],
                     },
                   },
@@ -11910,10 +11955,10 @@ export const openApiDocument = {
       },
       post: {
         tags: ["Schedule"],
-        summary: "create schedule item",
+        summary: "create",
         description:
-          "Implemented by ScheduleController.createScheduleItem. The runtime endpoint validates its input and response contract.",
-        operationId: "post_Schedule_createScheduleItem",
+          "Implemented by ScheduleController.create. The runtime endpoint validates its input and response contract.",
+        operationId: "post_Schedule_create",
         requestBody: {
           required: true,
           content: {
@@ -11921,16 +11966,20 @@ export const openApiDocument = {
               schema: {
                 type: "object",
                 properties: {
-                  churchId: {
-                    type: "string",
-                  },
                   type: {
                     type: "string",
                     enum: [
-                      "SERVICE",
+                      "SUNDAY_SERVICE",
+                      "BIBLE_STUDY",
+                      "YOUTH_MEETING",
+                      "WOMEN_MEETING",
+                      "MEN_MEETING",
+                      "CHILDREN_MEETING",
+                      "PRAYER_VIGIL",
+                      "REHEARSAL",
                       "CELL",
                       "MINISTRY_MEETING",
-                      "REGULAR_EVENT",
+                      "SPECIAL_EVENT",
                       "OTHER",
                     ],
                   },
@@ -11938,6 +11987,15 @@ export const openApiDocument = {
                     type: "string",
                   },
                   description: {
+                    type: "string",
+                  },
+                  startsAt: {
+                    type: "string",
+                  },
+                  endsAt: {
+                    type: "string",
+                  },
+                  timezone: {
                     type: "string",
                   },
                   location: {
@@ -11953,87 +12011,82 @@ export const openApiDocument = {
                     required: ["name"],
                     additionalProperties: false,
                   },
-                  recurrencePattern: {
+                  director: {
                     type: "object",
                     properties: {
-                      type: {
-                        type: "string",
-                        enum: ["WEEKLY"],
-                      },
-                      dayOfWeek: {
-                        type: "string",
-                        enum: [
-                          "SUNDAY",
-                          "MONDAY",
-                          "TUESDAY",
-                          "WEDNESDAY",
-                          "THURSDAY",
-                          "FRIDAY",
-                          "SATURDAY",
-                        ],
-                      },
-                      time: {
+                      memberId: {
                         type: "string",
                       },
-                      durationMinutes: {
-                        type: "number",
-                      },
-                      timezone: {
+                      name: {
                         type: "string",
-                      },
-                      startDate: {
-                        type: "string",
-                        format: "date-time",
-                      },
-                      endDate: {
-                        oneOf: [
-                          {
-                            type: "string",
-                            format: "date-time",
-                          },
-                          {
-                            description: "TypeScript type: null",
-                          },
-                        ],
                       },
                     },
-                    required: [
-                      "type",
-                      "dayOfWeek",
-                      "time",
-                      "durationMinutes",
-                      "timezone",
-                      "startDate",
-                    ],
+                    required: ["name"],
                     additionalProperties: false,
+                  },
+                  preacher: {
+                    description: "TypeScript type: SchedulePersonRefDTO",
+                  },
+                  specialParticipation: {
+                    type: "string",
+                  },
+                  teams: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      properties: {
+                        departmentId: {
+                          type: "string",
+                        },
+                        departmentName: {
+                          type: "string",
+                        },
+                        participants: {
+                          type: "array",
+                          items: {
+                            type: "object",
+                            properties: {
+                              memberId: {
+                                type: "string",
+                              },
+                              name: {
+                                type: "string",
+                              },
+                              role: {
+                                type: "string",
+                              },
+                              confirmed: {
+                                type: "boolean",
+                              },
+                            },
+                            required: ["name"],
+                            additionalProperties: false,
+                          },
+                        },
+                      },
+                      required: [
+                        "departmentId",
+                        "departmentName",
+                        "participants",
+                      ],
+                      additionalProperties: false,
+                    },
                   },
                   visibility: {
                     type: "string",
                     enum: ["PUBLIC", "INTERNAL_LEADERS"],
                   },
-                  director: {
-                    type: "string",
-                  },
-                  preacher: {
-                    type: "string",
-                  },
-                  observations: {
-                    type: "string",
-                  },
-                  currentUserId: {
-                    type: "string",
-                  },
                 },
                 required: [
-                  "churchId",
                   "type",
                   "title",
+                  "startsAt",
+                  "endsAt",
+                  "timezone",
                   "location",
-                  "recurrencePattern",
-                  "visibility",
                   "director",
-                  "preacher",
-                  "currentUserId",
+                  "teams",
+                  "visibility",
                 ],
                 additionalProperties: false,
               },
@@ -12054,29 +12107,43 @@ export const openApiDocument = {
                   success: {
                     summary: "Successful response",
                     value: {
-                      scheduleItemId: "00000000-0000-0000-0000-000000000001",
+                      scheduleId: "00000000-0000-0000-0000-000000000001",
                       churchId: "00000000-0000-0000-0000-000000000001",
-                      type: "SERVICE",
+                      type: "SUNDAY_SERVICE",
                       title: "Gloria Finance",
                       description: "Gloria Finance",
+                      startsAt: "2026-01-01T00:00:00.000Z",
+                      endsAt: "2026-01-01T00:00:00.000Z",
+                      timezone: "2026-01-01T00:00:00.000Z",
                       location: {
                         name: "Gloria Finance",
                         address: "Gloria Finance",
                       },
-                      recurrencePattern: {
-                        type: "WEEKLY",
-                        dayOfWeek: "SUNDAY",
-                        time: "2026-01-01T00:00:00.000Z",
-                        durationMinutes: 0,
-                        timezone: "2026-01-01T00:00:00.000Z",
-                        startDate: "2026-01-01T00:00:00.000Z",
-                        endDate: "2026-01-01T00:00:00.000Z",
+                      director: {
+                        memberId: "00000000-0000-0000-0000-000000000001",
+                        name: "Gloria Finance",
                       },
+                      preacher: {
+                        memberId: "00000000-0000-0000-0000-000000000001",
+                        name: "Gloria Finance",
+                      },
+                      specialParticipation: "Gloria Finance",
+                      teams: [
+                        {
+                          departmentId: "00000000-0000-0000-0000-000000000001",
+                          departmentName: "Gloria Finance",
+                          participants: [
+                            {
+                              memberId: "00000000-0000-0000-0000-000000000001",
+                              name: "Gloria Finance",
+                              role: "Gloria Finance",
+                              confirmed: true,
+                            },
+                          ],
+                        },
+                      ],
                       visibility: "PUBLIC",
-                      director: "Gloria Finance",
-                      preacher: "Gloria Finance",
-                      observations: "Gloria Finance",
-                      status: "ACTIVE",
+                      status: "DRAFT",
                       createdAt: "2026-01-01T00:00:00.000Z",
                       createdByUserId: "00000000-0000-0000-0000-000000000001",
                       updatedAt: "2026-01-01T00:00:00.000Z",
@@ -12105,70 +12172,16 @@ export const openApiDocument = {
         },
       },
     },
-    "/api/v1/schedule/{scheduleItemId}": {
-      delete: {
-        tags: ["Schedule"],
-        summary: "deactivate schedule item",
-        description:
-          "Implemented by ScheduleController.deactivateScheduleItem. The runtime endpoint validates its input and response contract.",
-        operationId: "delete_Schedule_deactivateScheduleItem",
-        parameters: [
-          {
-            name: "scheduleItemId",
-            in: "path",
-            required: true,
-            schema: {
-              type: "string",
-            },
-          },
-        ],
-        security: [
-          {
-            bearerAuth: [],
-          },
-        ],
-        responses: {
-          "200": {
-            description: "Successful response",
-            content: {
-              "application/json": {
-                examples: {
-                  success: {
-                    summary: "Successful response",
-                    value: {
-                      message: "Schedule item suspended successfully",
-                    },
-                  },
-                },
-              },
-            },
-          },
-          "400": {
-            description: "Invalid request or domain validation error",
-          },
-          "401": {
-            description: "Authentication is required",
-          },
-          "403": {
-            description: "The authenticated user is not authorized",
-          },
-          "422": {
-            description: "Request validation failed",
-          },
-          "500": {
-            description: "Unexpected server error",
-          },
-        },
-      },
+    "/api/v1/schedule/{scheduleId}": {
       get: {
         tags: ["Schedule"],
-        summary: "get schedule item",
+        summary: "get",
         description:
-          "Implemented by ScheduleController.getScheduleItem. The runtime endpoint validates its input and response contract.",
-        operationId: "get_Schedule_getScheduleItem",
+          "Implemented by ScheduleController.get. The runtime endpoint validates its input and response contract.",
+        operationId: "get_Schedule_get",
         parameters: [
           {
-            name: "scheduleItemId",
+            name: "scheduleId",
             in: "path",
             required: true,
             schema: {
@@ -12190,29 +12203,43 @@ export const openApiDocument = {
                   success: {
                     summary: "Successful response",
                     value: {
-                      scheduleItemId: "00000000-0000-0000-0000-000000000001",
+                      scheduleId: "00000000-0000-0000-0000-000000000001",
                       churchId: "00000000-0000-0000-0000-000000000001",
-                      type: "SERVICE",
+                      type: "SUNDAY_SERVICE",
                       title: "Gloria Finance",
                       description: "Gloria Finance",
+                      startsAt: "2026-01-01T00:00:00.000Z",
+                      endsAt: "2026-01-01T00:00:00.000Z",
+                      timezone: "2026-01-01T00:00:00.000Z",
                       location: {
                         name: "Gloria Finance",
                         address: "Gloria Finance",
                       },
-                      recurrencePattern: {
-                        type: "WEEKLY",
-                        dayOfWeek: "SUNDAY",
-                        time: "2026-01-01T00:00:00.000Z",
-                        durationMinutes: 0,
-                        timezone: "2026-01-01T00:00:00.000Z",
-                        startDate: "2026-01-01T00:00:00.000Z",
-                        endDate: "2026-01-01T00:00:00.000Z",
+                      director: {
+                        memberId: "00000000-0000-0000-0000-000000000001",
+                        name: "Gloria Finance",
                       },
+                      preacher: {
+                        memberId: "00000000-0000-0000-0000-000000000001",
+                        name: "Gloria Finance",
+                      },
+                      specialParticipation: "Gloria Finance",
+                      teams: [
+                        {
+                          departmentId: "00000000-0000-0000-0000-000000000001",
+                          departmentName: "Gloria Finance",
+                          participants: [
+                            {
+                              memberId: "00000000-0000-0000-0000-000000000001",
+                              name: "Gloria Finance",
+                              role: "Gloria Finance",
+                              confirmed: true,
+                            },
+                          ],
+                        },
+                      ],
                       visibility: "PUBLIC",
-                      director: "Gloria Finance",
-                      preacher: "Gloria Finance",
-                      observations: "Gloria Finance",
-                      status: "ACTIVE",
+                      status: "DRAFT",
                       createdAt: "2026-01-01T00:00:00.000Z",
                       createdByUserId: "00000000-0000-0000-0000-000000000001",
                       updatedAt: "2026-01-01T00:00:00.000Z",
@@ -12242,13 +12269,13 @@ export const openApiDocument = {
       },
       put: {
         tags: ["Schedule"],
-        summary: "update schedule item",
+        summary: "update",
         description:
-          "Implemented by ScheduleController.updateScheduleItem. The runtime endpoint validates its input and response contract.",
-        operationId: "put_Schedule_updateScheduleItem",
+          "Implemented by ScheduleController.update. The runtime endpoint validates its input and response contract.",
+        operationId: "put_Schedule_update",
         parameters: [
           {
-            name: "scheduleItemId",
+            name: "scheduleId",
             in: "path",
             required: true,
             schema: {
@@ -12266,105 +12293,14 @@ export const openApiDocument = {
                   churchId: {
                     type: "string",
                   },
-                  scheduleItemId: {
-                    type: "string",
-                  },
-                  title: {
-                    type: "string",
-                  },
-                  description: {
-                    type: "string",
-                  },
-                  location: {
-                    type: "object",
-                    properties: {
-                      name: {
-                        type: "string",
-                      },
-                      address: {
-                        type: "string",
-                      },
-                    },
-                    required: ["name"],
-                    additionalProperties: false,
-                  },
-                  recurrencePattern: {
-                    type: "object",
-                    properties: {
-                      type: {
-                        type: "string",
-                        enum: ["WEEKLY"],
-                      },
-                      dayOfWeek: {
-                        type: "string",
-                        enum: [
-                          "SUNDAY",
-                          "MONDAY",
-                          "TUESDAY",
-                          "WEDNESDAY",
-                          "THURSDAY",
-                          "FRIDAY",
-                          "SATURDAY",
-                        ],
-                      },
-                      time: {
-                        type: "string",
-                      },
-                      durationMinutes: {
-                        type: "number",
-                      },
-                      timezone: {
-                        type: "string",
-                      },
-                      startDate: {
-                        type: "string",
-                        format: "date-time",
-                      },
-                      endDate: {
-                        oneOf: [
-                          {
-                            type: "string",
-                            format: "date-time",
-                          },
-                          {
-                            description: "TypeScript type: null",
-                          },
-                        ],
-                      },
-                    },
-                    required: [
-                      "type",
-                      "dayOfWeek",
-                      "time",
-                      "durationMinutes",
-                      "timezone",
-                      "startDate",
-                    ],
-                    additionalProperties: false,
-                  },
-                  visibility: {
-                    type: "string",
-                    enum: ["PUBLIC", "INTERNAL_LEADERS"],
-                  },
-                  director: {
-                    type: "string",
-                  },
-                  preacher: {
-                    type: "string",
-                  },
-                  observations: {
+                  scheduleId: {
                     type: "string",
                   },
                   currentUserId: {
                     type: "string",
                   },
                 },
-                required: [
-                  "churchId",
-                  "scheduleItemId",
-                  "title",
-                  "currentUserId",
-                ],
+                required: ["churchId", "scheduleId", "currentUserId"],
                 additionalProperties: false,
               },
             },
@@ -12384,29 +12320,43 @@ export const openApiDocument = {
                   success: {
                     summary: "Successful response",
                     value: {
-                      scheduleItemId: "00000000-0000-0000-0000-000000000001",
+                      scheduleId: "00000000-0000-0000-0000-000000000001",
                       churchId: "00000000-0000-0000-0000-000000000001",
-                      type: "SERVICE",
+                      type: "SUNDAY_SERVICE",
                       title: "Gloria Finance",
                       description: "Gloria Finance",
+                      startsAt: "2026-01-01T00:00:00.000Z",
+                      endsAt: "2026-01-01T00:00:00.000Z",
+                      timezone: "2026-01-01T00:00:00.000Z",
                       location: {
                         name: "Gloria Finance",
                         address: "Gloria Finance",
                       },
-                      recurrencePattern: {
-                        type: "WEEKLY",
-                        dayOfWeek: "SUNDAY",
-                        time: "2026-01-01T00:00:00.000Z",
-                        durationMinutes: 0,
-                        timezone: "2026-01-01T00:00:00.000Z",
-                        startDate: "2026-01-01T00:00:00.000Z",
-                        endDate: "2026-01-01T00:00:00.000Z",
+                      director: {
+                        memberId: "00000000-0000-0000-0000-000000000001",
+                        name: "Gloria Finance",
                       },
+                      preacher: {
+                        memberId: "00000000-0000-0000-0000-000000000001",
+                        name: "Gloria Finance",
+                      },
+                      specialParticipation: "Gloria Finance",
+                      teams: [
+                        {
+                          departmentId: "00000000-0000-0000-0000-000000000001",
+                          departmentName: "Gloria Finance",
+                          participants: [
+                            {
+                              memberId: "00000000-0000-0000-0000-000000000001",
+                              name: "Gloria Finance",
+                              role: "Gloria Finance",
+                              confirmed: true,
+                            },
+                          ],
+                        },
+                      ],
                       visibility: "PUBLIC",
-                      director: "Gloria Finance",
-                      preacher: "Gloria Finance",
-                      observations: "Gloria Finance",
-                      status: "ACTIVE",
+                      status: "DRAFT",
                       createdAt: "2026-01-01T00:00:00.000Z",
                       createdByUserId: "00000000-0000-0000-0000-000000000001",
                       updatedAt: "2026-01-01T00:00:00.000Z",
@@ -12435,16 +12385,16 @@ export const openApiDocument = {
         },
       },
     },
-    "/api/v1/schedule/{scheduleItemId}/reactivate": {
-      post: {
+    "/api/v1/schedule/{scheduleId}/status": {
+      patch: {
         tags: ["Schedule"],
-        summary: "activate schedule item",
+        summary: "change status",
         description:
-          "Implemented by ScheduleController.activateScheduleItem. The runtime endpoint validates its input and response contract.",
-        operationId: "post_Schedule_activateScheduleItem",
+          "Implemented by ScheduleController.changeStatus. The runtime endpoint validates its input and response contract.",
+        operationId: "patch_Schedule_changeStatus",
         parameters: [
           {
-            name: "scheduleItemId",
+            name: "scheduleId",
             in: "path",
             required: true,
             schema: {
@@ -12452,6 +12402,30 @@ export const openApiDocument = {
             },
           },
         ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  status: {
+                    type: "string",
+                    enum: [
+                      "DRAFT",
+                      "PUBLISHED",
+                      "SUSPENDED",
+                      "CANCELLED",
+                      "COMPLETED",
+                    ],
+                  },
+                },
+                required: ["status"],
+                additionalProperties: false,
+              },
+            },
+          },
+        },
         security: [
           {
             bearerAuth: [],
@@ -12466,67 +12440,48 @@ export const openApiDocument = {
                   success: {
                     summary: "Successful response",
                     value: {
-                      message: "Schedule item activated successfully",
-                    },
-                  },
-                },
-              },
-            },
-          },
-          "400": {
-            description: "Invalid request or domain validation error",
-          },
-          "401": {
-            description: "Authentication is required",
-          },
-          "403": {
-            description: "The authenticated user is not authorized",
-          },
-          "422": {
-            description: "Request validation failed",
-          },
-          "500": {
-            description: "Unexpected server error",
-          },
-        },
-      },
-    },
-    "/api/v1/schedule/weekly": {
-      get: {
-        tags: ["Schedule"],
-        summary: "weekly schedule",
-        description:
-          "Implemented by ScheduleController.weeklySchedule. The runtime endpoint validates its input and response contract.",
-        operationId: "get_Schedule_weeklySchedule",
-        parameters: [],
-        security: [
-          {
-            bearerAuth: [],
-          },
-        ],
-        responses: {
-          "200": {
-            description: "Successful response",
-            content: {
-              "application/json": {
-                examples: {
-                  success: {
-                    summary: "Successful response",
-                    value: [
-                      {
-                        scheduleItemId: "00000000-0000-0000-0000-000000000001",
-                        title: "Gloria Finance",
-                        type: "SERVICE",
-                        date: "2026-01-01T00:00:00.000Z",
-                        startTime: "2026-01-01T00:00:00.000Z",
-                        endTime: "2026-01-01T00:00:00.000Z",
-                        location: {
-                          name: "Gloria Finance",
-                          address: "Gloria Finance",
-                        },
-                        visibility: "PUBLIC",
+                      scheduleId: "00000000-0000-0000-0000-000000000001",
+                      churchId: "00000000-0000-0000-0000-000000000001",
+                      type: "SUNDAY_SERVICE",
+                      title: "Gloria Finance",
+                      description: "Gloria Finance",
+                      startsAt: "2026-01-01T00:00:00.000Z",
+                      endsAt: "2026-01-01T00:00:00.000Z",
+                      timezone: "2026-01-01T00:00:00.000Z",
+                      location: {
+                        name: "Gloria Finance",
+                        address: "Gloria Finance",
                       },
-                    ],
+                      director: {
+                        memberId: "00000000-0000-0000-0000-000000000001",
+                        name: "Gloria Finance",
+                      },
+                      preacher: {
+                        memberId: "00000000-0000-0000-0000-000000000001",
+                        name: "Gloria Finance",
+                      },
+                      specialParticipation: "Gloria Finance",
+                      teams: [
+                        {
+                          departmentId: "00000000-0000-0000-0000-000000000001",
+                          departmentName: "Gloria Finance",
+                          participants: [
+                            {
+                              memberId: "00000000-0000-0000-0000-000000000001",
+                              name: "Gloria Finance",
+                              role: "Gloria Finance",
+                              confirmed: true,
+                            },
+                          ],
+                        },
+                      ],
+                      visibility: "PUBLIC",
+                      status: "DRAFT",
+                      createdAt: "2026-01-01T00:00:00.000Z",
+                      createdByUserId: "00000000-0000-0000-0000-000000000001",
+                      updatedAt: "2026-01-01T00:00:00.000Z",
+                      updatedByUserId: "2026-01-01T00:00:00.000Z",
+                    },
                   },
                 },
               },

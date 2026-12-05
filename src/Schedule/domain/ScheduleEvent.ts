@@ -1,26 +1,71 @@
-import { DateBR, StringToDate } from "@/Shared/helpers"
+import { DateBR } from "@/Shared/helpers"
+import { IdentifyEntity } from "@/Shared/adapter/IdentifyEntity.adapter"
 import {
   AggregateRoot,
   type AggregateRelations,
 } from "@abejarano/ts-mongodb-criteria"
-
 import {
-  type LocationDTO,
-  type RecurrencePatternDTO,
   ScheduleEventStatus,
   ScheduleEventType,
   ScheduleEventVisibility,
-} from "@/Schedule/domain"
-import { IdentifyEntity } from "@/Shared/adapter"
+} from "./enums/ScheduleEventType"
+import { InvalidScheduleEvent } from "./exceptions/InvalidScheduleEvent.exception"
+import type {
+  ScheduleEventPrimitives,
+  ScheduleLocationDTO,
+  ScheduleParticipantDTO,
+  SchedulePersonRefDTO,
+  ScheduleTeamDTO,
+} from "./types/ScheduleEvent.type"
 
-type UpdateDetailsParams = {
+const TITLE_MAX_LENGTH = 150
+const DESCRIPTION_MAX_LENGTH = 1000
+const SPECIAL_PARTICIPATION_MAX_LENGTH = 500
+const ROLE_MAX_LENGTH = 60
+
+const ALLOWED_STATUS_TRANSITIONS: Record<
+  ScheduleEventStatus,
+  ScheduleEventStatus[]
+> = {
+  [ScheduleEventStatus.DRAFT]: [
+    ScheduleEventStatus.PUBLISHED,
+    ScheduleEventStatus.CANCELLED,
+  ],
+  [ScheduleEventStatus.PUBLISHED]: [
+    ScheduleEventStatus.SUSPENDED,
+    ScheduleEventStatus.CANCELLED,
+    ScheduleEventStatus.COMPLETED,
+  ],
+  [ScheduleEventStatus.SUSPENDED]: [
+    ScheduleEventStatus.PUBLISHED,
+    ScheduleEventStatus.CANCELLED,
+  ],
+  [ScheduleEventStatus.CANCELLED]: [],
+  [ScheduleEventStatus.COMPLETED]: [],
+}
+
+type CreateScheduleEventParams = {
+  churchId: string
+  type: ScheduleEventType
   title: string
   description?: string
-  location: LocationDTO
+  startsAt: Date | string
+  endsAt: Date | string
+  timezone: string
+  location: ScheduleLocationDTO
+  director: SchedulePersonRefDTO
+  preacher?: SchedulePersonRefDTO
+  specialParticipation?: string
+  teams: ScheduleTeamDTO[]
   visibility: ScheduleEventVisibility
-  director: string
-  preacher?: string
-  observations?: string
+  createdByUserId: string
+  createdAt?: Date
+}
+
+type UpdateScheduleEventParams = Omit<
+  CreateScheduleEventParams,
+  "churchId" | "createdByUserId" | "createdAt"
+> & {
   updatedByUserId?: string
 }
 
@@ -33,142 +78,184 @@ export class ScheduleEvent extends AggregateRoot {
     return {}
   }
 
-  private scheduleItemId: string
+  private scheduleId: string
   private churchId: string
   private type: ScheduleEventType
   private title: string
   private description?: string
-  private location: {
-    name: string
-    address?: string
-  }
-  private recurrencePattern: RecurrencePatternDTO
+  private startsAt: Date
+  private endsAt: Date
+  private timezone: string
+  private location: ScheduleLocationDTO
+  private director: SchedulePersonRefDTO
+  private preacher?: SchedulePersonRefDTO
+  private specialParticipation?: string
+  private teams: ScheduleTeamDTO[]
   private visibility: ScheduleEventVisibility
-  private director: string
-  private preacher: string
-  private observations?: string
   private status: ScheduleEventStatus
   private createdAt: Date
   private createdByUserId: string
   private updatedAt?: Date
   private updatedByUserId?: string
 
-  static create(params: {
-    churchId: string
-    type: ScheduleEventType
-    title: string
-    description?: string
-    location: {
-      name: string
-      address?: string
-    }
-    recurrencePattern: RecurrencePatternDTO
-    visibility: ScheduleEventVisibility
-    director: string
-    preacher: string
-    observations?: string
-    createdByUserId: string
-    createdAt?: Date
-  }): ScheduleEvent {
-    const title = params.title?.trim()
-
-    const scheduleItem = new ScheduleEvent()
-    scheduleItem.scheduleItemId = IdentifyEntity.get("schedule")
-    scheduleItem.churchId = params.churchId
-    scheduleItem.type = params.type
-    scheduleItem.title = title
-    scheduleItem.description = params.description?.trim()
-    scheduleItem.location = params.location
-    scheduleItem.recurrencePattern = ScheduleEvent.normalizeRecurrencePattern(
-      params.recurrencePattern
+  static create(params: CreateScheduleEventParams): ScheduleEvent {
+    const event = new ScheduleEvent()
+    event.scheduleId = IdentifyEntity.get("schedule")
+    event.churchId = ScheduleEvent.requireString(params.churchId, "churchId")
+    event.type = ScheduleEvent.requireType(params.type)
+    event.title = ScheduleEvent.normalizeTitle(params.title)
+    event.description = ScheduleEvent.normalizeOptionalText(
+      params.description,
+      "description",
+      DESCRIPTION_MAX_LENGTH
     )
-    scheduleItem.visibility = params.visibility
-    scheduleItem.director = params.director.trim()
-    scheduleItem.preacher = params.preacher.trim()
-    scheduleItem.observations = params.observations?.trim()
-    scheduleItem.status = ScheduleEventStatus.ACTIVE
-    scheduleItem.createdAt = params.createdAt ?? DateBR()
-    scheduleItem.createdByUserId = params.createdByUserId
+    event.startsAt = ScheduleEvent.requireDate(params.startsAt, "startsAt")
+    event.endsAt = ScheduleEvent.requireDate(params.endsAt, "endsAt")
+    ScheduleEvent.ensureValidDateRange(event.startsAt, event.endsAt)
+    event.timezone = ScheduleEvent.requireString(params.timezone, "timezone")
+    event.location = ScheduleEvent.normalizeLocation(params.location)
+    event.director = ScheduleEvent.normalizePerson(
+      params.director,
+      "director",
+      true
+    ) as SchedulePersonRefDTO
+    event.preacher = ScheduleEvent.normalizePerson(
+      params.preacher,
+      "preacher",
+      false
+    )
+    event.specialParticipation = ScheduleEvent.normalizeOptionalText(
+      params.specialParticipation,
+      "specialParticipation",
+      SPECIAL_PARTICIPATION_MAX_LENGTH
+    )
+    event.teams = ScheduleEvent.normalizeTeams(params.teams)
+    event.visibility = ScheduleEvent.requireVisibility(params.visibility)
+    event.status = ScheduleEventStatus.DRAFT
+    event.createdAt = params.createdAt ?? DateBR()
+    event.createdByUserId = ScheduleEvent.requireString(
+      params.createdByUserId,
+      "createdByUserId"
+    )
 
-    return scheduleItem
+    return event
   }
 
   static fromPrimitives(plainData: any): ScheduleEvent {
-    const scheduleItem = new ScheduleEvent()
-    scheduleItem.scheduleItemId = plainData.scheduleItemId
-    scheduleItem.churchId = plainData.churchId
-    scheduleItem.type = plainData.type
-    scheduleItem.title = plainData.title
-    scheduleItem.description = plainData.description
-    scheduleItem.location = plainData.location
-    scheduleItem.recurrencePattern = ScheduleEvent.normalizeRecurrencePattern(
-      plainData.recurrencePattern
+    const event = new ScheduleEvent()
+    event.scheduleId = ScheduleEvent.requireString(
+      plainData?.scheduleId,
+      "scheduleId"
     )
-    scheduleItem.visibility = plainData.visibility
-    scheduleItem.director = plainData.director ?? ""
-    scheduleItem.preacher = plainData.preacher
-    scheduleItem.observations = plainData.observations
-    scheduleItem.status = plainData.status
-    scheduleItem.createdAt = StringToDate(plainData.createdAt)
-    scheduleItem.createdByUserId = plainData.createdByUserId
-    scheduleItem.updatedAt = plainData.updatedAt
-      ? StringToDate(plainData.updatedAt)
-      : undefined
-    scheduleItem.updatedByUserId = plainData.updatedByUserId
-    return scheduleItem
+    event.churchId = ScheduleEvent.requireString(
+      plainData?.churchId,
+      "churchId"
+    )
+    event.type = ScheduleEvent.requireType(plainData?.type)
+    event.title = ScheduleEvent.normalizeTitle(plainData?.title)
+    event.description = ScheduleEvent.normalizeOptionalText(
+      plainData?.description,
+      "description",
+      DESCRIPTION_MAX_LENGTH
+    )
+    event.startsAt = ScheduleEvent.requireDate(plainData?.startsAt, "startsAt")
+    event.endsAt = ScheduleEvent.requireDate(plainData?.endsAt, "endsAt")
+    ScheduleEvent.ensureValidDateRange(event.startsAt, event.endsAt)
+    event.timezone = ScheduleEvent.requireString(
+      plainData?.timezone,
+      "timezone"
+    )
+    event.location = ScheduleEvent.normalizeLocation(plainData?.location)
+    event.director = ScheduleEvent.normalizePerson(
+      plainData?.director,
+      "director",
+      true
+    ) as SchedulePersonRefDTO
+    event.preacher = ScheduleEvent.normalizePerson(
+      plainData?.preacher,
+      "preacher",
+      false
+    )
+    event.specialParticipation = ScheduleEvent.normalizeOptionalText(
+      plainData?.specialParticipation,
+      "specialParticipation",
+      SPECIAL_PARTICIPATION_MAX_LENGTH
+    )
+    event.teams = ScheduleEvent.normalizeTeams(plainData?.teams)
+    event.visibility = ScheduleEvent.requireVisibility(plainData?.visibility)
+    event.status = ScheduleEvent.requireStatus(plainData?.status)
+    event.createdAt = ScheduleEvent.requireDate(
+      plainData?.createdAt,
+      "createdAt"
+    )
+    event.createdByUserId = ScheduleEvent.requireString(
+      plainData?.createdByUserId,
+      "createdByUserId"
+    )
+    event.updatedAt = ScheduleEvent.optionalDate(
+      plainData?.updatedAt,
+      "updatedAt"
+    )
+    event.updatedByUserId =
+      plainData?.updatedByUserId === undefined
+        ? undefined
+        : String(plainData.updatedByUserId)
+
+    return event
   }
 
-  private static normalizeRecurrencePattern(
-    recurrencePattern: RecurrencePatternDTO
-  ): RecurrencePatternDTO {
-    return {
-      ...recurrencePattern,
-      startDate: StringToDate(recurrencePattern.startDate),
-      endDate:
-        recurrencePattern.endDate !== undefined &&
-        recurrencePattern.endDate !== null
-          ? StringToDate(recurrencePattern.endDate)
-          : (recurrencePattern.endDate ?? undefined),
-    }
-  }
-
-  updateDetails(params: UpdateDetailsParams): void {
-    this.title = params.title?.trim()
-    this.description = params.description?.trim()
-    this.location = params.location
-    this.visibility = params.visibility
-    this.director = params.director.trim()
-    this.preacher = params.preacher?.trim() ?? ""
-    this.observations = params.observations?.trim()
+  updateDetails(params: UpdateScheduleEventParams): void {
+    this.type = ScheduleEvent.requireType(params.type)
+    this.title = ScheduleEvent.normalizeTitle(params.title)
+    this.description = ScheduleEvent.normalizeOptionalText(
+      params.description,
+      "description",
+      DESCRIPTION_MAX_LENGTH
+    )
+    this.startsAt = ScheduleEvent.requireDate(params.startsAt, "startsAt")
+    this.endsAt = ScheduleEvent.requireDate(params.endsAt, "endsAt")
+    ScheduleEvent.ensureValidDateRange(this.startsAt, this.endsAt)
+    this.timezone = ScheduleEvent.requireString(params.timezone, "timezone")
+    this.location = ScheduleEvent.normalizeLocation(params.location)
+    this.director = ScheduleEvent.normalizePerson(
+      params.director,
+      "director",
+      true
+    ) as SchedulePersonRefDTO
+    this.preacher = ScheduleEvent.normalizePerson(
+      params.preacher,
+      "preacher",
+      false
+    )
+    this.specialParticipation = ScheduleEvent.normalizeOptionalText(
+      params.specialParticipation,
+      "specialParticipation",
+      SPECIAL_PARTICIPATION_MAX_LENGTH
+    )
+    this.teams = ScheduleEvent.normalizeTeams(params.teams)
+    this.visibility = ScheduleEvent.requireVisibility(params.visibility)
     this.touch(params.updatedByUserId)
   }
 
-  updateRecurrence(
-    recurrencePattern: RecurrencePatternDTO,
+  changeStatus(
+    nextStatus: ScheduleEventStatus,
     updatedByUserId?: string
   ): void {
-    this.recurrencePattern =
-      ScheduleEvent.normalizeRecurrencePattern(recurrencePattern)
+    if (nextStatus === this.status) return
+
+    const allowed = ALLOWED_STATUS_TRANSITIONS[this.status] ?? []
+    if (!allowed.includes(nextStatus)) {
+      throw new InvalidScheduleEvent(
+        `Invalid status transition from ${this.status} to ${nextStatus}`
+      )
+    }
+
+    this.status = nextStatus
     this.touch(updatedByUserId)
   }
 
-  suspend(updatedByUserId?: string): void {
-    this.status = ScheduleEventStatus.SUSPENDED
-    this.touch(updatedByUserId)
-  }
-
-  finalize(updatedByUserId?: string): void {
-    this.status = ScheduleEventStatus.FINALIZED
-    this.touch(updatedByUserId)
-  }
-
-  activate(updatedByUserId?: string): void {
-    this.status = ScheduleEventStatus.ACTIVE
-    this.touch(updatedByUserId)
-  }
-
-  getScheduleItemId(): string {
-    return this.scheduleItemId
+  getScheduleId(): string {
+    return this.scheduleId
   }
 
   getChurchId(): string {
@@ -187,28 +274,40 @@ export class ScheduleEvent extends AggregateRoot {
     return this.description
   }
 
-  getLocation(): LocationDTO {
+  getStartsAt(): Date {
+    return this.startsAt
+  }
+
+  getEndsAt(): Date {
+    return this.endsAt
+  }
+
+  getTimezone(): string {
+    return this.timezone
+  }
+
+  getLocation(): ScheduleLocationDTO {
     return this.location
   }
 
-  getRecurrencePattern(): RecurrencePatternDTO {
-    return this.recurrencePattern
+  getDirector(): SchedulePersonRefDTO {
+    return this.director
+  }
+
+  getPreacher(): SchedulePersonRefDTO | undefined {
+    return this.preacher
+  }
+
+  getSpecialParticipation(): string | undefined {
+    return this.specialParticipation
+  }
+
+  getTeams(): ScheduleTeamDTO[] {
+    return this.teams
   }
 
   getVisibility(): ScheduleEventVisibility {
     return this.visibility
-  }
-
-  getDirector(): string {
-    return this.director
-  }
-
-  getPreacher(): string | undefined {
-    return this.preacher
-  }
-
-  getObservations(): string | undefined {
-    return this.observations
   }
 
   getStatus(): ScheduleEventStatus {
@@ -231,19 +330,22 @@ export class ScheduleEvent extends AggregateRoot {
     return this.updatedByUserId
   }
 
-  toPrimitives() {
+  toPrimitives(): ScheduleEventPrimitives {
     return {
-      scheduleItemId: this.scheduleItemId,
+      scheduleId: this.scheduleId,
       churchId: this.churchId,
       type: this.type,
       title: this.title,
       description: this.description,
+      startsAt: this.startsAt,
+      endsAt: this.endsAt,
+      timezone: this.timezone,
       location: this.location,
-      recurrencePattern: this.recurrencePattern,
-      visibility: this.visibility,
       director: this.director,
       preacher: this.preacher,
-      observations: this.observations,
+      specialParticipation: this.specialParticipation,
+      teams: this.teams,
+      visibility: this.visibility,
       status: this.status,
       createdAt: this.createdAt,
       createdByUserId: this.createdByUserId,
@@ -257,5 +359,223 @@ export class ScheduleEvent extends AggregateRoot {
       this.updatedByUserId = updatedByUserId
     }
     this.updatedAt = DateBR()
+  }
+
+  private static requireString(value: unknown, field: string): string {
+    const normalized = String(value ?? "").trim()
+    if (!normalized) {
+      throw new InvalidScheduleEvent(`Field "${field}" is required`)
+    }
+    return normalized
+  }
+
+  private static normalizeTitle(value: unknown): string {
+    const title = ScheduleEvent.requireString(value, "title")
+    if (title.length > TITLE_MAX_LENGTH) {
+      throw new InvalidScheduleEvent(
+        `Title must not exceed ${TITLE_MAX_LENGTH} characters`
+      )
+    }
+    return title
+  }
+
+  private static normalizeOptionalText(
+    value: unknown,
+    field: string,
+    maxLength: number
+  ): string | undefined {
+    const normalized = String(value ?? "").trim()
+    if (!normalized) return undefined
+    if (normalized.length > maxLength) {
+      throw new InvalidScheduleEvent(
+        `Field "${field}" must not exceed ${maxLength} characters`
+      )
+    }
+    return normalized
+  }
+
+  private static requireDate(value: unknown, field: string): Date {
+    const date =
+      value instanceof Date
+        ? value
+        : value
+          ? new Date(String(value))
+          : undefined
+
+    if (!date || Number.isNaN(date.getTime())) {
+      throw new InvalidScheduleEvent(`Field "${field}" must be a valid date`)
+    }
+
+    return date
+  }
+
+  private static optionalDate(value: unknown, field: string): Date | undefined {
+    if (value === undefined || value === null) return undefined
+    return ScheduleEvent.requireDate(value, field)
+  }
+
+  private static ensureValidDateRange(startsAt: Date, endsAt: Date): void {
+    if (endsAt.getTime() <= startsAt.getTime()) {
+      throw new InvalidScheduleEvent("endsAt must be after startsAt")
+    }
+  }
+
+  private static requireType(value: unknown): ScheduleEventType {
+    if (
+      !Object.values(ScheduleEventType).includes(value as ScheduleEventType)
+    ) {
+      throw new InvalidScheduleEvent("Invalid schedule event type")
+    }
+    return value as ScheduleEventType
+  }
+
+  private static requireVisibility(value: unknown): ScheduleEventVisibility {
+    if (
+      !Object.values(ScheduleEventVisibility).includes(
+        value as ScheduleEventVisibility
+      )
+    ) {
+      throw new InvalidScheduleEvent("Invalid schedule event visibility")
+    }
+    return value as ScheduleEventVisibility
+  }
+
+  private static requireStatus(value: unknown): ScheduleEventStatus {
+    if (
+      !Object.values(ScheduleEventStatus).includes(value as ScheduleEventStatus)
+    ) {
+      throw new InvalidScheduleEvent("Invalid schedule event status")
+    }
+    return value as ScheduleEventStatus
+  }
+
+  private static normalizeLocation(value: unknown): ScheduleLocationDTO {
+    if (!value || typeof value !== "object") {
+      throw new InvalidScheduleEvent("Location is required")
+    }
+
+    const location = value as Record<string, unknown>
+    return {
+      name: ScheduleEvent.requireString(location.name, "location.name"),
+      address: ScheduleEvent.normalizeOptionalText(
+        location.address,
+        "location.address",
+        300
+      ),
+    }
+  }
+
+  private static normalizePerson(
+    value: unknown,
+    field: string,
+    required: boolean
+  ): SchedulePersonRefDTO | undefined {
+    if (value === undefined || value === null) {
+      if (required) {
+        throw new InvalidScheduleEvent(`Field "${field}" is required`)
+      }
+      return undefined
+    }
+
+    if (typeof value !== "object") {
+      throw new InvalidScheduleEvent(`Field "${field}" must be an object`)
+    }
+
+    const person = value as Record<string, unknown>
+    return {
+      memberId:
+        person.memberId === undefined || person.memberId === null
+          ? undefined
+          : String(person.memberId).trim() || undefined,
+      name: ScheduleEvent.requireString(person.name, `${field}.name`),
+    }
+  }
+
+  private static normalizeTeams(value: unknown): ScheduleTeamDTO[] {
+    if (!Array.isArray(value)) {
+      throw new InvalidScheduleEvent("teams must be an array")
+    }
+
+    const departmentIds = new Set<string>()
+
+    return value.map((teamValue, teamIndex) => {
+      if (!teamValue || typeof teamValue !== "object") {
+        throw new InvalidScheduleEvent(`teams[${teamIndex}] must be an object`)
+      }
+
+      const team = teamValue as Record<string, unknown>
+      const departmentId = ScheduleEvent.requireString(
+        team.departmentId,
+        `teams[${teamIndex}].departmentId`
+      )
+      const departmentName = ScheduleEvent.requireString(
+        team.departmentName,
+        `teams[${teamIndex}].departmentName`
+      )
+
+      if (departmentIds.has(departmentId)) {
+        throw new InvalidScheduleEvent(
+          `Department ${departmentId} is duplicated in teams`
+        )
+      }
+      departmentIds.add(departmentId)
+
+      const participants = ScheduleEvent.normalizeParticipants(
+        team.participants,
+        teamIndex
+      )
+
+      return { departmentId, departmentName, participants }
+    })
+  }
+
+  private static normalizeParticipants(
+    value: unknown,
+    teamIndex: number
+  ): ScheduleParticipantDTO[] {
+    if (!Array.isArray(value)) {
+      throw new InvalidScheduleEvent(
+        `teams[${teamIndex}].participants must be an array`
+      )
+    }
+
+    const seen = new Set<string>()
+
+    return value.map((participantValue, participantIndex) => {
+      if (!participantValue || typeof participantValue !== "object") {
+        throw new InvalidScheduleEvent(
+          `teams[${teamIndex}].participants[${participantIndex}] must be an object`
+        )
+      }
+
+      const participant = participantValue as Record<string, unknown>
+      const name = ScheduleEvent.requireString(
+        participant.name,
+        `teams[${teamIndex}].participants[${participantIndex}].name`
+      )
+      const memberId =
+        participant.memberId === undefined || participant.memberId === null
+          ? undefined
+          : String(participant.memberId).trim() || undefined
+      const role = ScheduleEvent.normalizeOptionalText(
+        participant.role,
+        `teams[${teamIndex}].participants[${participantIndex}].role`,
+        ROLE_MAX_LENGTH
+      )
+      const key = memberId ?? `guest:${name.toLowerCase()}`
+      if (seen.has(key)) {
+        throw new InvalidScheduleEvent(
+          `Participant ${name} is duplicated in department ${teamIndex}`
+        )
+      }
+      seen.add(key)
+
+      return {
+        memberId,
+        name,
+        role,
+        confirmed: participant.confirmed === true,
+      }
+    })
   }
 }

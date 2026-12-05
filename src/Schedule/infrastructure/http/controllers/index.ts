@@ -1,3 +1,3 @@
-import { ScheduleController } from "./ScheduleItem.controller"
+import { ScheduleController } from "./Schedule.controller"
 
 export const scheduleControllers = () => [ScheduleController]
