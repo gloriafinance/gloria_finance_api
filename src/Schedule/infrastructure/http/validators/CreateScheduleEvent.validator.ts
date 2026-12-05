@@ -32,14 +32,7 @@ export const CreateScheduleEventValidator = async (
     "preacher.name": "sometimes|string",
     "preacher.memberId": "sometimes|string",
     specialParticipation: "sometimes|string|maxLength:500",
-    teams: "required|array",
-    "teams.*.departmentId": "required|string",
-    "teams.*.departmentName": "required|string",
-    "teams.*.participants": "required|array",
-    "teams.*.participants.*.name": "required|string",
-    "teams.*.participants.*.memberId": "sometimes|string",
-    "teams.*.participants.*.role": "sometimes|string|maxLength:60",
-    "teams.*.participants.*.confirmed": "sometimes|boolean",
+    teams: "array",
     visibility: `required|string|in:${visibilityValues}`,
   }
 
