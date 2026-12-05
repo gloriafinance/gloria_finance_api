@@ -1,13 +1,10 @@
 import { Logger } from "@/Shared/adapter/CustomLogger"
 import { HttpStatus } from "@/Shared/domain"
-import { ScheduleEventType, ScheduleEventVisibility } from "@/Schedule/domain"
+import { buildScheduleEventRules } from "./scheduleEventRules"
 import { Validator } from "node-input-validator"
 import type { NextFunction, ServerResponse } from "bun-platform-kit"
 
 const logger = Logger("CreateScheduleEventValidator")
-
-const typeValues = Object.values(ScheduleEventType).join(",")
-const visibilityValues = Object.values(ScheduleEventVisibility).join(",")
 
 export const CreateScheduleEventValidator = async (
   req: Request,
@@ -18,30 +15,7 @@ export const CreateScheduleEventValidator = async (
 
   logger.info("Validating create schedule event payload", payload)
 
-  const rules = {
-    type: `required|string|in:${typeValues}`,
-    title: "required|string|maxLength:150",
-    description: "sometimes|string|maxLength:1000",
-    startsAt: "required|string",
-    endsAt: "required|string",
-    timezone: "required|string",
-    "location.name": "required|string",
-    "location.address": "sometimes|string|maxLength:300",
-    "director.name": "required|string",
-    "director.memberId": "sometimes|string",
-    "preacher.name": "sometimes|string",
-    "preacher.memberId": "sometimes|string",
-    specialParticipation: "sometimes|string|maxLength:500",
-    teams: "required|array",
-    "teams.*.departmentId": "required|string",
-    "teams.*.departmentName": "required|string",
-    "teams.*.participants": "required|array",
-    "teams.*.participants.*.name": "required|string",
-    "teams.*.participants.*.memberId": "sometimes|string",
-    "teams.*.participants.*.role": "sometimes|string|maxLength:60",
-    "teams.*.participants.*.confirmed": "sometimes|boolean",
-    visibility: `required|string|in:${visibilityValues}`,
-  }
+  const rules = buildScheduleEventRules(payload)
 
   const v = new Validator(payload, rules)
   const matched = await v.check()

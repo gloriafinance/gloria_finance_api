@@ -49,9 +49,14 @@ export async function resolveScheduleEventAssignments(
 
   collectMemberId(director)
   collectMemberId(preacher)
-  teams.forEach((team) =>
+  teams.forEach((team, teamIndex) => {
+    if (!Array.isArray(team.participants)) {
+      throw new InvalidScheduleEvent(
+        `teams[${teamIndex}].participants must be an array`
+      )
+    }
     team.participants.forEach((participant) => collectMemberId(participant))
-  )
+  })
 
   const membersById = new Map<string, { getName: () => string }>()
 
@@ -162,6 +167,14 @@ export async function resolveScheduleEventAssignments(
     participantIndex: number
   ): ScheduleParticipantDTO => {
     const field = `teams[${teamIndex}].participants[${participantIndex}]`
+
+    if (
+      participant.confirmed !== undefined &&
+      typeof participant.confirmed !== "boolean"
+    ) {
+      throw new InvalidScheduleEvent(`${field}.confirmed must be a boolean`)
+    }
+
     const memberId = participant.memberId?.trim()
 
     if (memberId) {
@@ -203,6 +216,12 @@ export async function resolveScheduleEventAssignments(
     if (!department) {
       throw new InvalidScheduleEvent(
         `teams[${teamIndex}].departmentId is not an active department of this church`
+      )
+    }
+
+    if (!Array.isArray(team.participants)) {
+      throw new InvalidScheduleEvent(
+        `teams[${teamIndex}].participants must be an array`
       )
     }
 

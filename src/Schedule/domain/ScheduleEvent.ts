@@ -549,6 +549,16 @@ export class ScheduleEvent extends AggregateRoot {
       }
 
       const participant = participantValue as Record<string, unknown>
+
+      if (
+        participant.confirmed !== undefined &&
+        typeof participant.confirmed !== "boolean"
+      ) {
+        throw new InvalidScheduleEvent(
+          `teams[${teamIndex}].participants[${participantIndex}].confirmed must be a boolean`
+        )
+      }
+
       const name = ScheduleEvent.requireString(
         participant.name,
         `teams[${teamIndex}].participants[${participantIndex}].name`
