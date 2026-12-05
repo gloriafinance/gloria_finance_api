@@ -48,6 +48,49 @@ describe("Schedule event validators", () => {
     expect(next).not.toHaveBeenCalled()
   })
 
+  it("accepts a non-empty valid team", async () => {
+    const res = buildResponse()
+    const next = jest.fn()
+
+    await CreateScheduleEventValidator(
+      {
+        body: {
+          ...validPayload,
+          teams: [
+            {
+              departmentId: "dept-1",
+              departmentName: "Alabanza",
+              participants: [{ name: "Carlos", role: "Voz", confirmed: true }],
+            },
+          ],
+        },
+      } as any,
+      res,
+      next
+    )
+
+    expect(next).toHaveBeenCalledTimes(1)
+  })
+
+  it("rejects a team without participants", async () => {
+    const res = buildResponse()
+    const next = jest.fn()
+
+    await CreateScheduleEventValidator(
+      {
+        body: {
+          ...validPayload,
+          teams: [{ departmentId: "dept-1", departmentName: "Alabanza" }],
+        },
+      } as any,
+      res,
+      next
+    )
+
+    expect(res.status).toHaveBeenCalledWith(422)
+    expect(next).not.toHaveBeenCalled()
+  })
+
   it("validates status transitions payloads", async () => {
     const validRes = buildResponse()
     const validNext = jest.fn()

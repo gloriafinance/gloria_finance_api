@@ -153,6 +153,46 @@ describe("CreateScheduleEvent", () => {
     expect(event.getTeams()[0]?.participants[0]?.name).toBe("Hermano Invitado")
   })
 
+  it("rejects a team without participants as a domain error", async () => {
+    const useCase = new CreateScheduleEvent(
+      scheduleRepository,
+      churchRepository,
+      memberRepository,
+      departmentRepository
+    )
+
+    await expect(
+      useCase.execute(
+        buildRequest({
+          teams: [{ departmentId: "dept-1", departmentName: "Alabanza" }],
+        }) as any
+      )
+    ).rejects.toBeInstanceOf(InvalidScheduleEvent)
+  })
+
+  it("rejects a non-boolean participant confirmation", async () => {
+    const useCase = new CreateScheduleEvent(
+      scheduleRepository,
+      churchRepository,
+      memberRepository,
+      departmentRepository
+    )
+
+    await expect(
+      useCase.execute(
+        buildRequest({
+          teams: [
+            {
+              departmentId: "dept-1",
+              departmentName: "Alabanza",
+              participants: [{ name: "Carlos", confirmed: "true" }],
+            },
+          ],
+        }) as any
+      )
+    ).rejects.toBeInstanceOf(InvalidScheduleEvent)
+  })
+
   it("rejects a member that is not approved in the church", async () => {
     memberRepository.list.mockResolvedValue({
       count: 1,

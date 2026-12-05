@@ -71,6 +71,45 @@ describe("ScheduleEvent", () => {
     ).toThrow(InvalidScheduleEvent)
   })
 
+  it("rejects a team without participants", () => {
+    expect(() =>
+      ScheduleEvent.create({
+        ...baseParams,
+        teams: [{ departmentId: "dept-1", departmentName: "Alabanza" } as any],
+      })
+    ).toThrow(InvalidScheduleEvent)
+  })
+
+  it("rejects a participant without a name", () => {
+    expect(() =>
+      ScheduleEvent.create({
+        ...baseParams,
+        teams: [
+          {
+            departmentId: "dept-1",
+            departmentName: "Alabanza",
+            participants: [{ role: "Voz" } as any],
+          },
+        ],
+      })
+    ).toThrow(InvalidScheduleEvent)
+  })
+
+  it("rejects a non-boolean confirmed field", () => {
+    expect(() =>
+      ScheduleEvent.create({
+        ...baseParams,
+        teams: [
+          {
+            departmentId: "dept-1",
+            departmentName: "Alabanza",
+            participants: [{ name: "Carlos", confirmed: "true" as any }],
+          },
+        ],
+      })
+    ).toThrow(InvalidScheduleEvent)
+  })
+
   it("enforces status transitions", () => {
     const event = ScheduleEvent.create(baseParams)
 
