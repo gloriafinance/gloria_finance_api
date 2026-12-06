@@ -54,21 +54,25 @@ export class CancelFinancialRecord {
   ) {}
 
   async execute(params: {
-    financialRecordId: string
+    financialRecordId?: string
     churchId: string
     createdBy: string
+    existing?: FinanceRecord
   }) {
-    this.logger.info(`Execute financial recordId:`, params)
+    this.logger.info(`Execute cancel financial record:`, params)
 
     const { financialRecordId, churchId, createdBy } = params
 
     // Checked before opening the transaction: a reconciled record is backed by a
     // real bank debit, so the reversal is refused outright and there is no reason
     // to start a transaction to discover it.
-    const existing = await this.financialRecordRepository.one({
-      financialRecordId,
-      churchId,
-    })
+    const existing = params.existing
+      ? params.existing
+      : await this.financialRecordRepository.one({
+          financialRecordId,
+          churchId,
+        })
+
     if (existing?.getStatus() === FinancialRecordStatus.RECONCILED) {
       this.logger.error(`Reconciled movement cannot be cancelled`, params)
       throw new ReconciledRecordCannotBeCancelled()
@@ -79,7 +83,9 @@ export class CancelFinancialRecord {
         async (transaction) => {
           const financialRecord = await this.financialRecordRepository.one(
             {
-              financialRecordId,
+              financialRecordId: existing
+                ? existing.getFinancialRecordId()
+                : financialRecordId,
               churchId,
             },
             { transaction }
