@@ -1,5 +1,3 @@
-import { describe, expect, it, jest } from "@jest/globals"
-
 jest.mock("jose", () => ({
   CompactEncrypt: class {},
   importJWK: jest.fn(),
@@ -93,7 +91,8 @@ describe("ChurchBankingClient bill payment status", () => {
     })
 
     await expect(client.getBillPaymentStatus(input)).rejects.toMatchObject({
-      name: "CHURCH_BANKING_INVALID_RESPONSE",
+      status: 502,
+      code: "CHURCH_BANKING_INVALID_RESPONSE",
     })
   })
 })

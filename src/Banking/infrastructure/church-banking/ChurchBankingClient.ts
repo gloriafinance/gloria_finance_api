@@ -577,8 +577,8 @@ function isNullableString(value: unknown): value is string | null {
   return value === null || typeof value === "string"
 }
 
-function isOptionalString(value: unknown): value is string | undefined {
-  return value === undefined || typeof value === "string"
+function isOptionalString(value: unknown): value is string | null | undefined {
+  return value === null || value === undefined || typeof value === "string"
 }
 
 function isPositiveInteger(value: unknown): value is number {

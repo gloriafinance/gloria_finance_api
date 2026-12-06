@@ -186,6 +186,9 @@ const buildChurchRepository = (church: FakeChurch): IChurchRepository => ({
     }
     return undefined
   },
+  async one(filter: { churchId: string }): Promise<Church | null> {
+    return (await this.findById(filter.churchId)) ?? null
+  },
   async upsert(): Promise<void> {
     throw new Error("Method not implemented in fake repository.")
   },

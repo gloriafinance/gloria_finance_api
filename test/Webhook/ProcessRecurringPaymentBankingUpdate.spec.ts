@@ -293,6 +293,11 @@ describe("ProcessRecurringPaymentBankingUpdate", () => {
 
   it("rejects an event for another church even when the reference exists", async () => {
     const ctx = setup()
+    // The repository filters by church, so another account finds no operation.
+    ctx.recurringRepository.one.mockImplementation(
+      async (filter: { churchId?: string }) =>
+        filter.churchId === "church-1" ? ctx.recurrence : undefined
+    )
 
     await expect(
       ctx.service.processPix({

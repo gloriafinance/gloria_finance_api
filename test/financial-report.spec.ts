@@ -642,6 +642,9 @@ const buildChurchRepository = (church: FakeChurch): IChurchRepository => ({
     }
     return undefined
   },
+  async one(filter: { churchId: string }): Promise<Church | null> {
+    return (await this.findById(filter.churchId)) ?? null
+  },
   async upsert(): Promise<void> {
     throw new Error("Method not implemented in fake repository.")
   },
@@ -941,7 +944,7 @@ describe("Financial reporting consistency", () => {
 
     assert.strictEqual(
       fakePdf.payload.summaryBySymbol[0].netResult,
-      incomeStatement.summary.netIncome,
+      incomeStatement.summary[0].summary.netIncome,
       "Net results between movement report and income statement should match"
     )
   })
@@ -1072,18 +1075,13 @@ describe("Financial reporting consistency", () => {
     expect(fundoFixo?.getExpenses()).toBeCloseTo(0, 2)
     expect(filhas?.getIncome()).toBeCloseTo(168, 2)
 
-    expect(response.cashFlowSnapshot.availabilityAccounts.income).toBeCloseTo(
-      3755.05,
-      2
-    )
-    expect(response.cashFlowSnapshot.availabilityAccounts.expenses).toBeCloseTo(
-      2199.03,
-      2
-    )
-    expect(response.cashFlowSnapshot.availabilityAccounts.total).toBeCloseTo(
-      1556.02,
-      2
-    )
+    const availabilityTotals =
+      response.cashFlowSnapshot.availabilityAccounts.totals
+
+    expect(availabilityTotals).toHaveLength(1)
+    expect(availabilityTotals[0].income).toBeCloseTo(3755.05, 2)
+    expect(availabilityTotals[0].expenses).toBeCloseTo(2199.03, 2)
+    expect(availabilityTotals[0].total).toBeCloseTo(1556.02, 2)
 
     const primarySummary = response.summary[0]?.summary
     expect(primarySummary?.revenue).toBeCloseTo(3958.05, 2)

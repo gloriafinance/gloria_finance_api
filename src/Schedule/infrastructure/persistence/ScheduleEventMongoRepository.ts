@@ -1,6 +1,7 @@
 import { MongoRepository } from "@abejarano/ts-mongodb-criteria"
 import { Collection } from "mongodb"
 import { ScheduleEvent } from "../../domain/ScheduleEvent"
+import { ScheduleEventStatus } from "../../domain/enums/ScheduleEventType"
 import type { IScheduleEventRepository } from "../../domain/interfaces/ScheduleEventRepository.interface"
 
 export class ScheduleEventMongoRepository
@@ -46,5 +47,34 @@ export class ScheduleEventMongoRepository
       { status: 1, startsAt: 1 },
       { background: true, name: "idx_schedule_status_starts_at" }
     )
+
+    await collection.createIndex(
+      { status: 1, endsAt: 1 },
+      { background: true, name: "idx_schedule_status_ends_at" }
+    )
+  }
+
+  async completeIfPublished(
+    churchId: string,
+    scheduleId: string,
+    completedAt: Date
+  ): Promise<boolean> {
+    const collection = await this.collection()
+
+    const result = await collection.updateOne(
+      {
+        churchId,
+        scheduleId,
+        status: ScheduleEventStatus.PUBLISHED,
+      },
+      {
+        $set: {
+          status: ScheduleEventStatus.COMPLETED,
+          updatedAt: completedAt,
+        },
+      }
+    )
+
+    return result.modifiedCount === 1
   }
 }

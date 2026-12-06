@@ -390,8 +390,8 @@ The project uses `tsconfig-paths` for module resolution. Available aliases:
 
 ## Testing Practices
 
--   Tests use Jest (v29.7.0) with ts-jest
--   Run tests with: `npm test`
+-   Tests use the Bun test runner (`bun test`), configured in `bunfig.toml`
+-   Run tests with: `bun test` (or `npm test`)
 -   Tests should follow the same layered architecture
 -   Mock repositories at the infrastructure boundary
 -   Focus on testing business logic in use cases

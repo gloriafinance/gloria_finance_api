@@ -4,13 +4,13 @@ import {
   AccountPayableNotFound,
   AccountPayableStatus,
   IAccountPayableRepository,
+  InstallmentNotFound,
   type PayAccountPayableRequest,
-  type SupplierType,
+  SupplierType,
 } from "@/AccountsPayable/domain"
 import {
   AccountType,
   AvailabilityAccount,
-  AvailabilityAccountChurchMismatch,
   AvailabilityAccountNotFound,
   ConceptType,
   CostCenter,
@@ -210,6 +210,9 @@ describe("PayAccountPayable", () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    jest
+      .spyOn(MongoTransaction, "run")
+      .mockImplementation(async (callback) => callback({} as MongoTransaction))
 
     financialConceptRepository.one.mockResolvedValue(createConcept())
     ;(
@@ -251,14 +254,14 @@ describe("PayAccountPayable", () => {
     )
   })
 
-  it("throws AvailabilityAccountChurchMismatch when the availability account belongs to another church", async () => {
+  it("scopes the availability account lookup to the payable church", async () => {
     accountPayableRepository.one.mockResolvedValueOnce(createAccountPayable())
-    availabilityAccountRepository.one.mockResolvedValueOnce(
-      createAvailabilityAccount({ churchId: "church-2" })
-    )
 
-    await expect(useCase.execute(createRequest())).rejects.toBeInstanceOf(
-      AvailabilityAccountChurchMismatch
+    await useCase.execute(createRequest())
+
+    expect(availabilityAccountRepository.one).toHaveBeenCalledWith(
+      expect.objectContaining({ churchId: "church-1" }),
+      expect.anything()
     )
   })
 
@@ -270,8 +273,10 @@ describe("PayAccountPayable", () => {
 
     const request = createRequest({ installmentIds: ["unknown-installment"] })
 
-    await expect(useCase.execute(request)).resolves.toBeUndefined()
-    expect(accountPayableRepository.upsert).toHaveBeenCalledTimes(1)
+    await expect(useCase.execute(request)).rejects.toBeInstanceOf(
+      InstallmentNotFound
+    )
+    expect(accountPayableRepository.upsert).not.toHaveBeenCalled()
   })
 
   it("does not dispatch events when the transaction cannot commit", async () => {

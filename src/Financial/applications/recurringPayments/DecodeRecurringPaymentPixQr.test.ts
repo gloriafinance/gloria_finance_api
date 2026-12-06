@@ -1,4 +1,3 @@
-import { describe, expect, it, jest } from "@jest/globals"
 import { AccountType } from "@/FinanceConfig/domain/enums/AccountType.enum"
 import { Provider } from "@/Banking/domain/enums/Provider.enum"
 import { RecurringPayments } from "@/Financial/domain/RecurringPayments"

@@ -1,4 +1,3 @@
-import { describe, expect, it, jest } from "@jest/globals"
 import { RecurringPayments } from "@/Financial/domain/RecurringPayments"
 import { RegisterRecurringPaymentManually } from "./RegisterRecurringPaymentManually"
 

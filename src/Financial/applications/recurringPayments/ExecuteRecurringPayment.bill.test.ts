@@ -1,4 +1,3 @@
-import { describe, expect, it, jest } from "@jest/globals"
 import { ChurchBankingClientError } from "@/Banking/domain/exceptions/ChurchBankingClient.exception"
 import type {
   ChurchBankingBillPaymentResponse,

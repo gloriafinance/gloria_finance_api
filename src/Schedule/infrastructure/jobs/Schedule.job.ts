@@ -1,4 +1,5 @@
 import type { IListQueue } from "@/package/queue/domain"
+import { CompleteFinishedScheduleEvents } from "@/Schedule/application/jobs/CompleteFinishedScheduleEvents.ts"
 import { NotifyScheduleDay } from "@/Schedule/application/jobs/NotifyScheduleDay.ts"
 import { NotificationEventsAgent } from "@/Schedule/application/jobs/agents/NotificationEvents.agent.ts"
 import { ChurchMongoRepository } from "@/Church/infrastructure"
@@ -19,6 +20,15 @@ export const ScheduleQueue = (): IListQueue[] => [
     ],
     scheduler: {
       pattern: "0 6 * * *",
+      tz: "UTC",
+    },
+  },
+  {
+    name: CompleteFinishedScheduleEvents.name,
+    useClass: CompleteFinishedScheduleEvents,
+    inject: [ScheduleEventMongoRepository.getInstance()],
+    scheduler: {
+      pattern: "30 4 * * *",
       tz: "UTC",
     },
   },

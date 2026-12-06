@@ -74,11 +74,19 @@ export const PrepareFinanceRecordCriteria = (
   }
 
   if (request.startDate && request.endDate) {
-    const startDate = buildUtcDateTime(request.startDate.toString(), "00:00:00")
-    const endDate = buildUtcDateTime(request.endDate.toString(), "23:59:29")
+    const toUtcDateString = (value: Date | string): string =>
+      typeof value === "string"
+        ? value.slice(0, 10)
+        : value.toISOString().slice(0, 10)
 
-    console.log(startDate)
-    console.log(endDate)
+    const startDate = buildUtcDateTime(
+      toUtcDateString(request.startDate),
+      "00:00:00"
+    )
+    const endDate = buildUtcDateTime(
+      toUtcDateString(request.endDate),
+      "23:59:29"
+    )
 
     filters.push(
       new Map<string, any>([

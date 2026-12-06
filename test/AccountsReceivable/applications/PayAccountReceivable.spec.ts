@@ -2,7 +2,7 @@ import { PayAccountReceivable } from "@/AccountsReceivable/applications/PayAccou
 import {
   AccountReceivable,
   AccountsReceivableStatus,
-  IAccountsReceivableRepository,
+  type IAccountsReceivableRepository,
   InstallmentNotFound,
   PayAccountReceivableNotFound,
 } from "@/AccountsReceivable/domain"
@@ -13,12 +13,13 @@ import {
   FinancialConcept,
   StatementCategory,
 } from "@/Financial/domain"
-import {
+import type {
   IAvailabilityAccountRepository,
   IFinancialRecordRepository,
 } from "@/Financial/domain/interfaces"
-import { IQueueService } from "@/Shared/domain"
 import { AmountValue, InstallmentsStatus } from "@/Shared/domain"
+import { MongoTransaction } from "@abejarano/ts-mongodb-criteria"
+import type { IQueueService } from "@/package/queue/domain"
 
 type AccountReceivablePrimitives = ReturnType<
   AccountReceivable["toPrimitives"]
@@ -143,6 +144,10 @@ describe("PayAccountReceivable", () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    jest
+      .spyOn(MongoTransaction, "run")
+      .mockImplementation(async (callback) => callback({} as MongoTransaction))
+
     accountReceivableRepository.one.mockResolvedValue(createAccountReceivable())
     availabilityAccountRepository.one.mockResolvedValue(
       createAvailabilityAccount()
@@ -182,7 +187,7 @@ describe("PayAccountReceivable", () => {
     await expect(useCase.execute(createRequest())).rejects.toBeInstanceOf(
       InstallmentNotFound
     )
-    expect(accountReceivableRepository.upsert).toHaveBeenCalledTimes(1)
+    expect(accountReceivableRepository.upsert).not.toHaveBeenCalled()
   })
 
   it("uses the payment date when dispatching the financial record", async () => {
@@ -192,7 +197,8 @@ describe("PayAccountReceivable", () => {
 
     expect(queueService.dispatch).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ date })
+      expect.objectContaining({ date }),
+      undefined
     )
   })
 })
