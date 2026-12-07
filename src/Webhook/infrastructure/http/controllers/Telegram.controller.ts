@@ -8,10 +8,6 @@ import {
   type ServerRequest,
   type ServerResponse,
 } from "bun-platform-kit"
-import {
-  LinkTelegramAccount,
-  type LinkTelegramAccountStatus,
-} from "@/Church/applications"
 import { UserMongoRepository } from "@/SecuritySystem/infrastructure"
 import { Logger } from "@/Shared/adapter"
 import { HttpStatus } from "@/Shared/domain"
@@ -19,8 +15,12 @@ import {
   CacheProviderService,
   sendTelegramChatMessage,
 } from "@/Shared/infrastructure"
+import {
+  LinkTelegramAccount,
+  type LinkTelegramAccountStatus,
+} from "@/package/telegram"
 
-type TelegramUpdatePayload = {
+type TelegramPayload = {
   update_id?: number
   message?: {
     message_id?: number
@@ -54,7 +54,7 @@ const STATUS_REPLY_MESSAGE: Record<LinkTelegramAccountStatus, string> = {
 const MISSING_TOKEN_REPLY_MESSAGE =
   "ℹ️ Para conectar sua conta, acesse Configurações no Glória Finance e clique em Conectar Telegram para gerar seu link de vinculação."
 
-@Controller("/webhooks")
+@Controller("/webhooks/telegram")
 export class TelegramController {
   private readonly logger = Logger(TelegramController.name)
 
@@ -65,12 +65,14 @@ export class TelegramController {
       .TELEGRAM_WEBHOOK_SECRET
   ) {}
 
-  @Post("/telegram")
+  @Post("/")
   async telegram(
-    @Body() body: TelegramUpdatePayload,
+    @Body() body: TelegramPayload,
     @Req() req: ServerRequest,
     @Res() res: ServerResponse
   ) {
+    this.logger.info("Received a Telegram webhook .", body)
+
     if (!this.isAuthorizedSecret(req)) {
       this.logger.info("Rejected Telegram webhook with invalid secret token")
       res.status(HttpStatus.UNAUTHORIZED).send({ message: "Unauthorized." })
@@ -149,7 +151,7 @@ export class TelegramController {
   private isAuthorizedSecret(req: ServerRequest): boolean {
     const expected = this.webhookSecret?.trim()
     if (!expected) {
-      return true
+      return false
     }
 
     const headerValue = req.headers?.["x-telegram-bot-api-secret-token"]

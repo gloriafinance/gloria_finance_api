@@ -5,7 +5,11 @@ import {
   User,
 } from "../../domain"
 import { Collection, MongoServerError, ObjectId } from "mongodb"
-import { IRepository, MongoRepository } from "@abejarano/ts-mongodb-criteria"
+import { MongoRepository } from "@abejarano/ts-mongodb-criteria"
+import type {
+  IRepository,
+  MongoTransaction,
+} from "@abejarano/ts-mongodb-criteria"
 
 interface Repository extends IUserRepository, IRepository<User> {}
 
@@ -24,6 +28,25 @@ export class UserMongoRepository
       UserMongoRepository.instance = new UserMongoRepository()
     }
     return UserMongoRepository.instance
+  }
+
+  override async upsert(
+    user: User,
+    transaction?: MongoTransaction
+  ): Promise<void> {
+    const primitives: Record<string, unknown> = { ...user.toPrimitives() }
+    delete primitives.telegramId
+    delete primitives.telegramChatId
+    delete primitives.isTelegramBotConnected
+
+    const currentId = user.getId()
+    const mongoId =
+      currentId === undefined ? new ObjectId() : new ObjectId(currentId)
+    if (currentId === undefined) {
+      user.assignId(mongoId.toString())
+    }
+
+    await this.updateOne({ _id: mongoId }, { $set: primitives }, transaction)
   }
 
   async findByEmail(email: string): Promise<User | undefined> {

@@ -8,11 +8,6 @@ export { SetWhatsappCredentials } from "./whatsapp/SetWhatsappCredentials"
 export { DisconnectWhatsappIntegration } from "./whatsapp/DisconnectWhatsappIntegration"
 export { SendWhatsappTextMessage } from "./whatsapp/SendWhatsappTextMessage"
 export { RotateWhatsappAccessTokensJob } from "./whatsapp/RotateWhatsappAccessTokens.job"
-export { GenerateTelegramConnectToken } from "./telegram/GenerateTelegramConnectToken"
-export {
-  LinkTelegramAccount,
-  type LinkTelegramAccountStatus,
-} from "./telegram/LinkTelegramAccount"
 
 export { UploadChurchLogo } from "./church/UploadChurchLogo"
 export { GenerateDevotionalJob } from "./devotional/jobs/GenerateDevotional.job"

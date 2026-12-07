@@ -1,5 +1,5 @@
 export interface ICacheService {
-  set(key: string, value: any, ttlSeconds: number): Promise<void>
+  set(key: string, value: any, ttlSeconds: number): Promise<boolean>
 
   get<T>(key: string): Promise<T | null>
 

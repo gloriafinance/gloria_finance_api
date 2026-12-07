@@ -2,7 +2,7 @@ import {
   GenerateTelegramConnectToken,
   LinkTelegramAccount,
 } from "@/Church/applications"
-import { buildTelegramLinkCacheKey } from "@/Church/applications/telegram/TelegramLinkCache"
+import { buildTelegramLinkCacheKey } from "@/package/telegram/TelegramLinkCache.ts"
 import { TelegramAlreadyConnected } from "@/Church/domain"
 import {
   type IUserRepository,
@@ -17,9 +17,13 @@ import { Criteria, Paginate } from "@abejarano/ts-mongodb-criteria"
 
 class InMemoryCache implements ICacheService {
   readonly store = new Map<string, { value: unknown; ttlSeconds: number }>()
+  failWrites = false
 
-  async set(key: string, value: any, ttlSeconds: number): Promise<void> {
+  async set(key: string, value: any, ttlSeconds: number): Promise<boolean> {
+    if (this.failWrites) return false
+
     this.store.set(key, { value, ttlSeconds })
+    return true
   }
 
   async get<T>(key: string): Promise<T | null> {
@@ -181,6 +185,20 @@ describe("Telegram bot linking flow", () => {
     await expect(
       useCase.execute({ userId: "user-1", churchId: "church-1" })
     ).rejects.toBeInstanceOf(TelegramAlreadyConnected)
+    expect(cache.store.size).toBe(0)
+  })
+
+  it("does not return a token when cache storage fails", async () => {
+    const repo = new InMemoryTelegramUserRepository()
+    const cache = new InMemoryCache()
+    repo.seed(buildUser())
+    cache.failWrites = true
+
+    const useCase = new GenerateTelegramConnectToken(repo, cache)
+
+    await expect(
+      useCase.execute({ userId: "user-1", churchId: "church-1" })
+    ).rejects.toThrow("Failed to store Telegram link token.")
     expect(cache.store.size).toBe(0)
   })
 

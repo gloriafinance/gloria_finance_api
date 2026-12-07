@@ -1,10 +1,10 @@
 import { Logger } from "@/Shared/adapter"
 import type { ICacheService } from "@/Shared/domain"
-import type { IUserRepository } from "@/SecuritySystem/domain"
+import { type IUserRepository, User } from "@/SecuritySystem/domain"
 import {
   buildTelegramLinkCacheKey,
   type TelegramLinkTokenPayload,
-} from "./TelegramLinkCache"
+} from "./TelegramLinkCache.ts"
 
 export type LinkTelegramAccountCommand = {
   token: string
@@ -61,7 +61,9 @@ export class LinkTelegramAccount {
     // Consume immediately so a single-use token cannot be replayed concurrently.
     await this.cacheService.invalidate(cacheKey)
 
-    const user = await this.userRepository.findByUserId(cachedPayload.userId)
+    const user: User | null = await this.userRepository.one({
+      userId: cachedPayload.userId,
+    })
     if (
       !user ||
       !user.isActive ||

@@ -6,16 +6,17 @@ import {
   UserDisabled,
   UserNotFound,
 } from "@/SecuritySystem/domain"
-import { TelegramAlreadyConnected } from "../../domain"
+import { TelegramAlreadyConnected } from "@/Church/domain"
 import {
   buildTelegramLinkCacheKey,
   TELEGRAM_LINK_TOKEN_TTL_SECONDS,
   type TelegramLinkTokenPayload,
-} from "./TelegramLinkCache"
+} from "./TelegramLinkCache.ts"
 
 export type GenerateTelegramConnectTokenInput = {
   userId: string
   churchId: string
+  lang: string
 }
 
 export type GenerateTelegramConnectTokenOutput = {
@@ -36,6 +37,7 @@ export class GenerateTelegramConnectToken {
     const userId = typeof input.userId === "string" ? input.userId.trim() : ""
     const churchId =
       typeof input.churchId === "string" ? input.churchId.trim() : ""
+    const lang = input.lang
 
     if (!userId || !churchId) {
       throw new GenericException(
@@ -43,7 +45,7 @@ export class GenerateTelegramConnectToken {
       )
     }
 
-    const user = await this.userRepository.one({ userId })
+    const user = await this.userRepository.one({ userId, churchId })
     if (!user) {
       this.logger.info("Telegram token requested for unknown user", {
         userId,
@@ -56,12 +58,6 @@ export class GenerateTelegramConnectToken {
       throw new UserDisabled(user.getEmail())
     }
 
-    if (user.getChurchId() !== churchId) {
-      throw new GenericException(
-        "Authenticated user does not belong to the active church."
-      )
-    }
-
     if (user.hasTelegramBotConnected()) {
       throw new TelegramAlreadyConnected()
     }
@@ -71,13 +67,17 @@ export class GenerateTelegramConnectToken {
       token,
       churchId,
       userId,
+      lang,
     }
 
-    await this.cacheService.set(
+    const tokenStored = await this.cacheService.set(
       buildTelegramLinkCacheKey(token),
       payload,
       TELEGRAM_LINK_TOKEN_TTL_SECONDS
     )
+    if (!tokenStored) {
+      throw new Error("Failed to store Telegram link token.")
+    }
 
     this.logger.info("Generated temporary Telegram link token", {
       userId,

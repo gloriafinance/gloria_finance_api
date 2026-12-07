@@ -4,6 +4,7 @@ export type TelegramLinkTokenPayload = {
   token: string
   churchId: string
   userId: string
+  lang: string
 }
 
 export function buildTelegramLinkCacheKey(token: string): string {

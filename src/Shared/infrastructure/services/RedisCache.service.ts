@@ -31,22 +31,29 @@ export class RedisCacheService implements ICacheService {
     return RedisCacheService.instance
   }
 
-  async set(key: string, value: any, ttlSeconds: number): Promise<void> {
+  async set(key: string, value: any, ttlSeconds: number): Promise<boolean> {
     const connected = await this.connectIfNeeded()
-    if (!connected) return
+    if (!connected) return false
 
     const payload: CachePayload<any> = {
       value: value ?? null,
     }
 
     try {
-      await this.client.set(key, JSON.stringify(payload), "EX", ttlSeconds)
+      const result = await this.client.set(
+        key,
+        JSON.stringify(payload),
+        "EX",
+        ttlSeconds
+      )
+      return result === "OK"
     } catch (error) {
       this.logger.error("Redis cache set failed", {
         key,
         error,
         status: this.client.status,
       })
+      return false
     }
   }
 

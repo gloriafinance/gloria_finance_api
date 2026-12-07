@@ -1,12 +1,7 @@
 import { HttpStatus } from "@/Shared/domain"
 import { GenericException } from "@/Shared/domain/exceptions/generic-exception"
 import domainResponse from "@/Shared/helpers/domainResponse"
-import {
-  DisconnectWhatsappIntegration,
-  GenerateTelegramConnectToken,
-  SendWhatsappTextMessage,
-  SetWhatsappCredentials,
-} from "@/Church/applications"
+
 import { ChurchMongoRepository } from "@/Church/infrastructure"
 import { UserMongoRepository } from "@/SecuritySystem/infrastructure"
 import {
@@ -30,6 +25,12 @@ import {
   WhatsappConnectionResolverService,
 } from "@/package/whatsapp"
 import SendWhatsappTestMessageValidator from "../validators/SendWhatsappTestMessage.validator"
+import {
+  DisconnectWhatsappIntegration,
+  SendWhatsappTextMessage,
+  SetWhatsappCredentials,
+} from "@/Church/applications"
+import { GenerateTelegramConnectToken } from "@/package/telegram"
 
 @Controller("/api/v1/integrations")
 export class IntegrationsController {
@@ -160,6 +161,7 @@ export class IntegrationsController {
       ).execute({
         userId: req.auth?.userId ?? "",
         churchId: req.auth?.churchId ?? "",
+        lang: req.auth.lang ?? "pt-BR",
       })
 
       res.status(HttpStatus.OK).send({

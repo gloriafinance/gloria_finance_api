@@ -39,6 +39,33 @@ describe("TelegramController webhook", () => {
     expect(sendReplyMock).not.toHaveBeenCalled()
   })
 
+  it("rejects requests when the webhook secret is not configured", async () => {
+    const executeMock = jest.fn()
+    const sendReplyMock = jest.fn()
+    const controller = new TelegramController(
+      { execute: executeMock },
+      sendReplyMock,
+      ""
+    )
+    const res = buildRes()
+
+    await controller.telegram(
+      {
+        message: {
+          from: { id: 987654321 },
+          chat: { id: 987654321, type: "private" },
+          text: "/start a8f92b-token",
+        },
+      },
+      { headers: {} } as any,
+      res as any
+    )
+
+    expect(res.status).toHaveBeenCalledWith(HttpStatus.UNAUTHORIZED)
+    expect(executeMock).not.toHaveBeenCalled()
+    expect(sendReplyMock).not.toHaveBeenCalled()
+  })
+
   it("processes /start <token> when secret matches and replies to chatId", async () => {
     const executeMock = jest.fn().mockResolvedValue("LINKED")
     const sendReplyMock = jest.fn().mockResolvedValue(undefined)
@@ -84,7 +111,7 @@ describe("TelegramController webhook", () => {
     const controller = new TelegramController(
       { execute: executeMock },
       sendReplyMock,
-      ""
+      "super-secret"
     )
     const res = buildRes()
 
@@ -97,7 +124,9 @@ describe("TelegramController webhook", () => {
           text: "Hola",
         },
       },
-      { headers: {} } as any,
+      {
+        headers: { "x-telegram-bot-api-secret-token": "super-secret" },
+      } as any,
       res as any
     )
 

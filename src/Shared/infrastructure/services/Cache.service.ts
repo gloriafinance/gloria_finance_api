@@ -25,9 +25,10 @@ export class CacheService implements ICacheService {
     return CacheService.instance
   }
 
-  async set(key: string, value: any, ttlSeconds: number): Promise<void> {
+  async set(key: string, value: any, ttlSeconds: number): Promise<boolean> {
     const expiry = Date.now() + ttlSeconds * 1000
     this.cache.set(key, { data: value, expiry })
+    return true
   }
 
   async get<T>(key: string): Promise<T | null> {
