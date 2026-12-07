@@ -1,5 +1,10 @@
-import { IUserRepository, User } from "../../domain"
-import { Collection, ObjectId } from "mongodb"
+import {
+  type IUserRepository,
+  type LinkTelegramAccountInput,
+  type LinkTelegramAccountPersistenceResult,
+  User,
+} from "../../domain"
+import { Collection, MongoServerError, ObjectId } from "mongodb"
 import { IRepository, MongoRepository } from "@abejarano/ts-mongodb-criteria"
 
 interface Repository extends IUserRepository, IRepository<User> {}
@@ -83,7 +88,74 @@ export class UserMongoRepository
     )
   }
 
-  protected ensureIndexes(collection: Collection): Promise<void> {
-    return Promise.resolve(undefined)
+  async linkTelegramAccount(
+    input: LinkTelegramAccountInput
+  ): Promise<LinkTelegramAccountPersistenceResult> {
+    const collection = await this.collection()
+
+    try {
+      const result = await collection.updateOne(
+        {
+          userId: input.userId,
+          churchId: input.churchId,
+          isActive: true,
+          isTelegramBotConnected: { $ne: true },
+        },
+        {
+          $set: {
+            telegramId: input.telegramId,
+            telegramChatId: input.telegramChatId,
+            isTelegramBotConnected: true,
+          },
+        }
+      )
+
+      if (result.matchedCount === 0) {
+        return "USER_NOT_FOUND_OR_ALREADY_CONNECTED"
+      }
+
+      return "LINKED"
+    } catch (error: unknown) {
+      if (this.isDuplicateKeyError(error)) {
+        return "TELEGRAM_ALREADY_LINKED"
+      }
+      throw error
+    }
+  }
+
+  private isDuplicateKeyError(error: unknown): boolean {
+    if (error instanceof MongoServerError) {
+      return error.code === 11000
+    }
+    return (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      (error as { code?: unknown }).code === 11000
+    )
+  }
+
+  protected async ensureIndexes(collection: Collection): Promise<void> {
+    await collection.createIndex(
+      { telegramId: 1 },
+      {
+        unique: true,
+        name: "idx_bk_users_telegram_id_unique",
+        partialFilterExpression: {
+          telegramId: { $type: "string" },
+        },
+      }
+    )
+
+    await collection.createIndex(
+      { telegramChatId: 1 },
+      {
+        unique: true,
+        name: "idx_bk_users_telegram_chat_id_unique",
+        partialFilterExpression: {
+          telegramChatId: { $type: "string" },
+        },
+      }
+    )
   }
 }

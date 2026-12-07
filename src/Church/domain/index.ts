@@ -34,6 +34,7 @@ export { ChurchDepartmentAlreadyExists } from "./exceptions/ChurchDepartmentAlre
 export { InvalidChurchDepartment } from "./exceptions/InvalidChurchDepartment.exception"
 export { WhatsappCredentialAlreadyAssigned } from "./exceptions/WhatsappCredentialAlreadyAssigned.exception"
 export { WhatsappCredentialsNotConfigured } from "./exceptions/WhatsappCredentialsNotConfigured.exception"
+export { TelegramAlreadyConnected } from "./exceptions/TelegramAlreadyConnected.exception"
 export { DevotionalNotFound } from "./exceptions/DevotionalNotFound.exception"
 export { DevotionalCommentNotFound } from "./exceptions/DevotionalCommentNotFound.exception"
 export { DevotionalCommentEditNotAllowed } from "./exceptions/DevotionalCommentEditNotAllowed.exception"

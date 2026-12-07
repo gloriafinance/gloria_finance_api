@@ -39,6 +39,7 @@ server.addModules([
       "/ui/queues",
       "/health",
       "/webhooks/church-banking",
+      "/webhooks/telegram",
       "/docs",
     ],
     windowMs: 8 * 60 * 1000,

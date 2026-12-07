@@ -3,10 +3,12 @@ import { GenericException } from "@/Shared/domain/exceptions/generic-exception"
 import domainResponse from "@/Shared/helpers/domainResponse"
 import {
   DisconnectWhatsappIntegration,
+  GenerateTelegramConnectToken,
   SendWhatsappTextMessage,
   SetWhatsappCredentials,
 } from "@/Church/applications"
 import { ChurchMongoRepository } from "@/Church/infrastructure"
+import { UserMongoRepository } from "@/SecuritySystem/infrastructure"
 import {
   Body,
   Controller,
@@ -19,6 +21,7 @@ import {
 } from "bun-platform-kit"
 import {
   type AuthenticatedRequest,
+  CacheProviderService,
   PermissionMiddleware,
 } from "@/Shared/infrastructure"
 import { Logger } from "@/Shared/adapter"
@@ -140,6 +143,30 @@ export class IntegrationsController {
       })
     } catch (e: any) {
       this.logger.error("WhatsApp test message failed", e)
+      domainResponse(e, res)
+    }
+  }
+
+  @Post("/telegram")
+  @Use([PermissionMiddleware])
+  async connectTelegram(
+    @Req() req: AuthenticatedRequest,
+    @Res() res: ServerResponse
+  ) {
+    try {
+      const result = await new GenerateTelegramConnectToken(
+        UserMongoRepository.getInstance(),
+        CacheProviderService.getInstance()
+      ).execute({
+        userId: req.auth?.userId ?? "",
+        churchId: req.auth?.churchId ?? "",
+      })
+
+      res.status(HttpStatus.OK).send({
+        token: result.token,
+      })
+    } catch (e: any) {
+      this.logger.error("Telegram connect token generation failed", e)
       domainResponse(e, res)
     }
   }

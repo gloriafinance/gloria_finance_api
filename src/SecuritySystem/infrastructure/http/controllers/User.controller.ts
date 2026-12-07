@@ -73,12 +73,16 @@ type ChurchContext = {
   asaasConnect: boolean
 }
 
-type AuthResponse = Omit<UserPrimitives, "password" | "churchId"> & {
+type AuthResponse = Omit<
+  UserPrimitives,
+  "password" | "churchId" | "telegramId" | "telegramChatId"
+> & {
   church: ChurchContext
   roles: string[]
   token: string
   refreshToken: string
   asaasConnect: boolean
+  isTelegramBotConnected: boolean
 }
 
 @Controller("/api/v1/user")
@@ -410,9 +414,12 @@ export class UserController {
     const responseUser = user.toPrimitives()
     delete responseUser.password
     delete responseUser.churchId
+    delete responseUser.telegramId
+    delete responseUser.telegramChatId
 
     return {
       ...responseUser,
+      isTelegramBotConnected: Boolean(responseUser.isTelegramBotConnected),
       church,
       roles: roles!.getRoles(),
       token,
