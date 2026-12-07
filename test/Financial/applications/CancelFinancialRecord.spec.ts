@@ -141,6 +141,62 @@ describe("CancelFinancialRecord", () => {
     transactionRun.mockRestore()
   })
 
+  it("keeps a manual income cancellation in the record month and out of the contribution flow", async () => {
+    const recordDate = new Date("2026-11-10T00:00:00.000Z")
+    const incomeRecord = {
+      getFinancialRecordId: () => "financial-record-1",
+      getChurchId: () => "church-1",
+      getDate: () => recordDate,
+      getType: () => FinancialRecordType.INCOME,
+      getStatus: () => FinancialRecordStatus.CLEARED,
+      getReference: () => undefined,
+    } as any
+    financialRecordRepository.one.mockResolvedValue(incomeRecord)
+
+    const transactionRun = jest
+      .spyOn(MongoTransaction, "run")
+      .mockImplementation(async (callback) => callback({} as MongoTransaction))
+    const cancelRecord = jest.spyOn(useCase as any, "cancelRecord").mockResolvedValue({
+      availabilityAccount,
+      amount: 100,
+      concept: "Reversão do movimento financial-record-1",
+      operationType: TypeOperationMoney.MONEY_OUT,
+      createdAt: new Date("2026-12-07T00:00:00.000Z"),
+    })
+    const refundContribution = jest
+      .spyOn(useCase as any, "refundContribution")
+      .mockResolvedValue(undefined)
+
+    await useCase.execute({
+      financialRecordId: "financial-record-1",
+      churchId: "church-1",
+      createdBy: "user-1",
+    })
+
+    // The manual flow still validates the original month, not the cancellation
+    // date, and it never reaches the contribution refund.
+    expect(financialYearRepository.one).toHaveBeenCalledWith({
+      month: 11,
+      year: 2026,
+      churchId: "church-1",
+    })
+    expect(cancelRecord).toHaveBeenCalledWith(
+      expect.objectContaining({
+        financialRecord: incomeRecord,
+        origin: { type: "MANUAL" },
+      })
+    )
+    expect(refundContribution).not.toHaveBeenCalled()
+    expect(contributionRepository.one).not.toHaveBeenCalled()
+    expect(contributionRepository.upsert).not.toHaveBeenCalled()
+    expect(queueService.dispatch).toHaveBeenCalledWith(
+      QueueName.UpdateAvailabilityAccountBalanceJob,
+      expect.objectContaining({ amount: 100 })
+    )
+
+    transactionRun.mockRestore()
+  })
+
   it("preserves the original financial concept in the reversal", async () => {
     const financialConcept = {
       getFinancialConceptId: () => "concept-1",

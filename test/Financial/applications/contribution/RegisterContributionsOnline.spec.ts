@@ -66,4 +66,16 @@ describe("RegisterContributionsOnline", () => {
 
     expect(ctx.contributions.upsert).not.toHaveBeenCalled()
   })
+
+  it("keeps manual declarations out of the financial-record dedupe", async () => {
+    // A member can declare several contributions; only the bank webhook links
+    // one contribution to one income.
+    const ctx = setup({ contributionId: "contribution-existing" })
+    const { financialRecordId: _financialRecordId, ...manualParams } = ctx.params
+
+    await ctx.useCase.execute(manualParams, ctx.member as never, concept())
+
+    expect(ctx.contributions.one).not.toHaveBeenCalled()
+    expect(ctx.contributions.upsert).toHaveBeenCalledTimes(1)
+  })
 })
