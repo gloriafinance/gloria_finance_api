@@ -13,6 +13,7 @@ import {
 } from "./enums/FinancialRecordType.enum"
 import { DateBR, StringToDate } from "@/Shared/helpers/date"
 import { FinancialConceptRequired } from "@/Financial/domain/exceptions/FinancialConceptRequired.exception.ts"
+import { BankingTransferCancellationMismatch } from "./exceptions/BankingTransferCancellationMismatch.exception"
 
 export class FinanceRecord extends AggregateRoot {
   private costCenter?: {
@@ -275,6 +276,17 @@ export class FinanceRecord extends AggregateRoot {
     const previousStatus = this.status
     this.status = status
     this.applyStatusSideEffects(status, previousStatus)
+  }
+
+  voidAfterBankingCancellation(externalReference: string): void {
+    if (
+      this.status !== FinancialRecordStatus.RECONCILED ||
+      this.bankingExternalReference !== externalReference
+    ) {
+      throw new BankingTransferCancellationMismatch()
+    }
+
+    this.setStatus(FinancialRecordStatus.VOID)
   }
 
   getStatus(): FinancialRecordStatus {

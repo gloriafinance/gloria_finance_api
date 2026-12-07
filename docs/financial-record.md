@@ -24,9 +24,16 @@ A[pending] --> B[cleared]
 B --> C[reconciled]
 A --> D[void]
 B --> D[void]
+C --> D[void — confirmed provider cancellation]
 ```
 
 **Regla:** No se puede saltar directamente de `pending` a `reconciled`.
+
+Una cancelación manual no puede anular un registro `reconciled`. La transición
+`reconciled → void` solo se permite al procesar una cancelación confirmada del
+proveedor bancario, y debe coincidir con el `bankingExternalReference` del registro.
+El registro de reversión y la anulación del original se guardan en la misma
+transacción; los efectos de saldo se publican después del commit.
 
 ### 🧠 Recomendaciones
 

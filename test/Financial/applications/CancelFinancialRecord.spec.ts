@@ -159,6 +159,7 @@ describe("CancelFinancialRecord", () => {
       } as any,
       createdBy: "user-1",
       transaction: {} as MongoTransaction,
+      origin: { type: "MANUAL" },
     })
 
     expect(financeRecordReversal).toHaveBeenCalledWith(

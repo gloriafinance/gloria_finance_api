@@ -1,8 +1,6 @@
 import type { IFinancialYearRepository } from "@/ConsolidatedFinancial/domain"
-import type {
-  IAvailabilityAccountRepository,
-  IFinancialRecordRepository,
-} from "@/Financial/domain/interfaces"
+import type { IFinancialRecordRepository } from "@/Financial/domain/interfaces"
+import type { IAvailabilityAccountRepository } from "@/FinanceConfig/domain"
 import type { DatabaseTransactionContext } from "@/Shared/adapter"
 import { Logger } from "@/Shared/adapter"
 import {
@@ -34,6 +32,16 @@ export class UpdateFinancialRecord {
     private readonly queueService: IQueueService
   ) {}
 
+  async executeBankingTransferCancellation(
+    financialRecord: FinanceRecord,
+    externalReference: string,
+    transaction: DatabaseTransactionContext
+  ): Promise<void> {
+    financialRecord.voidAfterBankingCancellation(externalReference)
+    financialRecord.update()
+    await this.financialRecordRepository.upsert(financialRecord, transaction)
+  }
+
   async execute(
     args: UpdateStatusFinancialRecordQueue,
     options?: UpdateFinancialRecordOptions,
@@ -63,9 +71,8 @@ export class UpdateFinancialRecord {
       })
     }
 
-    // The status change is the transition, so it is refused here rather than
-    // relying on every caller to check first. A reconciled record is backed by a
-    // real bank debit that cannot be undone locally.
+    // Ordinary status updates cannot void a reconciled record. Confirmed
+    // banking cancellations use the separate identity-checked transition above.
     if (
       previousStatus === FinancialRecordStatus.RECONCILED &&
       args.status === FinancialRecordStatus.VOID

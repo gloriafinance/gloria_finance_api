@@ -39,6 +39,21 @@ type CancellationSideEffects = {
   >
 }
 
+type CancellationOrigin =
+  | { type: "MANUAL" }
+  | {
+      type: "BANKING_PROVIDER"
+      existing: FinanceRecord
+      externalReference: string
+    }
+
+type CancellationCommand = {
+  financialRecordId: string
+  churchId: string
+  createdBy: string
+  origin: CancellationOrigin
+}
+
 /**
  * Este caso de uso se encarga de anular un registro financiero.
  * Si el registro es de tipo DESCARGO o INGRESO, se procede a revertirlo.
@@ -54,26 +69,56 @@ export class CancelFinancialRecord {
   ) {}
 
   async execute(params: {
-    financialRecordId?: string
+    financialRecordId: string
     churchId: string
     createdBy: string
-    existing?: FinanceRecord
   }) {
-    this.logger.info(`Execute cancel financial record:`, params)
+    return await this.executeCancellation({
+      ...params,
+      origin: { type: "MANUAL" },
+    })
+  }
 
-    const { financialRecordId, churchId, createdBy } = params
+  async executeBankingTransferCancellation(params: {
+    existing: FinanceRecord
+    externalReference: string
+    churchId: string
+    createdBy: string
+  }) {
+    return await this.executeCancellation({
+      financialRecordId: params.existing.getFinancialRecordId(),
+      churchId: params.churchId,
+      createdBy: params.createdBy,
+      origin: {
+        type: "BANKING_PROVIDER",
+        existing: params.existing,
+        externalReference: params.externalReference,
+      },
+    })
+  }
 
-    // Checked before opening the transaction: a reconciled record is backed by a
-    // real bank debit, so the reversal is refused outright and there is no reason
-    // to start a transaction to discover it.
-    const existing = params.existing
-      ? params.existing
-      : await this.financialRecordRepository.one({
-          financialRecordId,
-          churchId,
-        })
+  private async executeCancellation(params: CancellationCommand) {
+    const { financialRecordId, churchId, createdBy, origin } = params
+    this.logger.info(`Execute cancel financial record:`, {
+      financialRecordId,
+      churchId,
+      origin: origin.type,
+    })
 
-    if (existing?.getStatus() === FinancialRecordStatus.RECONCILED) {
+    // Manual cancellation is rejected when the stored movement has already been
+    // reconciled. A confirmed provider cancellation has its own explicit path.
+    const existing =
+      origin.type === "MANUAL"
+        ? await this.financialRecordRepository.one({
+            financialRecordId,
+            churchId,
+          })
+        : origin.existing
+
+    if (
+      origin.type === "MANUAL" &&
+      existing?.getStatus() === FinancialRecordStatus.RECONCILED
+    ) {
       this.logger.error(`Reconciled movement cannot be cancelled`, params)
       throw new ReconciledRecordCannotBeCancelled()
     }
@@ -92,8 +137,19 @@ export class CancelFinancialRecord {
           )
 
           if (!financialRecord) {
-            this.logger.error(`Movement not found`, params)
+            this.logger.error(`Movement not found`, {
+              financialRecordId,
+              churchId,
+              origin: origin.type,
+            })
             throw new FinancialMovementNotFound()
+          }
+
+          if (
+            origin.type === "BANKING_PROVIDER" &&
+            financialRecord.getStatus() === FinancialRecordStatus.VOID
+          ) {
+            return null
           }
 
           const date = financialRecord.getDate()
@@ -111,13 +167,20 @@ export class CancelFinancialRecord {
               return await this.cancelOutgoRecord(
                 financialRecord,
                 createdBy,
-                transaction
+                transaction,
+                origin
               )
             case FinancialRecordType.INCOME:
+              if (origin.type === "BANKING_PROVIDER") {
+                throw new GenericException(
+                  "A banking transfer cancellation must target an outgo record"
+                )
+              }
               return await this.cancelRecord({
                 financialRecord,
                 createdBy,
                 transaction,
+                origin,
               })
             default:
               this.logger.error(
@@ -130,6 +193,14 @@ export class CancelFinancialRecord {
           }
         }
       )
+
+      if (!cancellationSideEffects) {
+        this.logger.info(`Banking transfer cancellation was already applied`, {
+          financialRecordId,
+          churchId,
+        })
+        return
+      }
 
       this.dispatchCancellationSideEffects(cancellationSideEffects)
       this.logger.info(`Financial record reversed successfully`)
@@ -176,15 +247,19 @@ export class CancelFinancialRecord {
   private async cancelOutgoRecord(
     financialRecord: FinanceRecord,
     createdBy: string,
-    transaction: DatabaseTransactionContext
-  ): Promise<CancellationSideEffects> {
+    transaction: DatabaseTransactionContext,
+    origin: CancellationOrigin
+  ): Promise<CancellationSideEffects | null> {
     this.logger.info(`Canceling outgo record`)
 
     const sideEffects = await this.cancelRecord({
       financialRecord,
       createdBy,
       transaction,
+      origin,
     })
+
+    if (!sideEffects) return null
 
     const costCenterId = financialRecord.getCostCenterId()
 
@@ -207,8 +282,9 @@ export class CancelFinancialRecord {
     financialRecord: FinanceRecord
     createdBy: string
     transaction: DatabaseTransactionContext
+    origin: CancellationOrigin
   }): Promise<CancellationSideEffects> {
-    const { financialRecord, createdBy, transaction } = params
+    const { financialRecord, createdBy, transaction, origin } = params
 
     const availabilityAccount = (await this.availabilityAccountRepository.one(
       {
@@ -232,30 +308,42 @@ export class CancelFinancialRecord {
           "Reversão do movimento " + financialRecord.getFinancialRecordId(),
         type: FinancialRecordType.REVERSAL,
         status: FinancialRecordStatus.VOID,
-        source: FinancialRecordSource.MANUAL,
+        source:
+          origin.type === "BANKING_PROVIDER"
+            ? FinancialRecordSource.AUTO
+            : FinancialRecordSource.MANUAL,
         createdBy,
       },
       transaction,
     })
 
-    await new UpdateFinancialRecord(
+    const updateFinancialRecord = new UpdateFinancialRecord(
       this.financialYearRepository,
       this.financialRecordRepository,
       this.availabilityAccountRepository,
       this.queueService
-    ).execute(
-      {
-        financialRecord: {
-          ...financialRecord.toPrimitives(),
-          id: financialRecord.getId(),
-        },
-        status: FinancialRecordStatus.VOID,
-      },
-      {
-        validateFinancialMonth: false,
-      },
-      transaction
     )
+    if (origin.type === "BANKING_PROVIDER") {
+      await updateFinancialRecord.executeBankingTransferCancellation(
+        financialRecord,
+        origin.externalReference,
+        transaction
+      )
+    } else {
+      await updateFinancialRecord.execute(
+        {
+          financialRecord: {
+            ...financialRecord.toPrimitives(),
+            id: financialRecord.getId(),
+          },
+          status: FinancialRecordStatus.VOID,
+        },
+        {
+          validateFinancialMonth: false,
+        },
+        transaction
+      )
+    }
 
     return {
       availabilityAccount,
