@@ -31,6 +31,7 @@ export class RegisterContributionsOnline {
       installmentId?: string
       accountReceivableId?: string
       availabilityAccount?: AvailabilityAccount
+      financialRecordId?: string
     },
 
     member: Member,
@@ -48,6 +49,7 @@ export class RegisterContributionsOnline {
       observation,
       amount,
       availabilityAccount,
+      financialRecordId,
       status,
     } = params
     const date = DateBR()
@@ -78,6 +80,7 @@ export class RegisterContributionsOnline {
         accountReceivableId: accountReceivableId,
         installmentId: installmentId,
       },
+      financialRecordId,
     })
 
     await this.contributionRepository.upsert(contribution)

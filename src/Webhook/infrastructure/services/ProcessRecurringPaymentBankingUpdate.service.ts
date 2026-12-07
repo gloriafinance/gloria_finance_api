@@ -12,6 +12,7 @@ import { FinanceRecordMongoRepository } from "@/Financial/infrastructure/persist
 import { FinancialConceptMongoRepository } from "@/FinanceConfig/infrastructure/presistence/FinancialConceptMongoRepository"
 import { FinancialConfigurationMongoRepository } from "@/FinanceConfig/infrastructure/presistence/FinancialConfigurationMongoRepository"
 import { AvailabilityAccountMongoRepository } from "@/FinanceConfig/infrastructure/presistence/AvailabilityAccountMongoRepository"
+import { OnlineContributionsMongoRepository } from "@/Financial/infrastructure/persistence/OnlineContributionsMongoRepository"
 import { QueueService } from "@/package/queue/infrastructure/QueueService"
 import { Logger } from "@/Shared/adapter/CustomLogger"
 import type { IRemoteReceiptStorage } from "@/Financial/domain/interfaces/RemoteReceiptStorage.interface"
@@ -224,7 +225,8 @@ export class ProcessRecurringPaymentBankingUpdate {
       FinancialYearMongoRepository.getInstance(),
       FinanceRecordMongoRepository.getInstance(),
       AvailabilityAccountMongoRepository.getInstance(),
-      QueueService.getInstance()
+      QueueService.getInstance(),
+      OnlineContributionsMongoRepository.getInstance()
     ).executeBankingTransferCancellation({
       existing: record,
       externalReference,

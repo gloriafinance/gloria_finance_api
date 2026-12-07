@@ -11,9 +11,9 @@ import {
 } from "bun-platform-kit"
 import { ProcessAsaasTransactionService } from "../../services/ProcessAsaasTransaction.service.ts"
 import {
-  ProcessRecurringPaymentBankingUpdate,
   type BillPaymentUpdatedEvent,
   type PixTransferUpdatedEvent,
+  ProcessRecurringPaymentBankingUpdate,
 } from "../../services/ProcessRecurringPaymentBankingUpdate.service.ts"
 import type { ChurchBankingWebhookRequest } from "../ChurchBankingWebhookBun.adapter.ts"
 import {
@@ -31,13 +31,14 @@ type BankingPaymentUpdatedEvent = {
   accountId: string
   data: {
     payment: {
+      providerPaymentId: string
       amountInCents: number
       transactionFeeInCents: number
       platformFeeInCents: number
       status: "RECEIVED" | "REFUNDED"
-      paymentDate: string
-      transactionReceiptUrl: string
-      externalReference: string
+      paymentDate: string | null
+      transactionReceiptUrl: string | null
+      externalReference: string | null
       payer?: { name: string; cpfCnpj: string }
     }
   }
@@ -48,7 +49,7 @@ type ChurchBankingWebhookEvent =
   | (PixTransferUpdatedEvent & { type: "BANKING_PIX_TRANSFER_UPDATED" })
   | (BillPaymentUpdatedEvent & { type: "BANKING_BILL_PAYMENT_UPDATED" })
 
-@Controller("/webhooks")
+@Controller("/webhooks/church-banking")
 export class ChurchBankingController {
   private logger = Logger(ChurchBankingController.name)
 
@@ -57,7 +58,7 @@ export class ChurchBankingController {
     private readonly recurringPaymentWebhook = new ProcessRecurringPaymentBankingUpdate()
   ) {}
 
-  @Post("/church-banking")
+  @Post("/")
   async receive(
     @Body() body: ChurchBankingWebhookEvent,
     @Req() req: ChurchBankingWebhookRequest,
@@ -84,19 +85,43 @@ export class ChurchBankingController {
 
       if (body.type === "BANKING_PAYMENT_UPDATED") {
         const payment = body.data.payment
-        await new ProcessAsaasTransactionService().handle({
-          id: body.id,
-          bankId: body.accountId,
-          churchId: body.externalAccountId,
-          amount: Number(payment.amountInCents) / 100,
-          transactionFeeInCents: payment.transactionFeeInCents,
-          platformFeeInCents: payment.platformFeeInCents,
-          date: payment.paymentDate,
-          invoice: payment.transactionReceiptUrl,
-          externalReference: payment.externalReference,
-          status: payment.status,
-          payer: payment.payer,
-        })
+        const service = new ProcessAsaasTransactionService()
+
+        if (payment.status === "REFUNDED") {
+          await service.refund({
+            churchId: body.externalAccountId,
+            amount: Number(payment.amountInCents) / 100,
+            providerPaymentId: payment.providerPaymentId,
+          })
+        } else {
+          // A received payment books an income, so the concept and the moment
+          // the money moved are mandatory. An incomplete payload is rejected
+          // instead of being completed with guessed values.
+          if (
+            payment.externalReference === null ||
+            payment.paymentDate === null
+          ) {
+            res
+              .status(HttpStatus.UNPROCESSABLE_ENTITY)
+              .send({ code: "CHURCH_BANKING_PAYMENT_INCOMPLETE" })
+            return
+          }
+
+          await service.handle({
+            id: body.id,
+            bankId: body.accountId,
+            churchId: body.externalAccountId,
+            amount: Number(payment.amountInCents) / 100,
+            transactionFeeInCents: payment.transactionFeeInCents,
+            platformFeeInCents: payment.platformFeeInCents,
+            date: payment.paymentDate,
+            invoice: payment.transactionReceiptUrl,
+            externalReference: payment.externalReference,
+            providerPaymentId: payment.providerPaymentId,
+            status: payment.status,
+            payer: payment.payer,
+          })
+        }
       } else if (body.type === "BANKING_PIX_TRANSFER_UPDATED") {
         await this.recurringPaymentWebhook.processPix(body)
       } else {
@@ -134,13 +159,17 @@ function isWebhookEvent(value: unknown): value is ChurchBankingWebhookEvent {
     if (!isRecord(body.data) || !isRecord(body.data.payment)) return false
     const payment = body.data.payment
     return (
+      typeof payment.providerPaymentId === "string" &&
       typeof payment.amountInCents === "number" &&
       typeof payment.transactionFeeInCents === "number" &&
       typeof payment.platformFeeInCents === "number" &&
       (payment.status === "RECEIVED" || payment.status === "REFUNDED") &&
-      typeof payment.paymentDate === "string" &&
-      typeof payment.transactionReceiptUrl === "string" &&
-      typeof payment.externalReference === "string" &&
+      (typeof payment.paymentDate === "string" ||
+        payment.paymentDate === null) &&
+      (typeof payment.transactionReceiptUrl === "string" ||
+        payment.transactionReceiptUrl === null) &&
+      (typeof payment.externalReference === "string" ||
+        payment.externalReference === null) &&
       (payment.payer === undefined || isRecord(payment.payer))
     )
   }

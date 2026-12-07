@@ -21,6 +21,7 @@ import { ChurchBankingController } from "@/Webhook/infrastructure/http/controlle
 import { supportControllers } from "@/Support/infrastructure/controllers"
 import { CashFlowController } from "@/Reports/infrastructure/http/controllers/CashFlow.controller.ts"
 import { ApiDocsController } from "@/Shared/infrastructure/http/controllers/ApiDocs.controller"
+import { TelegramController } from "@/Webhook/infrastructure/http/controllers/Telegram.controller.ts"
 
 export const controllersModule = () =>
   new ControllersModule([
@@ -45,5 +46,6 @@ export const controllersModule = () =>
     WorldController,
     WhatsappController,
     ChurchBankingController,
+    TelegramController,
     CashFlowController,
   ])

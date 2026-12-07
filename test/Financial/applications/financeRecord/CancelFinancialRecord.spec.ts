@@ -10,7 +10,8 @@ function build(status: FinancialRecordStatus) {
     { one: jest.fn() } as never,
     financialRecords as never,
     { one: jest.fn() } as never,
-    { dispatch: jest.fn() } as never
+    { dispatch: jest.fn() } as never,
+    { one: jest.fn(), upsert: jest.fn() } as never
   )
   return { service, financialRecords }
 }

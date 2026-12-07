@@ -280,7 +280,8 @@ export class FinanceRecord extends AggregateRoot {
 
   voidAfterBankingCancellation(externalReference: string): void {
     if (
-      this.status !== FinancialRecordStatus.RECONCILED ||
+      (this.status !== FinancialRecordStatus.CLEARED &&
+        this.status !== FinancialRecordStatus.RECONCILED) ||
       this.bankingExternalReference !== externalReference
     ) {
       throw new BankingTransferCancellationMismatch()

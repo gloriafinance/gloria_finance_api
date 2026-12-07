@@ -4,12 +4,16 @@ import {
   FinancialRecordType,
   FinancialRecordSource,
   FinancialRecordStatus,
+  FinancialConcept,
+  OnlineContributions,
+  OnlineContributionsStatus,
   TypeOperationMoney,
   type FinanceRecord,
 } from "@/Financial/domain"
 import type {
   IAvailabilityAccountRepository,
   IFinancialRecordRepository,
+  IOnlineContributionsRepository,
 } from "@/Financial/domain/interfaces"
 import type { IFinancialYearRepository } from "@/ConsolidatedFinancial/domain"
 import { type IQueueService, QueueName } from "@/package/queue/domain"
@@ -21,12 +25,18 @@ describe("CancelFinancialRecord", () => {
   } as unknown as jest.Mocked<IFinancialYearRepository>
   const financialRecordRepository = {
     one: jest.fn(),
+    upsert: jest.fn(),
   } as unknown as jest.Mocked<IFinancialRecordRepository>
-  const availabilityAccountRepository =
-    {} as unknown as jest.Mocked<IAvailabilityAccountRepository>
+  const availabilityAccountRepository = {
+    one: jest.fn(),
+  } as unknown as jest.Mocked<IAvailabilityAccountRepository>
   const queueService = {
     dispatch: jest.fn(),
   } as jest.Mocked<IQueueService>
+  const contributionRepository = {
+    one: jest.fn(),
+    upsert: jest.fn(),
+  } as unknown as jest.Mocked<IOnlineContributionsRepository>
   const availabilityAccount = {
     getChurchId: () => "church-1",
     getId: () => "availability-db-id",
@@ -42,6 +52,7 @@ describe("CancelFinancialRecord", () => {
       isClosed: () => false,
     } as any)
     financialRecordRepository.one.mockResolvedValue({
+      getFinancialRecordId: () => "financial-record-1",
       getDate: () => new Date(),
       getChurchId: () => "church-1",
       getType: () => FinancialRecordType.OUTGO,
@@ -52,7 +63,8 @@ describe("CancelFinancialRecord", () => {
       financialYearRepository,
       financialRecordRepository,
       availabilityAccountRepository,
-      queueService
+      queueService,
+      contributionRepository
     )
     jest.spyOn(useCase as any, "cancelOutgoRecord").mockResolvedValue({
       availabilityAccount,
@@ -160,6 +172,7 @@ describe("CancelFinancialRecord", () => {
       createdBy: "user-1",
       transaction: {} as MongoTransaction,
       origin: { type: "MANUAL" },
+      cancellationDate: new Date("2026-12-07T00:00:00.000Z"),
     })
 
     expect(financeRecordReversal).toHaveBeenCalledWith(
@@ -174,4 +187,260 @@ describe("CancelFinancialRecord", () => {
 
     updateFinancialRecord.mockRestore()
   })
+
+  describe("banking refund of an income", () => {
+    const conceptPrimitives = () => FinancialConceptPrimitives()
+    const concept = () => FinancialConcept.fromPrimitives(conceptPrimitives())
+
+    const bankAccount = {
+      getChurchId: () => "church-1",
+      getAvailabilityAccountId: () => "availability-1",
+      getId: () => "availability-db-id",
+      getAccountName: () => "Itaú",
+      getType: () => "BANK",
+      getSource: () => ({ bankId: "bank-1" }),
+      getSymbol: () => "R$",
+      toPrimitives: () => ({}),
+    } as any
+
+    function income(params?: {
+      status?: FinancialRecordStatus
+      bankingExternalReference?: string
+      reference?: { type: string; entityId: string }
+    }) {
+      return {
+        getFinancialRecordId: () => "financial-record-1",
+        getId: () => "financial-db-id",
+        getChurchId: () => "church-1",
+        getType: () => FinancialRecordType.INCOME,
+        getStatus: () => params?.status ?? FinancialRecordStatus.RECONCILED,
+        getDate: () => new Date("2026-11-10T00:00:00.000Z"),
+        getAmount: () => 100,
+        getAvailabilityAccountId: () => "availability-1",
+        getAvailabilityAccount: () => ({
+          availabilityAccountId: "availability-1",
+          accountName: "Itaú",
+          accountType: "BANK",
+          symbol: "R$",
+        }),
+        getFinancialConcept: () => concept(),
+        getCostCenterId: () => undefined,
+        getReference: () => params?.reference,
+        toPrimitives: () => ({
+          financialRecordId: "financial-record-1",
+          churchId: "church-1",
+          amount: 100,
+          type: FinancialRecordType.INCOME,
+          status: params?.status ?? FinancialRecordStatus.RECONCILED,
+          source: FinancialRecordSource.AUTO,
+          createdBy: "system",
+          date: "2026-11-10T00:00:00.000Z",
+          availabilityAccount: {
+            availabilityAccountId: "availability-1",
+            accountName: "Itaú",
+            accountType: "BANK",
+            symbol: "R$",
+          },
+          financialConcept: conceptPrimitives(),
+          bankingExternalReference: params?.bankingExternalReference,
+        }),
+        voidAfterBankingCancellation(externalReference: string) {
+          if (params?.bankingExternalReference !== externalReference) {
+            throw Object.assign(new Error("mismatch"), {
+              name: "BANKING_TRANSFER_CANCELLATION_MISMATCH",
+            })
+          }
+          this.status = FinancialRecordStatus.VOID
+        },
+        setStatus(status: FinancialRecordStatus) {
+          this.status = status
+        },
+        update() {},
+        status: params?.status ?? FinancialRecordStatus.RECONCILED,
+      } as any
+    }
+
+    function contribution(status = OnlineContributionsStatus.PROCESSED) {
+      return OnlineContributions.fromPrimitives({
+        contributionId: "contribution-1",
+        member: {
+          memberId: "member-1",
+          name: "Ana",
+          churchId: "church-1",
+          churchName: "Church",
+        },
+        status,
+        amount: 100,
+        createdAt: "2026-11-10T00:00:00.000Z",
+        bankTransferReceipt: "voucher-1",
+        churchId: "church-1",
+        observation: "",
+        financialConcept: conceptPrimitives(),
+        paidAt: "2026-11-10T00:00:00.000Z",
+        financialRecordId: "financial-record-1",
+      })
+    }
+
+    beforeEach(() => {
+      availabilityAccountRepository.one = jest
+        .fn()
+        .mockResolvedValue(bankAccount)
+      jest
+        .spyOn(MongoTransaction, "run")
+        .mockImplementation(async (callback) =>
+          callback({} as MongoTransaction)
+        )
+    })
+
+    afterEach(() => {
+      jest.restoreAllMocks()
+    })
+
+    it("reverses the income and refunds the contribution its record settled", async () => {
+      const record = income({ bankingExternalReference: "pay_123" })
+      financialRecordRepository.one.mockResolvedValue(record)
+      contributionRepository.one.mockResolvedValue(contribution())
+
+      await useCase.executeBankingTransferCancellation({
+        existing: record,
+        externalReference: "pay_123",
+        contributionId: "contribution-1",
+        churchId: "church-1",
+        createdBy: "system",
+      })
+
+      const reversal = (financialRecordRepository.upsert as jest.Mock).mock
+        .calls[0]![0] as FinanceRecord
+      expect(reversal.getType()).toBe(FinancialRecordType.REVERSAL)
+      expect(reversal.getAmount()).toBe(-100)
+      expect(reversal.getStatus()).toBe(FinancialRecordStatus.VOID)
+      expect(reversal.toPrimitives().source).toBe(FinancialRecordSource.AUTO)
+
+      const voided = (financialRecordRepository.upsert as jest.Mock).mock
+        .calls[1]![0] as any
+      expect(voided.getFinancialRecordId()).toBe("financial-record-1")
+      expect(voided.status).toBe(FinancialRecordStatus.VOID)
+
+      expect(queueService.dispatch).toHaveBeenCalledWith(
+        QueueName.UpdateAvailabilityAccountBalanceJob,
+        expect.objectContaining({
+          amount: 100,
+          operationType: TypeOperationMoney.MONEY_OUT,
+        })
+      )
+
+      const refunded = (contributionRepository.upsert as jest.Mock).mock
+        .calls[0]![0] as OnlineContributions
+      expect(refunded.getStatus()).toBe(OnlineContributionsStatus.REFUNDED)
+    })
+
+    it("rejects a cancellation that does not match the stored banking reference", async () => {
+      const record = income({ bankingExternalReference: "pay_other" })
+      financialRecordRepository.one.mockResolvedValue(record)
+
+      await expect(
+        useCase.executeBankingTransferCancellation({
+          existing: record,
+          externalReference: "pay_123",
+          contributionId: "contribution-1",
+          churchId: "church-1",
+          createdBy: "system",
+        })
+      ).rejects.toMatchObject({
+        name: "BANKING_TRANSFER_CANCELLATION_MISMATCH",
+      })
+
+      expect(financialRecordRepository.upsert).toHaveBeenCalledTimes(1)
+      expect(
+        (
+          financialRecordRepository.upsert as jest.Mock
+        ).mock.calls[0]![0].getType()
+      ).toBe(FinancialRecordType.REVERSAL)
+      expect(contributionRepository.upsert).not.toHaveBeenCalled()
+      expect(queueService.dispatch).not.toHaveBeenCalled()
+    })
+
+    it("does not reverse an already voided income but still refunds the contribution", async () => {
+      const record = income({
+        status: FinancialRecordStatus.VOID,
+        bankingExternalReference: "pay_123",
+      })
+      financialRecordRepository.one.mockResolvedValue(record)
+      contributionRepository.one.mockResolvedValue(contribution())
+
+      await useCase.executeBankingTransferCancellation({
+        existing: record,
+        externalReference: "pay_123",
+        contributionId: "contribution-1",
+        churchId: "church-1",
+        createdBy: "system",
+      })
+
+      expect(financialRecordRepository.upsert).not.toHaveBeenCalled()
+      expect(queueService.dispatch).not.toHaveBeenCalled()
+
+      const refunded = (contributionRepository.upsert as jest.Mock).mock
+        .calls[0]![0] as OnlineContributions
+      expect(refunded.getStatus()).toBe(OnlineContributionsStatus.REFUNDED)
+    })
+
+    it("refunds a cleared income that the provider confirms was returned", async () => {
+      const record = income({
+        status: FinancialRecordStatus.CLEARED,
+        bankingExternalReference: "pay_123",
+      })
+      financialRecordRepository.one.mockResolvedValue(record)
+
+      await useCase.executeBankingTransferCancellation({
+        existing: record,
+        externalReference: "pay_123",
+        churchId: "church-1",
+        createdBy: "system",
+      })
+
+      const reversal = (financialRecordRepository.upsert as jest.Mock).mock
+        .calls[0]![0] as FinanceRecord
+      expect(reversal.getType()).toBe(FinancialRecordType.REVERSAL)
+      expect(contributionRepository.one).not.toHaveBeenCalled()
+    })
+
+    it("blocks the refund of an income settled by an account receivable installment", async () => {
+      const record = income({
+        bankingExternalReference: "pay_123",
+        reference: { type: "AccountReceivable", entityId: "account-1" },
+      })
+      financialRecordRepository.one.mockResolvedValue(record)
+
+      await expect(
+        useCase.executeBankingTransferCancellation({
+          existing: record,
+          externalReference: "pay_123",
+          churchId: "church-1",
+          createdBy: "system",
+        })
+      ).rejects.toMatchObject({
+        name: "INCOME_REFUND_REQUIRES_ACCOUNT_RECEIVABLE_REVERSAL",
+      })
+
+      expect(financialRecordRepository.upsert).not.toHaveBeenCalled()
+      expect(queueService.dispatch).not.toHaveBeenCalled()
+    })
+  })
 })
+
+function FinancialConceptPrimitives() {
+  return {
+    financialConceptId: "concept-1",
+    name: "Tithe",
+    description: "Tithe",
+    active: true,
+    type: "INCOME",
+    statementCategory: "INCOME",
+    churchId: "church-1",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    affectsCashFlow: true,
+    affectsResult: true,
+    affectsBalance: false,
+    isOperational: true,
+  }
+}

@@ -296,6 +296,16 @@ export class FinanceRecordMongoRepository
     )
 
     await collection.createIndex(
+      { churchId: 1, bankingExternalReference: 1 },
+      {
+        name: "idx_financial_records_banking_reference",
+        partialFilterExpression: {
+          bankingExternalReference: { $exists: true },
+        },
+      }
+    )
+
+    await collection.createIndex(
       {
         churchId: 1,
         date: 1,

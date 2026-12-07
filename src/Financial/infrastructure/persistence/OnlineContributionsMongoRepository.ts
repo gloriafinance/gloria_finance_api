@@ -113,6 +113,16 @@ export class OnlineContributionsMongoRepository
         },
         { background: true, name: "idx_contribution_member_paid_status" }
       ),
+      // One contribution per booked income: the banking refund resolves the
+      // contribution through the financial record it settled.
+      collection.createIndex(
+        { financialRecordId: 1 },
+        {
+          unique: true,
+          name: "idx_contribution_financial_record_unique",
+          partialFilterExpression: { financialRecordId: { $exists: true } },
+        }
+      ),
     ]).then(() => undefined)
   }
 }

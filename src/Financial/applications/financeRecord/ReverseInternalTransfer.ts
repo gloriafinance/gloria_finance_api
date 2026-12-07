@@ -6,7 +6,10 @@ import {
   INTERNAL_TRANSFER_REFERENCE_DESTINATION,
   INTERNAL_TRANSFER_REFERENCE_SOURCE,
 } from "@/Financial/domain"
-import type { IFinancialRecordRepository } from "@/Financial/domain/interfaces"
+import type {
+  IFinancialRecordRepository,
+  IOnlineContributionsRepository,
+} from "@/Financial/domain/interfaces"
 import { Logger } from "@/Shared/adapter"
 import { GenericException } from "@/Shared/domain"
 import type { IQueueService } from "@/package/queue/domain"
@@ -27,7 +30,8 @@ export class ReverseInternalTransfer {
     private readonly financialYearRepository: IFinancialYearRepository,
     private readonly financialRecordRepository: IFinancialRecordRepository,
     private readonly availabilityAccountRepository: IAvailabilityAccountRepository,
-    private readonly queueService: IQueueService
+    private readonly queueService: IQueueService,
+    private readonly contributionRepository: IOnlineContributionsRepository
   ) {}
 
   async execute(params: {
@@ -73,7 +77,8 @@ export class ReverseInternalTransfer {
       this.financialYearRepository,
       this.financialRecordRepository,
       this.availabilityAccountRepository,
-      this.queueService
+      this.queueService,
+      this.contributionRepository
     )
 
     await cancelFinancialRecord.execute({

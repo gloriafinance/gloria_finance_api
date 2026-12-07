@@ -1,13 +1,16 @@
 import type { IFinancialYearRepository } from "@/ConsolidatedFinancial/domain"
 import {
+  ACCOUNTS_RECEIVABLE_REFERENCE_TYPE,
   AvailabilityAccount,
   ConceptType,
   type CreateFinanceRecord,
+  ContributionNotFound,
   FinanceRecord,
   FinancialMovementNotFound,
   FinancialRecordSource,
   FinancialRecordStatus,
   FinancialRecordType,
+  IncomeRefundRequiresAccountReceivableReversal,
   ReconciledRecordCannotBeCancelled,
   TypeOperationMoney,
 } from "@/Financial/domain"
@@ -17,7 +20,10 @@ import {
   type DatabaseTransactionContext,
 } from "@/Shared/adapter/DatabaseTransaction.adapter"
 import { DateBR } from "@/Shared/helpers"
-import type { IFinancialRecordRepository } from "@/Financial/domain/interfaces"
+import type {
+  IFinancialRecordRepository,
+  IOnlineContributionsRepository,
+} from "@/Financial/domain/interfaces"
 import { GenericException } from "@/Shared/domain"
 import { type IQueueService, QueueName } from "@/package/queue/domain"
 import { FinancialMonthValidator } from "@/ConsolidatedFinancial/applications"
@@ -45,6 +51,7 @@ type CancellationOrigin =
       type: "BANKING_PROVIDER"
       existing: FinanceRecord
       externalReference: string
+      contributionId?: string
     }
 
 type CancellationCommand = {
@@ -65,7 +72,8 @@ export class CancelFinancialRecord {
     private readonly financialYearRepository: IFinancialYearRepository,
     private readonly financialRecordRepository: IFinancialRecordRepository,
     private readonly availabilityAccountRepository: IAvailabilityAccountRepository,
-    private readonly queueService: IQueueService
+    private readonly queueService: IQueueService,
+    private readonly contributionRepository: IOnlineContributionsRepository
   ) {}
 
   async execute(params: {
@@ -82,6 +90,7 @@ export class CancelFinancialRecord {
   async executeBankingTransferCancellation(params: {
     existing: FinanceRecord
     externalReference: string
+    contributionId?: string
     churchId: string
     createdBy: string
   }) {
@@ -93,6 +102,7 @@ export class CancelFinancialRecord {
         type: "BANKING_PROVIDER",
         existing: params.existing,
         externalReference: params.externalReference,
+        contributionId: params.contributionId,
       },
     })
   }
@@ -145,52 +155,26 @@ export class CancelFinancialRecord {
             throw new FinancialMovementNotFound()
           }
 
-          if (
+          const alreadyCancelled =
             origin.type === "BANKING_PROVIDER" &&
             financialRecord.getStatus() === FinancialRecordStatus.VOID
-          ) {
-            return null
-          }
 
-          const date = financialRecord.getDate()
-
-          await new FinancialMonthValidator(
-            this.financialYearRepository
-          ).validate({
-            churchId: financialRecord.getChurchId(),
-            month: date.getUTCMonth() + 1,
-            year: date.getFullYear(),
-          })
-
-          switch (financialRecord.getType()) {
-            case FinancialRecordType.OUTGO:
-              return await this.cancelOutgoRecord(
+          const sideEffects = alreadyCancelled
+            ? null
+            : await this.cancelAccountingRecord(
                 financialRecord,
                 createdBy,
                 transaction,
                 origin
               )
-            case FinancialRecordType.INCOME:
-              if (origin.type === "BANKING_PROVIDER") {
-                throw new GenericException(
-                  "A banking transfer cancellation must target an outgo record"
-                )
-              }
-              return await this.cancelRecord({
-                financialRecord,
-                createdBy,
-                transaction,
-                origin,
-              })
-            default:
-              this.logger.error(
-                `Unsupported FinancialRecordType for cancellation: ${financialRecord.getType()}`,
-                { financialRecordId, type: financialRecord.getType() }
-              )
-              throw new GenericException(
-                `Cannot cancel financial record of type ${financialRecord.getType()}`
-              )
+
+          // The contribution row and the income record describe the same
+          // received payment, so the refund commits with the reversal.
+          if (origin.type === "BANKING_PROVIDER" && origin.contributionId) {
+            await this.refundContribution(origin.contributionId, transaction)
           }
+
+          return sideEffects
         }
       )
 
@@ -244,12 +228,101 @@ export class CancelFinancialRecord {
     }
   }
 
-  private async cancelOutgoRecord(
+  private async cancelAccountingRecord(
     financialRecord: FinanceRecord,
     createdBy: string,
     transaction: DatabaseTransactionContext,
     origin: CancellationOrigin
-  ): Promise<CancellationSideEffects | null> {
+  ): Promise<CancellationSideEffects> {
+    const cancellationDate = this.cancellationDate()
+    const recordDate = financialRecord.getDate()
+
+    // A provider cancellation can arrive long after the fact. What has to stay
+    // open is the month where the reversal is booked, not the original one.
+    const validationDate =
+      origin.type === "BANKING_PROVIDER" ? cancellationDate : recordDate
+
+    await new FinancialMonthValidator(this.financialYearRepository).validate({
+      churchId: financialRecord.getChurchId(),
+      month: validationDate.getUTCMonth() + 1,
+      year: validationDate.getFullYear(),
+    })
+
+    switch (financialRecord.getType()) {
+      case FinancialRecordType.OUTGO:
+        return await this.cancelOutgoRecord(
+          financialRecord,
+          createdBy,
+          transaction,
+          origin,
+          cancellationDate
+        )
+      case FinancialRecordType.INCOME:
+        if (
+          origin.type === "BANKING_PROVIDER" &&
+          financialRecord.getReference()?.type ===
+            ACCOUNTS_RECEIVABLE_REFERENCE_TYPE
+        ) {
+          this.logger.error(
+            `Banking refund of an account receivable income is not supported`,
+            { financialRecordId: financialRecord.getFinancialRecordId() }
+          )
+          throw new IncomeRefundRequiresAccountReceivableReversal()
+        }
+        return await this.cancelRecord({
+          financialRecord,
+          createdBy,
+          transaction,
+          origin,
+          cancellationDate,
+        })
+      default:
+        this.logger.error(
+          `Unsupported FinancialRecordType for cancellation: ${financialRecord.getType()}`,
+          {
+            financialRecordId: financialRecord.getFinancialRecordId(),
+            type: financialRecord.getType(),
+          }
+        )
+        throw new GenericException(
+          `Cannot cancel financial record of type ${financialRecord.getType()}`
+        )
+    }
+  }
+
+  private async refundContribution(
+    contributionId: string,
+    transaction: DatabaseTransactionContext
+  ) {
+    const contribution = await this.contributionRepository.one(
+      { contributionId },
+      { transaction }
+    )
+
+    if (!contribution) {
+      this.logger.error(`Contribution tied to the cancelled income not found`, {
+        contributionId,
+      })
+      throw new ContributionNotFound()
+    }
+
+    contribution.refund()
+    await this.contributionRepository.upsert(contribution, transaction)
+  }
+
+  private cancellationDate(): Date {
+    const cancellationDate = DateBR()
+    cancellationDate.setUTCHours(0, 0, 0, 0)
+    return cancellationDate
+  }
+
+  private async cancelOutgoRecord(
+    financialRecord: FinanceRecord,
+    createdBy: string,
+    transaction: DatabaseTransactionContext,
+    origin: CancellationOrigin,
+    cancellationDate: Date
+  ): Promise<CancellationSideEffects> {
     this.logger.info(`Canceling outgo record`)
 
     const sideEffects = await this.cancelRecord({
@@ -257,9 +330,8 @@ export class CancelFinancialRecord {
       createdBy,
       transaction,
       origin,
+      cancellationDate,
     })
-
-    if (!sideEffects) return null
 
     const costCenterId = financialRecord.getCostCenterId()
 
@@ -283,8 +355,15 @@ export class CancelFinancialRecord {
     createdBy: string
     transaction: DatabaseTransactionContext
     origin: CancellationOrigin
+    cancellationDate: Date
   }): Promise<CancellationSideEffects> {
-    const { financialRecord, createdBy, transaction, origin } = params
+    const {
+      financialRecord,
+      createdBy,
+      transaction,
+      origin,
+      cancellationDate,
+    } = params
 
     const availabilityAccount = (await this.availabilityAccountRepository.one(
       {
@@ -292,9 +371,6 @@ export class CancelFinancialRecord {
       },
       { transaction }
     ))!
-
-    const cancellationDate = DateBR()
-    cancellationDate.setUTCHours(0, 0, 0, 0)
 
     await this.financeRecordReversal({
       availabilityAccount,

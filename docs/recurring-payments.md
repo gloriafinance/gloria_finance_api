@@ -2054,6 +2054,12 @@ PENDING (decisión contable requerida)
 
 `FinancialRecordType.REVERSAL` existe precisamente para este escenario. **No implementar retry/refund sin cerrar esta decisión.**
 
+> **Alcance:** la devolución de un ingreso `BANKING_PAYMENT_UPDATED`
+> (contribución en línea) ya está implementada con reversión + `VOID` + contribución
+> `REFUNDED` (ver `docs/financial-record.md`). Ese camino es distinto y **no**
+> resuelve este `PENDING`, que aplica a las salidas recurrentes
+> (`BANKING_PIX_TRANSFER_UPDATED` / `BANKING_BILL_PAYMENT_UPDATED`).
+
 ---
 
 ## 28. Separación del flujo de entradas

@@ -6142,7 +6142,12 @@ export const openApiDocument = {
             required: false,
             schema: {
               type: "string",
-              enum: ["PROCESSED", "PENDING_VERIFICATION", "REJECTED"],
+              enum: [
+                "PROCESSED",
+                "PENDING_VERIFICATION",
+                "REJECTED",
+                "REFUNDED",
+              ],
             },
           },
           {
@@ -6248,7 +6253,12 @@ export const openApiDocument = {
                   },
                   status: {
                     type: "string",
-                    enum: ["PROCESSED", "PENDING_VERIFICATION", "REJECTED"],
+                    enum: [
+                      "PROCESSED",
+                      "PENDING_VERIFICATION",
+                      "REJECTED",
+                      "REFUNDED",
+                    ],
                   },
                   availabilityAccountId: {
                     type: "string",
@@ -7265,7 +7275,12 @@ export const openApiDocument = {
             required: false,
             schema: {
               type: "string",
-              enum: ["PROCESSED", "PENDING_VERIFICATION", "REJECTED"],
+              enum: [
+                "PROCESSED",
+                "PENDING_VERIFICATION",
+                "REJECTED",
+                "REFUNDED",
+              ],
             },
           },
           {
@@ -13438,14 +13453,13 @@ export const openApiDocument = {
         },
       },
     },
-    "/webhooks/test": {
-      put: {
-        tags: ["Whatsapp"],
-        summary: "test",
+    "/webhooks/telegram": {
+      post: {
+        tags: ["Telegram"],
+        summary: "receive",
         description:
-          "Implemented by WhatsappController.test. The runtime endpoint validates its input and response contract.",
-        operationId: "put_Whatsapp_test",
-        parameters: [],
+          "Implemented by TelegramController.receive. The runtime endpoint validates its input and response contract.",
+        operationId: "post_Telegram_receive",
         requestBody: {
           required: true,
           content: {
@@ -13535,6 +13549,58 @@ export const openApiDocument = {
         description:
           "Implemented by WhatsappController.whatsapp. The runtime endpoint validates its input and response contract.",
         operationId: "post_Whatsapp_whatsapp",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                description: "TypeScript type: any",
+              },
+            },
+          },
+        },
+        responses: {
+          "200": {
+            description: "Successful response",
+            content: {
+              "application/json": {
+                examples: {
+                  success: {
+                    summary: "Successful response",
+                    value: {
+                      message: "ok",
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "400": {
+            description: "Invalid request or domain validation error",
+          },
+          "401": {
+            description: "Authentication is required",
+          },
+          "403": {
+            description: "The authenticated user is not authorized",
+          },
+          "422": {
+            description: "Request validation failed",
+          },
+          "500": {
+            description: "Unexpected server error",
+          },
+        },
+      },
+    },
+    "/webhooks/whatsapp/test": {
+      put: {
+        tags: ["Whatsapp"],
+        summary: "test",
+        description:
+          "Implemented by WhatsappController.test. The runtime endpoint validates its input and response contract.",
+        operationId: "put_Whatsapp_test",
+        parameters: [],
         requestBody: {
           required: true,
           content: {
