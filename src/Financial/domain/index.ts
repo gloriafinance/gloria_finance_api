@@ -1,6 +1,7 @@
 export { ContributionNotFound } from "./exceptions/ContributionNotFound.exception"
 export * from "./exceptions/ContributionCannotBeRefunded.exception"
 export * from "./exceptions/ContributionRefundRequiresBankConfirmation.exception"
+export * from "./exceptions/RefundedContributionCannotChangeStatus.exception"
 export * from "./exceptions/IncomeRefundRequiresAccountReceivableReversal.exception"
 export { AvailabilityAccountNotFound } from "./exceptions/AvailabilityAccountNotFound.exception"
 export { AvailabilityAccountChurchMismatch } from "./exceptions/AvailabilityAccountChurchMismatch.exception"

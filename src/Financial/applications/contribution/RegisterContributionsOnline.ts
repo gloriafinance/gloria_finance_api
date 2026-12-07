@@ -54,6 +54,22 @@ export class RegisterContributionsOnline {
     } = params
     const date = DateBR()
 
+    // The received-payment webhook may be retried after the income was already
+    // booked. The contribution is unique per financial record, so a repeated
+    // registration must not create a second row or fail on the unique index.
+    if (financialRecordId) {
+      const existing = await this.contributionRepository.one({
+        financialRecordId,
+      })
+
+      if (existing) {
+        this.logger.info(
+          `Contribution for financial record ${financialRecordId} already exists. Skipping registration.`
+        )
+        return
+      }
+    }
+
     await new FinancialMonthValidator(this.financialYearRepository).validate({
       churchId: member.getChurch().churchId,
       month: new Date(paidAt).getUTCMonth() + 1,

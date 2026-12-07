@@ -18,8 +18,16 @@ mock.module(path.join(PROJECT_ROOT, "src/bootstrap/index.ts"), () => ({
 
 const { ProcessAsaasTransactionService } =
   await import("@/Webhook/infrastructure/services/ProcessAsaasTransaction.service")
-const { CancelFinancialRecord } = await import("@/Financial/applications")
-const { FinancialRecordType } = await import("@/Financial/domain")
+const {
+  CancelFinancialRecord,
+  DispatchCreateFinancialRecord,
+  RegisterContributionsOnline,
+} = await import("@/Financial/applications")
+const { FinancialConcept, FinancialRecordType } = await import(
+  "@/Financial/domain"
+)
+const { MemberMongoRepository } = await import("@/Church/infrastructure")
+const { StorageProviderService } = await import("@/Shared/infrastructure")
 const { FinancialYearMongoRepository } =
   await import("@/ConsolidatedFinancial/infrastructure")
 const { AvailabilityAccountMongoRepository } =
@@ -154,5 +162,127 @@ describe("ProcessAsaasTransactionService refund", () => {
     ).rejects.toMatchObject({ name: "BANKING_REFUND_AMOUNT_MISMATCH" })
 
     expect(ctx.cancellation).not.toHaveBeenCalled()
+  })
+})
+
+function conceptPrimitives() {
+  return {
+    financialConceptId: "concept-1",
+    name: "Tithe",
+    description: "Tithe",
+    active: true,
+    type: "INCOME",
+    statementCategory: "INCOME",
+    churchId: "church-1",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    affectsCashFlow: true,
+    affectsResult: true,
+    affectsBalance: false,
+    isOperational: true,
+  }
+}
+
+const receivedOperation = {
+  id: "evt-1:binding-1:payment",
+  bankId: "bank-1",
+  churchId: "church-1",
+  amount: 100,
+  transactionFeeInCents: 0,
+  platformFeeInCents: 0,
+  date: "2026-11-10T12:00:00.000Z",
+  invoice: null,
+  externalReference: "concept-1",
+  providerPaymentId: "pay_123",
+  status: "RECEIVED" as const,
+  payer: { name: "Ana", cpfCnpj: "12345678901" },
+}
+
+async function flushUntil(predicate: () => boolean) {
+  for (let attempt = 0; attempt < 200 && !predicate(); attempt++) {
+    await Promise.resolve()
+  }
+}
+
+describe("ProcessAsaasTransactionService received", () => {
+  function setupReceived() {
+    const concept = FinancialConcept.fromPrimitives(conceptPrimitives())
+    const member = { getMemberId: () => "member-1" }
+    const availabilityAccounts = {
+      one: jest
+        .fn()
+        .mockResolvedValue({ getAvailabilityAccountId: () => "availability-1" }),
+    }
+    const concepts = { one: jest.fn().mockResolvedValue(concept) }
+    const financeRecords = { one: jest.fn().mockResolvedValue(undefined) }
+    const churches = { one: jest.fn().mockResolvedValue({}) }
+
+    jest
+      .spyOn(MemberMongoRepository, "getInstance")
+      .mockReturnValue({ one: jest.fn().mockResolvedValue(member) } as never)
+    jest
+      .spyOn(StorageProviderService, "getInstance")
+      .mockReturnValue({} as never)
+    jest
+      .spyOn(FinancialYearMongoRepository, "getInstance")
+      .mockReturnValue({} as never)
+    jest
+      .spyOn(OnlineContributionsMongoRepository, "getInstance")
+      .mockReturnValue({} as never)
+    jest.spyOn(QueueService, "getInstance").mockReturnValue({} as never)
+
+    const register = jest
+      .spyOn(RegisterContributionsOnline.prototype, "execute")
+      .mockResolvedValue(undefined)
+    const dispatch = jest
+      .spyOn(DispatchCreateFinancialRecord.prototype, "execute")
+      .mockResolvedValue(undefined)
+
+    const service = new ProcessAsaasTransactionService(
+      availabilityAccounts as never,
+      concepts as never,
+      financeRecords as never,
+      churches as never
+    )
+
+    return { service, register, dispatch, concept, member }
+  }
+
+  it("persists the contribution before booking the income", async () => {
+    const ctx = setupReceived()
+    let releaseContribution: () => void = () => {}
+    const gate = new Promise<void>((resolve) => {
+      releaseContribution = resolve
+    })
+    ctx.register.mockImplementation(async () => {
+      await gate
+    })
+
+    const handling = ctx.service.handle(receivedOperation)
+    await flushUntil(() => ctx.register.mock.calls.length > 0)
+
+    expect(ctx.register).toHaveBeenCalledTimes(1)
+    expect(ctx.dispatch).not.toHaveBeenCalled()
+
+    releaseContribution()
+    await handling
+
+    expect(ctx.dispatch).toHaveBeenCalledTimes(1)
+    const [registration] = ctx.register.mock.calls[0]!
+    const [record] = ctx.dispatch.mock.calls[0]!
+    expect(registration).toMatchObject({
+      status: "PROCESSED",
+      financialRecordId: record.financialRecordId,
+    })
+  })
+
+  it("does not book the income when the contribution cannot be persisted", async () => {
+    const ctx = setupReceived()
+    ctx.register.mockRejectedValue(new Error("storage down"))
+
+    await expect(ctx.service.handle(receivedOperation)).rejects.toThrow(
+      "storage down"
+    )
+
+    expect(ctx.dispatch).not.toHaveBeenCalled()
   })
 })

@@ -210,6 +210,18 @@ export class ProcessAsaasTransactionService {
       description += ":" + input.payer.name
     }
 
+    // The contribution link must be durable before the income is booked. A
+    // refund that arrives while the income already exists but the contribution
+    // is still pending would otherwise reverse the income and leave a
+    // processed contribution pointing at a void record.
+    await this.recordHistoryInContributions({
+      concept,
+      input,
+      voucher,
+      member,
+      financialRecordId,
+    })
+
     await Promise.all([
       new DispatchCreateFinancialRecord(QueueService.getInstance()).execute({
         voucher,
@@ -227,13 +239,6 @@ export class ProcessAsaasTransactionService {
         bankingExternalReference: input.providerPaymentId,
       }),
       this.notify(member),
-      this.recordHistoryInContributions({
-        concept,
-        input,
-        voucher,
-        member,
-        financialRecordId,
-      }),
     ])
   }
 

@@ -1,6 +1,5 @@
 import {
   ContributionNotFound,
-  ContributionRefundRequiresBankConfirmation,
   FinancialRecordSource,
   FinancialRecordStatus,
   FinancialRecordType,
@@ -43,13 +42,6 @@ export class UpdateContributionStatus {
     this.logger.info(
       `UpdateContributionStatus contributionId: ${contributionId}, status: ${status}`
     )
-
-    // A refund is a provider-confirmed fact, never a treasury decision: the
-    // banking refund flow owns that transition together with the accounting
-    // reversal.
-    if (status === OnlineContributionsStatus.REFUNDED) {
-      throw new ContributionRefundRequiresBankConfirmation()
-    }
 
     const contribution: OnlineContributions | null =
       await this.contributionRepository.one({ contributionId })

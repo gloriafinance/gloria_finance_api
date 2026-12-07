@@ -10,6 +10,8 @@ import {
 import { AmountValue } from "@/Shared/domain"
 import { ContributionMemberSnapshot } from "./ContributionMemberSnapshot"
 import { ContributionCannotBeRefunded } from "./exceptions/ContributionCannotBeRefunded.exception"
+import { ContributionRefundRequiresBankConfirmation } from "./exceptions/ContributionRefundRequiresBankConfirmation.exception"
+import { RefundedContributionCannotChangeStatus } from "./exceptions/RefundedContributionCannotChangeStatus.exception"
 
 export class OnlineContributions extends AggregateRoot {
   static collectionName(): string {
@@ -124,6 +126,22 @@ export class OnlineContributions extends AggregateRoot {
   }
 
   updateStatus(status: OnlineContributionsStatus) {
+    // A refund is a provider-confirmed fact owned by the banking refund flow,
+    // and it is irreversible: the money already went back to the payer.
+    if (
+      status === OnlineContributionsStatus.REFUNDED &&
+      this.status !== OnlineContributionsStatus.REFUNDED
+    ) {
+      throw new ContributionRefundRequiresBankConfirmation()
+    }
+
+    if (
+      this.status === OnlineContributionsStatus.REFUNDED &&
+      status !== OnlineContributionsStatus.REFUNDED
+    ) {
+      throw new RefundedContributionCannotChangeStatus()
+    }
+
     this.status = status
   }
 
