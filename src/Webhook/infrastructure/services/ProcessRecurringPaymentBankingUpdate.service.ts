@@ -1,6 +1,6 @@
-import type {
-  CurrentRecurringPayment,
-  RecurringPaymentExecutionStatus,
+import {
+  type CurrentRecurringPayment,
+  type RecurringPaymentExecutionStatus,
 } from "@/Financial/domain/RecurringPayments"
 import { recurringPaymentExternalReference } from "@/Financial/domain/RecurringPaymentReference"
 import type { FinanceRecord } from "@/Financial/domain/FinanceRecord"
@@ -17,6 +17,8 @@ import { Logger } from "@/Shared/adapter/CustomLogger"
 import type { IRemoteReceiptStorage } from "@/Financial/domain/interfaces/RemoteReceiptStorage.interface"
 import { AsaasReceiptStorage } from "./AsaasReceiptStorage"
 import { RegisterRecurringPaymentFinancialRecord } from "@/Financial/applications/recurringPayments/RegisterRecurringPaymentFinancialRecord"
+import { CancelFinancialRecord } from "@/Financial/applications"
+import { FinancialYearMongoRepository } from "@/ConsolidatedFinancial/infrastructure"
 
 export type PixTransferUpdatedEvent = {
   id: string
@@ -92,17 +94,23 @@ export class ProcessRecurringPaymentBankingUpdate {
         event.externalAccountId,
         transfer.externalReference
       )
-      if (transfer.status === "REFUNDED")
+
+      if (transfer.status === "CANCELLED" || transfer.status === "FAILED") {
+        await this.cancelledPayment(record, transfer.externalReference)
+      } else if (transfer.status === "REFUNDED") {
         this.logRefund(
           record.getRecurringPaymentId() ?? "",
           transfer.externalReference
         )
+      }
       return
     }
+
     const recurring = await this.findOperation(
       event.externalAccountId,
       transfer.externalReference
     )
+
     const payment = recurring.getCurrentPayment()
     if (!payment) {
       this.logger.error("RECURRING_PAYMENT_BANKING_REFERENCE_MISMATCH", event)
@@ -205,6 +213,23 @@ export class ProcessRecurringPaymentBankingUpdate {
       status: canonicalStatusOf(bill.status),
       paymentDate: bill.paymentDate ?? undefined,
       transactionReceiptUrl: bill.transactionReceiptUrl ?? undefined,
+    })
+  }
+
+  private async cancelledPayment(
+    record: FinanceRecord,
+    externalReference: string
+  ) {
+    await new CancelFinancialRecord(
+      FinancialYearMongoRepository.getInstance(),
+      FinanceRecordMongoRepository.getInstance(),
+      AvailabilityAccountMongoRepository.getInstance(),
+      QueueService.getInstance()
+    ).executeBankingTransferCancellation({
+      existing: record,
+      externalReference,
+      churchId: record.getChurchId(),
+      createdBy: this.now().toISOString(),
     })
   }
 

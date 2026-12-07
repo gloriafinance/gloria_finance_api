@@ -6,10 +6,7 @@ import {
   INTERNAL_TRANSFER_REFERENCE_DESTINATION,
   INTERNAL_TRANSFER_REFERENCE_SOURCE,
 } from "@/Financial/domain"
-import type {
-  IAvailabilityAccountRepository,
-  IFinancialRecordRepository,
-} from "@/Financial/domain/interfaces"
+import type { IFinancialRecordRepository } from "@/Financial/domain/interfaces"
 import { Logger } from "@/Shared/adapter"
 import { GenericException } from "@/Shared/domain"
 import type { IQueueService } from "@/package/queue/domain"
@@ -21,6 +18,7 @@ import {
   OrderTypes,
 } from "@abejarano/ts-mongodb-criteria"
 import { CancelFinancialRecord } from "./CancelFinancialRecord"
+import type { IAvailabilityAccountRepository } from "@/FinanceConfig/domain"
 
 export class ReverseInternalTransfer {
   private logger = Logger(ReverseInternalTransfer.name)
