@@ -1,12 +1,11 @@
+import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test"
+
 const generateTokenExecuteMock = jest.fn()
 
 jest.mock("@/Church/applications", () => ({
   DisconnectWhatsappIntegration: jest.fn(),
   SendWhatsappTextMessage: jest.fn(),
   SetWhatsappCredentials: jest.fn(),
-  GenerateTelegramConnectToken: jest.fn().mockImplementation(() => ({
-    execute: generateTokenExecuteMock,
-  })),
 }))
 
 jest.mock("@/Church/infrastructure", () => ({
@@ -34,6 +33,7 @@ jest.mock("@/Shared/helpers/domainResponse", () => ({
 }))
 
 import { IntegrationsController } from "@/Church/infrastructure/http/controllers/Integrations.controller"
+import { GenerateTelegramConnectToken } from "@/package/telegram"
 import { HttpStatus } from "@/Shared/domain"
 import domainResponse from "@/Shared/helpers/domainResponse"
 
@@ -49,6 +49,15 @@ describe("IntegrationsController - connectTelegram", () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    // The controller instantiates the real use case; only its execution is
+    // replaced so no repository or cache is touched.
+    jest
+      .spyOn(GenerateTelegramConnectToken.prototype, "execute")
+      .mockImplementation(generateTokenExecuteMock)
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
   })
 
   it("returns { token } for authenticated user and church", async () => {
@@ -70,6 +79,7 @@ describe("IntegrationsController - connectTelegram", () => {
     expect(generateTokenExecuteMock).toHaveBeenCalledWith({
       userId: "user-1",
       churchId: "church-1",
+      lang: "pt-BR",
     })
     expect(res.status).toHaveBeenCalledWith(HttpStatus.OK)
     expect(res.send).toHaveBeenCalledWith({ token: "a8f92b-uuid" })

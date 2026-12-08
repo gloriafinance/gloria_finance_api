@@ -1,5 +1,20 @@
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+} from "bun:test"
 import { TelegramController } from "@/Webhook/infrastructure/http/controllers/Telegram.controller"
 import { HttpStatus } from "@/Shared/domain"
+import {
+  getTelegramLinkReplyCatalog,
+  getTelegramOptionsCatalog,
+} from "@/package/telegram/localization/TelegramLinkReply.localization"
+
+const ORIGINAL_TOKEN = process.env.TELEGRAM_BOT_TOKEN
 
 describe("TelegramController webhook", () => {
   const buildRes = () => {
@@ -11,12 +26,39 @@ describe("TelegramController webhook", () => {
     return res
   }
 
+  let fetchMock: ReturnType<typeof jest.spyOn>
+
+  const sentBody = () => {
+    const call = fetchMock.mock.calls.at(-1)!
+    return JSON.parse(String(call[1]!.body))
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    // The controller sends through the real Telegram package; intercepting
+    // fetch keeps the test at the HTTP boundary without mocking modules.
+    process.env.TELEGRAM_BOT_TOKEN = "test-token"
+    fetchMock = jest
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response("{}", { status: 200 }))
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  afterAll(() => {
+    if (ORIGINAL_TOKEN === undefined) {
+      delete process.env.TELEGRAM_BOT_TOKEN
+      return
+    }
+    process.env.TELEGRAM_BOT_TOKEN = ORIGINAL_TOKEN
+  })
+
   it("rejects requests with an invalid webhook secret", async () => {
     const executeMock = jest.fn()
-    const sendReplyMock = jest.fn()
     const controller = new TelegramController(
       { execute: executeMock },
-      sendReplyMock,
       "super-secret"
     )
     const res = buildRes()
@@ -36,17 +78,12 @@ describe("TelegramController webhook", () => {
 
     expect(res.status).toHaveBeenCalledWith(HttpStatus.UNAUTHORIZED)
     expect(executeMock).not.toHaveBeenCalled()
-    expect(sendReplyMock).not.toHaveBeenCalled()
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it("rejects requests when the webhook secret is not configured", async () => {
     const executeMock = jest.fn()
-    const sendReplyMock = jest.fn()
-    const controller = new TelegramController(
-      { execute: executeMock },
-      sendReplyMock,
-      ""
-    )
+    const controller = new TelegramController({ execute: executeMock }, "")
     const res = buildRes()
 
     await controller.telegram(
@@ -63,17 +100,15 @@ describe("TelegramController webhook", () => {
 
     expect(res.status).toHaveBeenCalledWith(HttpStatus.UNAUTHORIZED)
     expect(executeMock).not.toHaveBeenCalled()
-    expect(sendReplyMock).not.toHaveBeenCalled()
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it("processes /start <token> when secret matches and replies to chatId", async () => {
+  it("processes /start <token> when secret matches and sends the menu", async () => {
     const executeMock = jest
       .fn()
       .mockResolvedValue({ status: "LINKED", lang: "pt-BR" })
-    const sendReplyMock = jest.fn().mockResolvedValue(undefined)
     const controller = new TelegramController(
       { execute: executeMock },
-      sendReplyMock,
       "super-secret"
     )
     const res = buildRes()
@@ -99,10 +134,15 @@ describe("TelegramController webhook", () => {
       telegramId: "987654321",
       telegramChatId: "987654321",
     })
-    expect(sendReplyMock).toHaveBeenCalledWith(
-      "987654321",
-      expect.stringContaining("Conta vinculada")
-    )
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // A linked account receives the confirmation with the localized keyboard.
+    const body = sentBody()
+    expect(body.text).toContain("Conta vinculada")
+    expect(body.chat_id).toBe("987654321")
+    expect(body.reply_markup.keyboard).toEqual([
+      getTelegramOptionsCatalog("pt-BR").options.map((text) => ({ text })),
+    ])
     expect(res.status).toHaveBeenCalledWith(HttpStatus.OK)
     expect(res.send).toHaveBeenCalledWith({ ok: true, status: "LINKED" })
   })
@@ -111,10 +151,8 @@ describe("TelegramController webhook", () => {
     const executeMock = jest
       .fn()
       .mockResolvedValue({ status: "LINKED", lang: "es" })
-    const sendReplyMock = jest.fn().mockResolvedValue(undefined)
     const controller = new TelegramController(
       { execute: executeMock },
-      sendReplyMock,
       "super-secret"
     )
     const res = buildRes()
@@ -135,10 +173,11 @@ describe("TelegramController webhook", () => {
       res as any
     )
 
-    expect(sendReplyMock).toHaveBeenCalledWith(
-      "987654321",
-      expect.stringContaining("Cuenta vinculada")
-    )
+    const body = sentBody()
+    expect(body.text).toContain("Cuenta vinculada")
+    expect(body.reply_markup.keyboard).toEqual([
+      getTelegramOptionsCatalog("es").options.map((text) => ({ text })),
+    ])
     expect(res.send).toHaveBeenCalledWith({ ok: true, status: "LINKED" })
   })
 
@@ -146,10 +185,8 @@ describe("TelegramController webhook", () => {
     const executeMock = jest
       .fn()
       .mockResolvedValue({ status: "INVALID_OR_EXPIRED_TOKEN" })
-    const sendReplyMock = jest.fn().mockResolvedValue(undefined)
     const controller = new TelegramController(
       { execute: executeMock },
-      sendReplyMock,
       "super-secret"
     )
     const res = buildRes()
@@ -168,18 +205,45 @@ describe("TelegramController webhook", () => {
       res as any
     )
 
-    expect(sendReplyMock).toHaveBeenCalledWith(
-      "987654321",
-      expect.stringContaining("Este link de vinculação")
+    const body = sentBody()
+    expect(body.text).toBe(
+      getTelegramLinkReplyCatalog().status.INVALID_OR_EXPIRED_TOKEN
     )
+    expect(body.reply_markup).toBeUndefined()
+  })
+
+  it("sends the missing-token instructions without a menu", async () => {
+    const executeMock = jest.fn()
+    const controller = new TelegramController(
+      { execute: executeMock },
+      "super-secret"
+    )
+    const res = buildRes()
+
+    await controller.telegram(
+      {
+        message: {
+          from: { id: 987654321 },
+          chat: { id: 987654321, type: "private" },
+          text: "/start",
+        },
+      },
+      {
+        headers: { "x-telegram-bot-api-secret-token": "super-secret" },
+      } as any,
+      res as any
+    )
+
+    expect(executeMock).not.toHaveBeenCalled()
+    const body = sentBody()
+    expect(body.text).toBe(getTelegramLinkReplyCatalog().missingToken)
+    expect(body.reply_markup).toBeUndefined()
   })
 
   it("acknowledges non-/start updates with 200 OK without linking", async () => {
     const executeMock = jest.fn()
-    const sendReplyMock = jest.fn()
     const controller = new TelegramController(
       { execute: executeMock },
-      sendReplyMock,
       "super-secret"
     )
     const res = buildRes()
@@ -200,16 +264,14 @@ describe("TelegramController webhook", () => {
     )
 
     expect(executeMock).not.toHaveBeenCalled()
-    expect(sendReplyMock).not.toHaveBeenCalled()
+    expect(fetchMock).not.toHaveBeenCalled()
     expect(res.status).toHaveBeenCalledWith(HttpStatus.OK)
   })
 
   it("ignores /start commands sent in group chats", async () => {
     const executeMock = jest.fn()
-    const sendReplyMock = jest.fn()
     const controller = new TelegramController(
       { execute: executeMock },
-      sendReplyMock,
       "super-secret"
     )
     const res = buildRes()
@@ -229,7 +291,7 @@ describe("TelegramController webhook", () => {
     )
 
     expect(executeMock).not.toHaveBeenCalled()
-    expect(sendReplyMock).not.toHaveBeenCalled()
+    expect(fetchMock).not.toHaveBeenCalled()
     expect(res.status).toHaveBeenCalledWith(HttpStatus.OK)
     expect(res.send).toHaveBeenCalledWith({ ok: true })
   })

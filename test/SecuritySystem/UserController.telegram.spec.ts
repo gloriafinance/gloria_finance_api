@@ -1,16 +1,14 @@
+import { beforeEach, describe, expect, it, jest } from "bun:test"
+
 const makeLoginExecuteMock = jest.fn()
 const findChurchExecuteMock = jest.fn()
 const findMemberExecuteMock = jest.fn()
 const findAssignmentByUserMock = jest.fn()
 
-jest.mock("@/SecuritySystem/applications", () => ({
-  AcceptPolicies: jest.fn(),
-  ChangePassword: jest.fn(),
-  CreateOrUpdateUser: jest.fn(),
+jest.mock("@/SecuritySystem/applications/MakeLogin", () => ({
   MakeLogin: jest.fn().mockImplementation(() => ({
     execute: makeLoginExecuteMock,
   })),
-  MakeSocialLogin: jest.fn(),
 }))
 
 jest.mock("@/Church/applications", () => ({

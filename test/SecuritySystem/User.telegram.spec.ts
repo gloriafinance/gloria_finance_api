@@ -24,7 +24,7 @@ describe("User Telegram bot fields", () => {
       createdAt: new Date(),
     })
 
-    expect(hydrated.getId()).toBe("db-1")
+    expect(hydrated.getUserId()).toBe("user-1")
     expect(hydrated.hasTelegramBotConnected()).toBe(false)
     expect(hydrated.toPrimitives().isTelegramBotConnected).toBe(false)
   })
