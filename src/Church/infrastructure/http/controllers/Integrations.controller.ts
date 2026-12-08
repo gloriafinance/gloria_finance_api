@@ -1,12 +1,9 @@
 import { HttpStatus } from "@/Shared/domain"
 import { GenericException } from "@/Shared/domain/exceptions/generic-exception"
 import domainResponse from "@/Shared/helpers/domainResponse"
-import {
-  DisconnectWhatsappIntegration,
-  SendWhatsappTextMessage,
-  SetWhatsappCredentials,
-} from "@/Church/applications"
+
 import { ChurchMongoRepository } from "@/Church/infrastructure"
+import { UserMongoRepository } from "@/SecuritySystem/infrastructure"
 import {
   Body,
   Controller,
@@ -19,6 +16,7 @@ import {
 } from "bun-platform-kit"
 import {
   type AuthenticatedRequest,
+  CacheProviderService,
   PermissionMiddleware,
 } from "@/Shared/infrastructure"
 import { Logger } from "@/Shared/adapter"
@@ -27,6 +25,12 @@ import {
   WhatsappConnectionResolverService,
 } from "@/package/whatsapp"
 import SendWhatsappTestMessageValidator from "../validators/SendWhatsappTestMessage.validator"
+import {
+  DisconnectWhatsappIntegration,
+  SendWhatsappTextMessage,
+  SetWhatsappCredentials,
+} from "@/Church/applications"
+import { GenerateTelegramConnectToken } from "@/package/telegram"
 
 @Controller("/api/v1/integrations")
 export class IntegrationsController {
@@ -140,6 +144,33 @@ export class IntegrationsController {
       })
     } catch (e: any) {
       this.logger.error("WhatsApp test message failed", e)
+      domainResponse(e, res)
+    }
+  }
+
+  @Post("/telegram")
+  @Use([PermissionMiddleware])
+  async connectTelegram(
+    @Req() req: AuthenticatedRequest,
+    @Res() res: ServerResponse
+  ) {
+    try {
+      const result = await new GenerateTelegramConnectToken(
+        UserMongoRepository.getInstance(),
+        CacheProviderService.getInstance()
+      ).execute({
+        userId: req.auth?.userId ?? "",
+        churchId: req.auth?.churchId ?? "",
+        lang: req.auth.lang ?? "pt-BR",
+      })
+
+      res.status(HttpStatus.OK).send({
+        token: result.token,
+      })
+    } catch (e: any) {
+      this.logger.error(
+        `Telegram connect token generation failed: ${JSON.stringify(e)}`
+      )
       domainResponse(e, res)
     }
   }

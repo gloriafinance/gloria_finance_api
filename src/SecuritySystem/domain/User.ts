@@ -18,6 +18,9 @@ export type UserPrimitives = {
   policies?: UserPolicies
   isSuperUser: boolean
   churchId: string
+  telegramId?: string
+  telegramChatId?: string
+  isTelegramBotConnected: boolean
 }
 
 export class User extends AggregateRoot {
@@ -40,6 +43,9 @@ export class User extends AggregateRoot {
   private lastLogin?: Date
   private policies?: UserPolicies
   private churchId: string
+  private telegramId?: string
+  private telegramChatId?: string
+  private isTelegramBotConnected: boolean = false
 
   static create(
     name: string,
@@ -60,12 +66,16 @@ export class User extends AggregateRoot {
     u.churchId = churchId
 
     u.isSuperUser = isSuperUser
+    u.isTelegramBotConnected = false
 
     return u
   }
 
   static fromPrimitives(data: any): User {
     const u: User = new User()
+    if (typeof data.id === "string" && data.id) {
+      u.assignId(data.id)
+    }
     u.email = data.email
     u.createdAt = data.createdAt
     u.isActive = data.isActive
@@ -77,6 +87,9 @@ export class User extends AggregateRoot {
     u.policies = data.policies
     u.isSuperUser = data.isSuperUser ?? false
     u.churchId = data.churchId
+    u.telegramId = data.telegramId
+    u.telegramChatId = data.telegramChatId
+    u.isTelegramBotConnected = Boolean(data.isTelegramBotConnected)
 
     return u
   }
@@ -112,6 +125,18 @@ export class User extends AggregateRoot {
 
   getPolicies(): UserPolicies | undefined {
     return this.policies
+  }
+
+  hasTelegramBotConnected(): boolean {
+    return Boolean(this.isTelegramBotConnected)
+  }
+
+  getTelegramId(): string | undefined {
+    return this.telegramId
+  }
+
+  getTelegramChatId(): string | undefined {
+    return this.telegramChatId
   }
 
   setEmail(email: string): User {
@@ -172,6 +197,9 @@ export class User extends AggregateRoot {
       policies: this.policies,
       isSuperUser: this.isSuperUser,
       churchId: this.churchId,
+      telegramId: this.telegramId,
+      telegramChatId: this.telegramChatId,
+      isTelegramBotConnected: Boolean(this.isTelegramBotConnected),
     }
   }
 }

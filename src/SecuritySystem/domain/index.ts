@@ -8,7 +8,11 @@ export type { UserPolicies, PolicyStatus } from "./types/user-policies.type"
 
 export { ProfileType } from "./enums/profileType.enum"
 
-export type { IUserRepository } from "./interfaces/UserRepository.interface"
+export type {
+  IUserRepository,
+  LinkTelegramAccountInput,
+  LinkTelegramAccountPersistenceResult,
+} from "./interfaces/UserRepository.interface"
 export type { IAuthToken } from "./interfaces/auth-token.interface"
 export type {
   ISocialTokenAdapter,
