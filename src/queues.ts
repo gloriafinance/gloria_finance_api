@@ -5,7 +5,6 @@ import {
 } from "./SecuritySystem/infrastructure"
 import { FinancialQueue } from "./Financial/infrastructure/Financal.queue"
 import { FinanceRecordMongoRepository } from "@/Financial/infrastructure/persistence"
-import { TelegramNotificationJob } from "./Shared/infrastructure"
 import { PatrimonyQueue } from "@/Patrimony/infrastructure/Patrimony.queue"
 import { BankingQueue } from "@/Banking/infrastructure/Banking.queue"
 import { SecuritySystemQueue } from "@/SecuritySystem/infrastructure/SecuritySystem.queue"
@@ -21,6 +20,7 @@ import { ChurchQueue } from "@/Church/infrastructure/Church.queue"
 import { ScheduleQueue } from "@/Schedule/infrastructure/jobs/Schedule.job.ts"
 import { MemberMongoRepository } from "@/Church/infrastructure"
 import { QueueService } from "@/package/queue/infrastructure/QueueService"
+import { TelegramNotificationJob } from "@/package/telegram"
 
 export const Queues = (): IListQueue[] => [
   ...BankingQueue({

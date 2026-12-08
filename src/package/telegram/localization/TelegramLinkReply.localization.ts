@@ -1,10 +1,26 @@
-import type { LinkTelegramAccountStatus } from "../LinkTelegramAccount.ts"
+import type { LinkTelegramAccountStatus } from "@/package/telegram"
 
-export type TelegramLinkReplyLocale = "pt-BR" | "es"
+export type TelegramLinkReplyLocale = "pt-BR" | "es" | "en"
 
 export type TelegramLinkReplyCatalog = {
   status: Record<LinkTelegramAccountStatus, string>
   missingToken: string
+}
+
+export type TelegramCatalogOptions = {
+  options: string[]
+}
+
+const CATALOGS_OPTS: Record<TelegramLinkReplyLocale, TelegramCatalogOptions> = {
+  "pt-BR": {
+    options: ["🛒Registrar compra", "❔ Ajuda"],
+  },
+  es: {
+    options: ["🛒Registrar compra", "❔ Ayuda"],
+  },
+  en: {
+    options: ["🛒Register purchase", "❔ Help"],
+  },
 }
 
 const CATALOGS: Record<TelegramLinkReplyLocale, TelegramLinkReplyCatalog> = {
@@ -36,6 +52,20 @@ const CATALOGS: Record<TelegramLinkReplyLocale, TelegramLinkReplyCatalog> = {
     missingToken:
       "ℹ️ Para conectar tu cuenta, accede a Configuración en Glória Finance y haz clic en Conectar Telegram para generar tu enlace de vinculación.",
   },
+  en: {
+    status: {
+      LINKED:
+        "✅ Account linked successfully to Glória Finance! Your user is now connected to the chatbot.",
+      INVALID_OR_EXPIRED_TOKEN:
+        "⚠️ This link is invalid or has expired (valid for 5 minutes). Generate a new link in the Glória Finance settings.",
+      USER_ALREADY_CONNECTED:
+        "ℹ️ This Glória Finance user is already connected to Telegram and does not allow reconnection.",
+      TELEGRAM_ALREADY_LINKED:
+        "⚠️ This Telegram account is already linked to another Glória Finance user.",
+    },
+    missingToken:
+      "ℹ️ To connect your account, go to Settings in Glória Finance and click on Connect Telegram to generate your link.",
+  },
 }
 
 export const DEFAULT_TELEGRAM_LINK_REPLY_LOCALE: TelegramLinkReplyLocale =
@@ -60,4 +90,9 @@ export const getTelegramLinkReplyCatalog = (
   value?: string
 ): TelegramLinkReplyCatalog => {
   return CATALOGS[normalizeTelegramLinkReplyLocale(value)]
+}
+export const getTelegramOptionsCatalog = (
+  value?: string
+): TelegramCatalogOptions => {
+  return CATALOGS_OPTS[normalizeTelegramLinkReplyLocale(value)]
 }

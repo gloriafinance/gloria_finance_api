@@ -11,13 +11,13 @@ import {
 import { UserMongoRepository } from "@/SecuritySystem/infrastructure"
 import { Logger } from "@/Shared/adapter"
 import { HttpStatus } from "@/Shared/domain"
-import {
-  CacheProviderService,
-  sendTelegramChatMessage,
-} from "@/Shared/infrastructure"
+import { CacheProviderService } from "@/Shared/infrastructure"
 import {
   getTelegramLinkReplyCatalog,
+  getTelegramOptionsCatalog,
   LinkTelegramAccount,
+  menuOptionsTelegramMessage,
+  sendTelegramChatMessage,
 } from "@/package/telegram"
 
 type TelegramPayload = {
@@ -38,7 +38,6 @@ type TelegramPayload = {
 }
 
 type TelegramAccountLinker = Pick<LinkTelegramAccount, "execute">
-type TelegramMessageSender = (chatId: string, text: string) => Promise<void>
 
 @Controller("/webhooks/telegram")
 export class TelegramController {
@@ -46,7 +45,6 @@ export class TelegramController {
 
   constructor(
     private readonly linkTelegramAccount?: TelegramAccountLinker,
-    private readonly sendReply: TelegramMessageSender = sendTelegramChatMessage,
     private readonly webhookSecret: string | undefined = process.env
       .TELEGRAM_WEBHOOK_SECRET
   ) {}
@@ -83,6 +81,7 @@ export class TelegramController {
 
     const startCommand = this.parseStartCommand(text)
     if (!startCommand.isStart) {
+      // envio el mensaje para Gloria Assistance a traves de un client
       res.status(HttpStatus.OK).send({ ok: true })
       return
     }
@@ -94,7 +93,10 @@ export class TelegramController {
 
     if (!startCommand.token) {
       if (chatId) {
-        await this.sendReply(chatId, getTelegramLinkReplyCatalog().missingToken)
+        await sendTelegramChatMessage(
+          chatId,
+          getTelegramLinkReplyCatalog().missingToken
+        )
       }
       res.status(HttpStatus.OK).send({ ok: true })
       return
@@ -121,7 +123,19 @@ export class TelegramController {
 
       const replyCatalog = getTelegramLinkReplyCatalog(linkResult.lang)
 
-      await this.sendReply(chatId, replyCatalog.status[linkResult.status])
+      if (linkResult.status === "LINKED") {
+        const catalogOptions = getTelegramOptionsCatalog(linkResult.lang)
+        await menuOptionsTelegramMessage(
+          replyCatalog.status[linkResult.status],
+          chatId,
+          catalogOptions.options
+        )
+      } else {
+        await sendTelegramChatMessage(
+          chatId,
+          replyCatalog.status[linkResult.status]
+        )
+      }
 
       res.status(HttpStatus.OK).send({ ok: true, status: linkResult.status })
     } catch (error: any) {
