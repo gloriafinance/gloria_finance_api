@@ -6,6 +6,6 @@ export type CostCenterRequest = {
   name: string
   churchId: string
   responsibleMemberId: string
-  category: CostCenterCategory
+  category: string
   description?: string
 }

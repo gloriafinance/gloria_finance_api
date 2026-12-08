@@ -15,7 +15,7 @@ export class CostCenter {
     phone: string
   }
   private churchId: string
-  private category: CostCenterCategory
+  private category: string
   private createdAt: Date
 
   static create(
@@ -24,7 +24,7 @@ export class CostCenter {
     name: string,
     churchId: string,
     responsibleMember: Member,
-    category: CostCenterCategory,
+    category: string,
     description?: string
   ): CostCenter {
     const costCenter: CostCenter = new CostCenter()
@@ -72,7 +72,7 @@ export class CostCenter {
     return this.churchId
   }
 
-  getCategory(): CostCenterCategory {
+  getCategory(): string {
     return this.category
   }
 
