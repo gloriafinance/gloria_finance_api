@@ -18,7 +18,7 @@ export async function menuOptionsTelegramMessage(
     chat_id: chatId,
     text: message,
     reply_markup: {
-      keyboard: [options.map((option) => [{ text: option }])],
+      keyboard: [options.map((option) => ({ text: option }))],
       resize_keyboard: true,
       is_persistent: true,
       one_time_keyboard: false,
@@ -49,6 +49,13 @@ export async function sendTelegramChatMessage(
 
 const telegramRequest = async (body: string) => {
   const token = process.env.TELEGRAM_BOT_TOKEN || telegramToken
+  if (!token) {
+    console.error(
+      "TELEGRAM_BOT_TOKEN is not configured; Telegram message was not sent"
+    )
+    return
+  }
+
   const url = `https://api.telegram.org/bot${token}/sendMessage`
   try {
     const response = await fetch(url, {
