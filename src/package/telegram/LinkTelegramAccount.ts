@@ -18,6 +18,11 @@ export type LinkTelegramAccountStatus =
   | "USER_ALREADY_CONNECTED"
   | "TELEGRAM_ALREADY_LINKED"
 
+export type LinkTelegramAccountResult = {
+  status: LinkTelegramAccountStatus
+  lang?: string
+}
+
 export class LinkTelegramAccount {
   private readonly logger = Logger(LinkTelegramAccount.name)
 
@@ -28,7 +33,7 @@ export class LinkTelegramAccount {
 
   async execute(
     command: LinkTelegramAccountCommand
-  ): Promise<LinkTelegramAccountStatus> {
+  ): Promise<LinkTelegramAccountResult> {
     const token = typeof command.token === "string" ? command.token.trim() : ""
     const telegramId =
       typeof command.telegramId === "string" ? command.telegramId.trim() : ""
@@ -38,7 +43,7 @@ export class LinkTelegramAccount {
         : ""
 
     if (!token || !telegramId || !telegramChatId) {
-      return "INVALID_OR_EXPIRED_TOKEN"
+      return { status: "INVALID_OR_EXPIRED_TOKEN" }
     }
 
     const cacheKey = buildTelegramLinkCacheKey(token)
@@ -55,8 +60,10 @@ export class LinkTelegramAccount {
         telegramId,
         telegramChatId,
       })
-      return "INVALID_OR_EXPIRED_TOKEN"
+      return { status: "INVALID_OR_EXPIRED_TOKEN" }
     }
+
+    const lang = cachedPayload.lang
 
     // Consume immediately so a single-use token cannot be replayed concurrently.
     await this.cacheService.invalidate(cacheKey)
@@ -76,7 +83,7 @@ export class LinkTelegramAccount {
           churchId: cachedPayload.churchId,
         }
       )
-      return "INVALID_OR_EXPIRED_TOKEN"
+      return { status: "INVALID_OR_EXPIRED_TOKEN", lang }
     }
 
     if (user.hasTelegramBotConnected()) {
@@ -86,7 +93,7 @@ export class LinkTelegramAccount {
           userId: cachedPayload.userId,
         }
       )
-      return "USER_ALREADY_CONNECTED"
+      return { status: "USER_ALREADY_CONNECTED", lang }
     }
 
     const persistenceResult = await this.userRepository.linkTelegramAccount({
@@ -104,7 +111,7 @@ export class LinkTelegramAccount {
           telegramId,
         }
       )
-      return "TELEGRAM_ALREADY_LINKED"
+      return { status: "TELEGRAM_ALREADY_LINKED", lang }
     }
 
     if (persistenceResult === "USER_NOT_FOUND_OR_ALREADY_CONNECTED") {
@@ -114,7 +121,7 @@ export class LinkTelegramAccount {
           userId: cachedPayload.userId,
         }
       )
-      return "USER_ALREADY_CONNECTED"
+      return { status: "USER_ALREADY_CONNECTED", lang }
     }
 
     this.logger.info("Telegram user linked to Gloria Finance user", {
@@ -124,6 +131,6 @@ export class LinkTelegramAccount {
       telegramChatId,
     })
 
-    return "LINKED"
+    return { status: "LINKED", lang }
   }
 }

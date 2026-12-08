@@ -1,7 +1,7 @@
 import {
   GenerateTelegramConnectToken,
   LinkTelegramAccount,
-} from "@/Church/applications"
+} from "@/package/telegram"
 import { buildTelegramLinkCacheKey } from "@/package/telegram/TelegramLinkCache.ts"
 import { TelegramAlreadyConnected } from "@/Church/domain"
 import {
@@ -157,6 +157,7 @@ describe("Telegram bot linking flow", () => {
     const result = await useCase.execute({
       userId: "user-1",
       churchId: "church-1",
+      lang: "pt-BR",
     })
 
     expect(result.token).toBeTruthy()
@@ -166,6 +167,7 @@ describe("Telegram bot linking flow", () => {
       token: result.token,
       churchId: "church-1",
       userId: "user-1",
+      lang: "pt-BR",
     })
   })
 
@@ -183,7 +185,11 @@ describe("Telegram bot linking flow", () => {
     const useCase = new GenerateTelegramConnectToken(repo, cache)
 
     await expect(
-      useCase.execute({ userId: "user-1", churchId: "church-1" })
+      useCase.execute({
+        userId: "user-1",
+        churchId: "church-1",
+        lang: "pt-BR",
+      })
     ).rejects.toBeInstanceOf(TelegramAlreadyConnected)
     expect(cache.store.size).toBe(0)
   })
@@ -197,7 +203,11 @@ describe("Telegram bot linking flow", () => {
     const useCase = new GenerateTelegramConnectToken(repo, cache)
 
     await expect(
-      useCase.execute({ userId: "user-1", churchId: "church-1" })
+      useCase.execute({
+        userId: "user-1",
+        churchId: "church-1",
+        lang: "pt-BR",
+      })
     ).rejects.toThrow("Failed to store Telegram link token.")
     expect(cache.store.size).toBe(0)
   })
@@ -208,12 +218,20 @@ describe("Telegram bot linking flow", () => {
     const useCase = new GenerateTelegramConnectToken(repo, cache)
 
     await expect(
-      useCase.execute({ userId: "missing", churchId: "church-1" })
+      useCase.execute({
+        userId: "missing",
+        churchId: "church-1",
+        lang: "pt-BR",
+      })
     ).rejects.toBeInstanceOf(UserNotFound)
 
     repo.seed(buildUser({ userId: "inactive-user", isActive: false }))
     await expect(
-      useCase.execute({ userId: "inactive-user", churchId: "church-1" })
+      useCase.execute({
+        userId: "inactive-user",
+        churchId: "church-1",
+        lang: "pt-BR",
+      })
     ).rejects.toBeInstanceOf(UserDisabled)
   })
 
@@ -228,6 +246,7 @@ describe("Telegram bot linking flow", () => {
     ).execute({
       userId: "user-1",
       churchId: "church-1",
+      lang: "pt-BR",
     })
 
     const linker = new LinkTelegramAccount(repo, cache)
@@ -237,7 +256,7 @@ describe("Telegram bot linking flow", () => {
       telegramChatId: "987654321",
     })
 
-    expect(firstResult).toBe("LINKED")
+    expect(firstResult).toEqual({ status: "LINKED", lang: "pt-BR" })
     expect(cache.store.size).toBe(0)
 
     const updated = await repo.findByUserId("user-1")
@@ -250,7 +269,30 @@ describe("Telegram bot linking flow", () => {
       telegramId: "987654321",
       telegramChatId: "987654321",
     })
-    expect(replayResult).toBe("INVALID_OR_EXPIRED_TOKEN")
+    expect(replayResult.status).toBe("INVALID_OR_EXPIRED_TOKEN")
+  })
+
+  it("keeps the language stored in the token so the webhook can reply in it", async () => {
+    const repo = new InMemoryTelegramUserRepository()
+    const cache = new InMemoryCache()
+    repo.seed(buildUser())
+
+    const { token } = await new GenerateTelegramConnectToken(
+      repo,
+      cache
+    ).execute({
+      userId: "user-1",
+      churchId: "church-1",
+      lang: "es",
+    })
+
+    const result = await new LinkTelegramAccount(repo, cache).execute({
+      token,
+      telegramId: "987654321",
+      telegramChatId: "987654321",
+    })
+
+    expect(result).toEqual({ status: "LINKED", lang: "es" })
   })
 
   it("enforces 1 ERP user === 1 Telegram user when Telegram account is already linked", async () => {
@@ -278,15 +320,16 @@ describe("Telegram bot linking flow", () => {
     ).execute({
       userId: "user-2",
       churchId: "church-1",
+      lang: "pt-BR",
     })
 
-    const status = await new LinkTelegramAccount(repo, cache).execute({
+    const result = await new LinkTelegramAccount(repo, cache).execute({
       token,
       telegramId: "987654321",
       telegramChatId: "987654321",
     })
 
-    expect(status).toBe("TELEGRAM_ALREADY_LINKED")
+    expect(result.status).toBe("TELEGRAM_ALREADY_LINKED")
     const secondUser = await repo.findByUserId("user-2")
     expect(secondUser?.hasTelegramBotConnected()).toBe(false)
   })

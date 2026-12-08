@@ -16,8 +16,8 @@ import {
   sendTelegramChatMessage,
 } from "@/Shared/infrastructure"
 import {
+  getTelegramLinkReplyCatalog,
   LinkTelegramAccount,
-  type LinkTelegramAccountStatus,
 } from "@/package/telegram"
 
 type TelegramPayload = {
@@ -39,20 +39,6 @@ type TelegramPayload = {
 
 type TelegramAccountLinker = Pick<LinkTelegramAccount, "execute">
 type TelegramMessageSender = (chatId: string, text: string) => Promise<void>
-
-const STATUS_REPLY_MESSAGE: Record<LinkTelegramAccountStatus, string> = {
-  LINKED:
-    "✅ Conta vinculada com sucesso ao Glória Finance! Agora seu usuário está conectado ao chatbot.",
-  INVALID_OR_EXPIRED_TOKEN:
-    "⚠️ Este link de vinculação é inválido ou expirou (válido por 5 minutos). Gere um novo link nas configurações do Glória Finance.",
-  USER_ALREADY_CONNECTED:
-    "ℹ️ Este usuário do Glória Finance já está conectado ao Telegram e não permite reconexão.",
-  TELEGRAM_ALREADY_LINKED:
-    "⚠️ Esta conta do Telegram já está vinculada a outro usuário do Glória Finance.",
-}
-
-const MISSING_TOKEN_REPLY_MESSAGE =
-  "ℹ️ Para conectar sua conta, acesse Configurações no Glória Finance e clique em Conectar Telegram para gerar seu link de vinculação."
 
 @Controller("/webhooks/telegram")
 export class TelegramController {
@@ -108,7 +94,7 @@ export class TelegramController {
 
     if (!startCommand.token) {
       if (chatId) {
-        await this.sendReply(chatId, MISSING_TOKEN_REPLY_MESSAGE)
+        await this.sendReply(chatId, getTelegramLinkReplyCatalog().missingToken)
       }
       res.status(HttpStatus.OK).send({ ok: true })
       return
@@ -127,15 +113,17 @@ export class TelegramController {
           CacheProviderService.getInstance()
         )
 
-      const status = await linker.execute({
+      const linkResult = await linker.execute({
         token: startCommand.token,
         telegramId: telegramUserId,
         telegramChatId: chatId,
       })
 
-      await this.sendReply(chatId, STATUS_REPLY_MESSAGE[status])
+      const replyCatalog = getTelegramLinkReplyCatalog(linkResult.lang)
 
-      res.status(HttpStatus.OK).send({ ok: true, status })
+      await this.sendReply(chatId, replyCatalog.status[linkResult.status])
+
+      res.status(HttpStatus.OK).send({ ok: true, status: linkResult.status })
     } catch (error: any) {
       this.logger.error("Failed to process Telegram webhook update", {
         error: error?.message ?? "Unknown error",
