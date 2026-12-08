@@ -50,30 +50,27 @@ export class UserMongoRepository
   }
 
   async findByEmail(email: string): Promise<User | undefined> {
-    const collection = await this.collection()
-    const result = await collection.findOne({ email })
+    const result = await this.one({ email })
     if (!result) return undefined
 
-    return User.fromPrimitives({ ...result, id: result._id.toString() })
+    return User.fromPrimitives({ ...result })
   }
 
   async findByUserId(userId: string): Promise<User | undefined> {
-    const collection = await this.collection()
-    const result = await collection.findOne({ userId })
+    const result = await this.one({ userId })
     if (!result) return undefined
 
-    return User.fromPrimitives({ ...result, id: result._id.toString() })
+    return User.fromPrimitives({ ...result })
   }
 
   async findByMemberIdAndChurchId(
     memberId: string,
     churchId: string
   ): Promise<User | undefined> {
-    const collection = await this.collection()
-    const result = await collection.findOne({ memberId, churchId })
+    const result = await this.one({ memberId, churchId })
     if (!result) return undefined
 
-    return User.fromPrimitives({ ...result, id: result._id.toString() })
+    return User.fromPrimitives({ ...result })
   }
 
   async findMemberIdsByUserIds(
@@ -146,18 +143,6 @@ export class UserMongoRepository
     }
   }
 
-  private isDuplicateKeyError(error: unknown): boolean {
-    if (error instanceof MongoServerError) {
-      return error.code === 11000
-    }
-    return (
-      typeof error === "object" &&
-      error !== null &&
-      "code" in error &&
-      (error as { code?: unknown }).code === 11000
-    )
-  }
-
   protected async ensureIndexes(collection: Collection): Promise<void> {
     await collection.createIndex(
       { telegramId: 1 },
@@ -179,6 +164,18 @@ export class UserMongoRepository
           telegramChatId: { $type: "string" },
         },
       }
+    )
+  }
+
+  private isDuplicateKeyError(error: unknown): boolean {
+    if (error instanceof MongoServerError) {
+      return error.code === 11000
+    }
+    return (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      (error as { code?: unknown }).code === 11000
     )
   }
 }

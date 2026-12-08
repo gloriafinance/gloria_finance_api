@@ -24,14 +24,6 @@ export type UserPrimitives = {
 }
 
 export class User extends AggregateRoot {
-  static collectionName(): string {
-    return "bk_users"
-  }
-
-  static relations(): AggregateRelations {
-    return {}
-  }
-
   isActive: boolean
   isSuperUser: boolean
   private userId: string
@@ -46,6 +38,14 @@ export class User extends AggregateRoot {
   private telegramId?: string
   private telegramChatId?: string
   private isTelegramBotConnected: boolean = false
+
+  static collectionName(): string {
+    return "bk_users"
+  }
+
+  static relations(): AggregateRelations {
+    return {}
+  }
 
   static create(
     name: string,
@@ -73,9 +73,7 @@ export class User extends AggregateRoot {
 
   static fromPrimitives(data: any): User {
     const u: User = new User()
-    if (typeof data.id === "string" && data.id) {
-      u.assignId(data.id)
-    }
+
     u.email = data.email
     u.createdAt = data.createdAt
     u.isActive = data.isActive
