@@ -39,14 +39,11 @@ export class UserMongoRepository
     delete primitives.telegramChatId
     delete primitives.isTelegramBotConnected
 
-    const currentId = user.getId()
-    const mongoId =
-      currentId === undefined ? new ObjectId() : new ObjectId(currentId)
-    if (currentId === undefined) {
-      user.assignId(mongoId.toString())
-    }
-
-    await this.updateOne({ _id: mongoId }, { $set: primitives }, transaction)
+    await this.updateOne(
+      { userId: primitives.userId },
+      { $set: primitives },
+      transaction
+    )
   }
 
   async findByEmail(email: string): Promise<User | undefined> {

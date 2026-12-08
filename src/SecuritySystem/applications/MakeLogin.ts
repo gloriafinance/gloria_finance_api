@@ -1,7 +1,7 @@
 import {
   InvalidPassword,
-  IPasswordAdapter,
-  IUserRepository,
+  type IPasswordAdapter,
+  type IUserRepository,
   User,
   UserDisabled,
   UserNotFound,
@@ -17,7 +17,9 @@ export class MakeLogin {
   ) {}
 
   async execute(emailUser: string, passUser: string) {
-    const user: User = await this.userRepository.findByEmail(emailUser)
+    const user: User | null = await this.userRepository.one({
+      email: emailUser,
+    })
 
     if (!user) {
       this.logger.error(`User with email ${emailUser} not found`)
