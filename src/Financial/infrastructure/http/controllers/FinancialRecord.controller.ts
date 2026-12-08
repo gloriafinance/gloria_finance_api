@@ -36,6 +36,7 @@ import { FinancialYearMongoRepository } from "@/ConsolidatedFinancial/infrastruc
 import {
   AvailabilityAccountMongoRepository,
   FinanceRecordMongoRepository,
+  OnlineContributionsMongoRepository,
 } from "../../persistence"
 import { CreateFinancialRecordJob } from "@/Financial/applications/jobs/CreateFinancialRecord.job"
 import { toFinancialRecordType } from "@/Financial/domain/mappers"
@@ -233,7 +234,8 @@ export class FinancialRecordController {
         FinancialYearMongoRepository.getInstance(),
         FinanceRecordMongoRepository.getInstance(),
         AvailabilityAccountMongoRepository.getInstance(),
-        QueueService.getInstance()
+        QueueService.getInstance(),
+        OnlineContributionsMongoRepository.getInstance()
       ).execute({
         financialRecordId: financialRecordId,
         churchId: req.auth.churchId,
@@ -260,7 +262,8 @@ export class FinancialRecordController {
         FinancialYearMongoRepository.getInstance(),
         FinanceRecordMongoRepository.getInstance(),
         AvailabilityAccountMongoRepository.getInstance(),
-        QueueService.getInstance()
+        QueueService.getInstance(),
+        OnlineContributionsMongoRepository.getInstance()
       ).execute({
         transferId,
         churchId: req.auth.churchId,

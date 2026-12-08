@@ -29,11 +29,21 @@ C --> D[void — confirmed provider cancellation]
 
 **Regla:** No se puede saltar directamente de `pending` a `reconciled`.
 
-Una cancelación manual no puede anular un registro `reconciled`. La transición
-`reconciled → void` solo se permite al procesar una cancelación confirmada del
-proveedor bancario, y debe coincidir con el `bankingExternalReference` del registro.
-El registro de reversión y la anulación del original se guardan en la misma
-transacción; los efectos de saldo se publican después del commit.
+Una cancelación manual no puede anular un registro `reconciled`. Una cancelación
+confirmada del proveedor bancario puede llevar a `void` tanto un registro
+`cleared` como uno `reconciled` (ingreso o egreso), siempre que el
+`bankingExternalReference` del registro coincida con la referencia confirmada.
+La reversión se contabiliza en el mes de la **fecha de cancelación**, no en el
+mes original del registro, porque es ahí donde se abre el movimiento de
+reversión. El registro `REVERSAL` y la anulación del original se guardan en la
+misma transacción; los efectos de saldo se publican después del commit.
+
+En un ingreso PIX cuya contribución en línea está vinculada por
+`financialRecordId`, la contribución pasa a `REFUNDED` dentro de esa misma
+transacción. Solo se aceptan devoluciones totales; un ingreso respaldado por una
+cuota de cuenta por cobrar se rechaza con
+`INCOME_REFUND_REQUIRES_ACCOUNT_RECEIVABLE_REVERSAL` hasta que exista la
+reversión de la cuota.
 
 ### 🧠 Recomendaciones
 

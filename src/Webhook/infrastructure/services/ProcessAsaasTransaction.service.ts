@@ -10,11 +10,15 @@ import {
   FinancialConceptMongoRepository,
 } from "@/FinanceConfig/infrastructure/presistence"
 import {
+  CancelFinancialRecord,
   DispatchCreateFinancialRecord,
   RegisterContributionsOnline,
 } from "@/Financial/applications"
 import {
+  BankingRefundAmountMismatch,
+  BankingTransferCancellationMismatch,
   FinancialConcept,
+  FinancialMovementNotFound,
   FinancialRecordSource,
   FinancialRecordStatus,
   FinancialRecordType,
@@ -49,10 +53,17 @@ type Operation = {
   transactionFeeInCents: number
   platformFeeInCents: number
   date: string
-  invoice: string
+  invoice: string | null
   externalReference: string
-  status: "RECEIVED" | "REFUNDED"
+  providerPaymentId: string
+  status: "RECEIVED"
   payer?: { name: string; cpfCnpj: string }
+}
+
+type RefundOperation = {
+  churchId: string
+  amount: number
+  providerPaymentId: string
 }
 
 export class ProcessAsaasTransactionService {
@@ -82,10 +93,67 @@ export class ProcessAsaasTransactionService {
       return
     }
 
-    if (input.status === "RECEIVED") {
-      await this.paymentIncome(input, financialRecordId)
-      return
+    await this.paymentIncome(input, financialRecordId)
+  }
+
+  /**
+   * The provider returned money it had already received, so the income must be
+   * reversed. The provider payment id is the durable identity of that payment
+   * and the income stores it as its banking reference.
+   */
+  async refund(input: RefundOperation) {
+    this.logger.info("Processing Asaas refund", input)
+
+    const record = await this.financeRecordRepository.one({
+      bankingExternalReference: input.providerPaymentId,
+      churchId: input.churchId,
+    })
+
+    if (!record) {
+      this.logger.error(
+        `No income record found for the refunded provider payment`,
+        input
+      )
+      throw new FinancialMovementNotFound()
     }
+
+    if (record.getType() !== FinancialRecordType.INCOME) {
+      this.logger.error(`Refund targets a non-income record`, {
+        financialRecordId: record.getFinancialRecordId(),
+        type: record.getType(),
+      })
+      throw new BankingTransferCancellationMismatch()
+    }
+
+    if (
+      Math.round(record.getAmount() * 100) !== Math.round(input.amount * 100)
+    ) {
+      this.logger.error(`Refund amount differs from the registered income`, {
+        financialRecordId: record.getFinancialRecordId(),
+        incomeAmount: record.getAmount(),
+        refundAmount: input.amount,
+      })
+      throw new BankingRefundAmountMismatch()
+    }
+
+    const contribution =
+      await OnlineContributionsMongoRepository.getInstance().one({
+        financialRecordId: record.getFinancialRecordId(),
+      })
+
+    await new CancelFinancialRecord(
+      FinancialYearMongoRepository.getInstance(),
+      FinanceRecordMongoRepository.getInstance(),
+      AvailabilityAccountMongoRepository.getInstance(),
+      QueueService.getInstance(),
+      OnlineContributionsMongoRepository.getInstance()
+    ).executeBankingTransferCancellation({
+      existing: record,
+      externalReference: input.providerPaymentId,
+      contributionId: contribution?.getContributionId(),
+      churchId: record.getChurchId(),
+      createdBy: "system",
+    })
   }
 
   private async paymentIncome(input: Operation, financialRecordId: string) {
@@ -142,6 +210,18 @@ export class ProcessAsaasTransactionService {
       description += ":" + input.payer.name
     }
 
+    // The contribution link must be durable before the income is booked. A
+    // refund that arrives while the income already exists but the contribution
+    // is still pending would otherwise reverse the income and leave a
+    // processed contribution pointing at a void record.
+    await this.recordHistoryInContributions({
+      concept,
+      input,
+      voucher,
+      member,
+      financialRecordId,
+    })
+
     await Promise.all([
       new DispatchCreateFinancialRecord(QueueService.getInstance()).execute({
         voucher,
@@ -156,9 +236,9 @@ export class ProcessAsaasTransactionService {
         churchId: input.churchId,
         amount: input.amount,
         date: new Date(input.date),
+        bankingExternalReference: input.providerPaymentId,
       }),
       this.notify(member),
-      this.recordHistoryInContributions({ concept, input, voucher, member }),
     ])
   }
 
@@ -305,8 +385,16 @@ export class ProcessAsaasTransactionService {
     voucher?: string
     member: Member | null
     accountReceivableId?: string
+    financialRecordId?: string
   }) {
-    const { voucher, member, input, concept, accountReceivableId } = params
+    const {
+      voucher,
+      member,
+      input,
+      concept,
+      accountReceivableId,
+      financialRecordId,
+    } = params
 
     if (!member) {
       this.logger.info(
@@ -328,6 +416,7 @@ export class ProcessAsaasTransactionService {
         paidAt: input.date,
         bankTransferReceipt: voucher,
         accountReceivableId,
+        financialRecordId,
       },
       member,
       concept
@@ -336,8 +425,10 @@ export class ProcessAsaasTransactionService {
 
   private async saveReceipt(
     id: string,
-    transactionReceiptUrl: string
+    transactionReceiptUrl: string | null
   ): Promise<string | undefined> {
+    if (!transactionReceiptUrl) return undefined
+
     return new AsaasReceiptStorage().storeRemoteReceipt(
       id,
       transactionReceiptUrl

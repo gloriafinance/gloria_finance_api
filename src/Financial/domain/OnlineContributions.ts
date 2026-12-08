@@ -9,6 +9,9 @@ import {
 } from "@abejarano/ts-mongodb-criteria"
 import { AmountValue } from "@/Shared/domain"
 import { ContributionMemberSnapshot } from "./ContributionMemberSnapshot"
+import { ContributionCannotBeRefunded } from "./exceptions/ContributionCannotBeRefunded.exception"
+import { ContributionRefundRequiresBankConfirmation } from "./exceptions/ContributionRefundRequiresBankConfirmation.exception"
+import { RefundedContributionCannotChangeStatus } from "./exceptions/RefundedContributionCannotChangeStatus.exception"
 
 export class OnlineContributions extends AggregateRoot {
   static collectionName(): string {
@@ -31,6 +34,7 @@ export class OnlineContributions extends AggregateRoot {
   private availabilityAccount?: AvailabilityAccount
   private accountReceivableId?: string
   private installmentId?: string
+  private financialRecordId?: string
   private paidAt: Date
 
   static create(params: {
@@ -49,6 +53,7 @@ export class OnlineContributions extends AggregateRoot {
       accountReceivableId?: string
       installmentId?: string
     }
+    financialRecordId?: string
     status?: OnlineContributionsStatus
   }): OnlineContributions {
     const {
@@ -60,6 +65,7 @@ export class OnlineContributions extends AggregateRoot {
       observation,
       paidAt,
       reference,
+      financialRecordId,
       status,
     } = params
 
@@ -84,6 +90,7 @@ export class OnlineContributions extends AggregateRoot {
     contributions.observation = observation ?? ""
     contributions.accountReceivableId = reference?.accountReceivableId
     contributions.installmentId = reference?.installmentId
+    contributions.financialRecordId = financialRecordId
 
     return contributions
   }
@@ -108,6 +115,7 @@ export class OnlineContributions extends AggregateRoot {
       : undefined
     contributions.accountReceivableId = plainData.accountReceivableId
     contributions.installmentId = plainData.installmentId
+    contributions.financialRecordId = plainData.financialRecordId
     contributions.paidAt = new Date(plainData.paidAt)
 
     return contributions
@@ -118,11 +126,48 @@ export class OnlineContributions extends AggregateRoot {
   }
 
   updateStatus(status: OnlineContributionsStatus) {
+    // A refund is a provider-confirmed fact owned by the banking refund flow,
+    // and it is irreversible: the money already went back to the payer.
+    if (
+      status === OnlineContributionsStatus.REFUNDED &&
+      this.status !== OnlineContributionsStatus.REFUNDED
+    ) {
+      throw new ContributionRefundRequiresBankConfirmation()
+    }
+
+    if (
+      this.status === OnlineContributionsStatus.REFUNDED &&
+      status !== OnlineContributionsStatus.REFUNDED
+    ) {
+      throw new RefundedContributionCannotChangeStatus()
+    }
+
     this.status = status
+  }
+
+  /**
+   * The provider confirmed the money went back to the payer. A contribution
+   * that was never processed has no received money to return, and the refund
+   * event cannot be applied twice.
+   */
+  refund() {
+    if (this.status === OnlineContributionsStatus.REFUNDED) {
+      return
+    }
+
+    if (this.status !== OnlineContributionsStatus.PROCESSED) {
+      throw new ContributionCannotBeRefunded()
+    }
+
+    this.status = OnlineContributionsStatus.REFUNDED
   }
 
   getChurchId() {
     return this.churchId
+  }
+
+  getContributionId() {
+    return this.contributionId
   }
 
   getAmount() {
@@ -153,6 +198,10 @@ export class OnlineContributions extends AggregateRoot {
     return this.installmentId
   }
 
+  getFinancialRecordId(): string | undefined {
+    return this.financialRecordId
+  }
+
   getFinancialConcept() {
     return this.financialConcept
   }
@@ -179,6 +228,7 @@ export class OnlineContributions extends AggregateRoot {
       availabilityAccount: this.availabilityAccount,
       accountReceivableId: this.accountReceivableId,
       installmentId: this.installmentId,
+      financialRecordId: this.financialRecordId,
       paidAt: this.paidAt,
     }
   }

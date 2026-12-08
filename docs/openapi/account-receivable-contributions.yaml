@@ -81,8 +81,8 @@ paths:
           name: status
           schema:
             type: string
-            enum: [PENDING_VERIFICATION, PROCESSED, REJECTED]
-          description: Filtra por estado de verificación.
+            enum: [PENDING_VERIFICATION, PROCESSED, REJECTED, REFUNDED]
+          description: Filtra por estado de verificación. `REFUNDED` lo asigna únicamente la devolución confirmada por el banco.
         - in: query
           name: financialConceptId
           schema:
@@ -369,7 +369,8 @@ components:
           format: float
         status:
           type: string
-          enum: [PENDING_VERIFICATION, PROCESSED, REJECTED]
+          enum: [PENDING_VERIFICATION, PROCESSED, REJECTED, REFUNDED]
+          description: `REFUNDED` indica que el banco confirmó que el dinero fue devuelto al pagador; no se puede asignar por la API de actualización manual.
         createdAt:
           type: string
           format: date-time

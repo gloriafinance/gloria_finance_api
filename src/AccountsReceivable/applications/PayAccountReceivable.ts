@@ -8,6 +8,7 @@ import {
   type PayAccountReceivableRequest,
 } from "@/AccountsReceivable/domain"
 import { DispatchCreateFinancialRecord } from "@/Financial/applications"
+import { ACCOUNTS_RECEIVABLE_REFERENCE_TYPE } from "@/Financial/domain"
 import {
   FinancialRecordSource,
   FinancialRecordStatus,
@@ -122,7 +123,7 @@ export class PayAccountReceivable {
         description: `${eventData.concept.getDescription()}: ${eventData.accountReceivable.getDescription()}`,
         reference: {
           entityId: `${eventData.accountReceivable.getAccountReceivableId()} installments ${req.installmentIds.join(",")}`,
-          type: "AccountReceivable",
+          type: ACCOUNTS_RECEIVABLE_REFERENCE_TYPE,
         },
       })
 
