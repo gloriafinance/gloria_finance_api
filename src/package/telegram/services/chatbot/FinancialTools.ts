@@ -33,24 +33,17 @@ export class FinancialTools implements TelegramFinancialCatalogs {
   ): Promise<TelegramOption[]> {
     switch (step) {
       case "COST_CENTER":
+        // Cost centers are stored without an active filter in the query.
         return (await this.configuration.searchCenterCostsByChurchId(churchId))
-          .filter(
-            (center) =>
-              center.getChurchId() === churchId &&
-              center.toPrimitives().active === true
-          )
+          .filter((center) => center.toPrimitives().active === true)
           .map((center) => ({
             id: center.getCostCenterId(),
             label: center.getCostCenterName(),
           }))
       case "AVAILABILITY_ACCOUNT":
+        // Investment accounts hold balances that cannot fund a purchase or expense.
         return (await this.accounts.many({ churchId, active: true }))
-          .filter(
-            (account) =>
-              account.getChurchId() === churchId &&
-              account.toPrimitives().active === true &&
-              account.getType() !== AccountType.INVESTMENT
-          )
+          .filter((account) => account.getType() !== AccountType.INVESTMENT)
           .map((account) => ({
             id: account.getAvailabilityAccountId(),
             label: account.getAccountName() + " (" + account.getSymbol() + ")",
@@ -62,17 +55,12 @@ export class FinancialTools implements TelegramFinancialCatalogs {
             : action === "REGISTER_EXPENSE"
               ? ConceptType.OUTGO
               : ConceptType.PURCHASE
-        return (await this.concepts.search({ churchId, active: true, type }))
-          .filter(
-            (concept) =>
-              concept.getChurchId() === churchId &&
-              !concept.isDisable() &&
-              concept.getType() === type
-          )
-          .map((concept) => ({
-            id: concept.getFinancialConceptId(),
-            label: concept.getName(),
-          }))
+        return (
+          await this.concepts.search({ churchId, active: true, type })
+        ).map((concept) => ({
+          id: concept.getFinancialConceptId(),
+          label: concept.getName(),
+        }))
       }
     }
   }

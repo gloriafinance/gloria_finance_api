@@ -5,16 +5,17 @@ import {
   callbackData, currentStep, type TelegramActor, type TelegramEvent, type TelegramSession,
 } from "@/package/telegram/types/TelegramFlow.type"
 import { toTelegramEvent } from "@/package/telegram/types/TelegramUpdate.type"
-import { getTelegramMainMenuOptions } from "@/package/telegram/localization/TelegramLinkReply.localization"
+import { getTelegramMainMenuOptions, getTelegramReplyCatalog } from "@/package/telegram/localization/TelegramLinkReply.localization"
 
 const actor: TelegramActor = { churchId: "church-1", userId: "user-1", chatId: "100", telegramUserId: "100" }
 
-function fixture(allowed = true) {
+function fixture(allowed = true, linked = true) {
   let session: TelegramSession | undefined
   let count = 0
   const seen = new Set<number>()
   const dispatched: TelegramSession[] = []
   const menu: string[] = []
+  const messages: string[] = []
   const store: TelegramSessionStore = {
     async run(_actor, id, handler) {
       if (seen.has(id)) return
@@ -28,12 +29,12 @@ function fixture(allowed = true) {
   }
   const bot: TelegramFlowBot = {
     async sendMainMenu(input) { menu.push(input.message) },
-    async sendTelegramMessage() {},
+    async sendTelegramMessage(_chatId, message) { messages.push(message) },
     async sendOptions() {},
     async answerCallbackQuery() {},
   }
   const service = new TelegramFlowService(store, {
-    resolve: async () => actor, can: async () => allowed,
+    resolve: async () => (linked ? actor : undefined), can: async () => allowed,
   }, {
     list: async (churchId, _action, step) => {
       expect(churchId).toBe(actor.churchId)
@@ -50,7 +51,7 @@ function fixture(allowed = true) {
   const click = (value: string) => send({
     callback: { id: "cb", data: callbackData(session!, value) },
   })
-  return { send, click, get session() { return session }, dispatched, menu }
+  return { send, click, get session() { return session }, dispatched, menu, messages }
 }
 
 describe("Telegram financial conversation", () => {
@@ -127,6 +128,42 @@ describe("Telegram financial conversation", () => {
     expect(currentStep(f.session!)).toBe("FINANCIAL_CONCEPT")
     await f.click("0")
     expect(currentStep(f.session!)).toBe("AVAILABILITY_ACCOUNT")
+  })
+
+  it("walks concept, cost center and account for an expense", async () => {
+    const f = fixture()
+    await f.send({ text: getTelegramMainMenuOptions("es").options[2]!.text })
+    expect(currentStep(f.session!)).toBe("FINANCIAL_CONCEPT")
+    await f.click("0")
+    expect(currentStep(f.session!)).toBe("COST_CENTER")
+    await f.click("0")
+    expect(currentStep(f.session!)).toBe("AVAILABILITY_ACCOUNT")
+    await f.click("0")
+    expect(currentStep(f.session!)).toBe("ATTACHMENTS")
+    expect(f.session?.data.financialConceptId).toBe("FINANCIAL_CONCEPT-1")
+  })
+
+  it("sends the linking instructions to an unlinked Telegram user", async () => {
+    const f = fixture(true, false)
+    await f.send({ text: "Hola" })
+    expect(f.messages.at(-1)).toBe(getTelegramReplyCatalog("es").missingToken)
+    expect(f.session).toBeUndefined()
+    expect(f.dispatched).toHaveLength(0)
+  })
+
+  it("tolerates malformed text and photo fields", () => {
+    expect(() =>
+      toTelegramEvent({
+        update_id: 3,
+        message: {
+          message_id: 3,
+          chat: { id: 100, type: "private" },
+          from: { id: 100 },
+          text: 123 as unknown as string,
+          photo: { file_id: "x" } as unknown as never[],
+        },
+      })
+    ).not.toThrow()
   })
 })
 

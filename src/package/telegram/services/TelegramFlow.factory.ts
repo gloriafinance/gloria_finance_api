@@ -52,12 +52,15 @@ export async function dispatchTelegramAssistance(
   })
 }
 
-export function buildTelegramFlow(): TelegramFlowService {
-  return new TelegramFlowService(
+let telegramFlow: TelegramFlowService | undefined
+
+export function getTelegramFlow(): TelegramFlowService {
+  telegramFlow ??= new TelegramFlowService(
     TelegramSessionService.getInstance(),
     buildTelegramAccess(),
     buildTelegramCatalogs(),
     new TelegramChatBotService(),
     dispatchTelegramAssistance
   )
+  return telegramFlow
 }

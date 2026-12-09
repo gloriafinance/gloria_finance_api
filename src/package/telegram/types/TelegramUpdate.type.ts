@@ -35,6 +35,26 @@ export type TelegramUpdate = {
   }
 }
 
+const largestPhoto = (photos: unknown): Photo | undefined => {
+  if (!Array.isArray(photos)) return undefined
+  return photos
+    .filter(
+      (photo): photo is Photo =>
+        typeof photo === "object" &&
+        photo !== null &&
+        typeof (photo as Photo).file_id === "string" &&
+        typeof (photo as Photo).width === "number" &&
+        typeof (photo as Photo).height === "number"
+    )
+    .reduce<Photo | undefined>(
+      (best, next) =>
+        !best || next.width * next.height > best.width * best.height
+          ? next
+          : best,
+      undefined
+    )
+}
+
 export function toTelegramEvent(
   update: TelegramUpdate | undefined | null
 ): TelegramEvent | undefined {
@@ -61,22 +81,23 @@ export function toTelegramEvent(
     telegramUserId: String(sender.id),
     lang: sender.language_code ?? "pt-BR",
     messageId: message.message_id!,
-    text: callback ? undefined : message.text?.trim(),
+    text:
+      !callback && typeof message.text === "string"
+        ? message.text.trim()
+        : undefined,
     callback: callback ? { id: callback.id, data: callback.data } : undefined,
   }
 
   if (callback) return event
-  if (message.photo?.length) {
-    const photo = message.photo.reduce((best, next) =>
-      next.width * next.height > best.width * best.height ? next : best
-    )
+  const photo = largestPhoto(message.photo)
+  if (photo) {
     event.attachment = {
       fileId: photo.file_id,
       mimeType: "image/jpeg",
       fileSize: photo.file_size,
       messageId: event.messageId,
     }
-  } else if (message.document) {
+  } else if (typeof message.document?.file_id === "string") {
     event.attachment = {
       fileId: message.document.file_id,
       mimeType: message.document.mime_type ?? "application/octet-stream",

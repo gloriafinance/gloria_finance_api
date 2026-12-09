@@ -59,8 +59,6 @@ export class TelegramAccessService implements TelegramAccess {
       actor.churchId,
       actor.userId
     )
-    return TELEGRAM_PERMISSIONS[action].some((permission) =>
-      permissions.includes(permission)
-    )
+    return permissions.includes(TELEGRAM_PERMISSIONS[action])
   }
 }

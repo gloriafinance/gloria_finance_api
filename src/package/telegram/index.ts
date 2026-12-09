@@ -1,5 +1,3 @@
-import type { TelegramCatalogOptions } from "@/package/telegram/localization/TelegramLinkReply.localization"
-
 export * from "./GenerateTelegramConnectToken"
 export * from "./LinkTelegramAccount"
 export * from "./TelegramLinkCache"

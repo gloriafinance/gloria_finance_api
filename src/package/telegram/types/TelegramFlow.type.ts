@@ -16,13 +16,10 @@ export const TELEGRAM_FLOWS: Record<TelegramAction, readonly TelegramStep[]> = {
   ],
 }
 
-export const TELEGRAM_PERMISSIONS: Record<
-  TelegramAction,
-  readonly [string, string]
-> = {
-  REGISTER_PURCHASE: ["purchases:manage", "purchases:*"],
-  REGISTER_INCOME: ["financial_records:create", "financial_records:*"],
-  REGISTER_EXPENSE: ["financial_records:create", "financial_records:*"],
+export const TELEGRAM_PERMISSIONS: Record<TelegramAction, string> = {
+  REGISTER_PURCHASE: "purchases:manage",
+  REGISTER_INCOME: "financial_records:create",
+  REGISTER_EXPENSE: "financial_records:create",
 }
 
 export type TelegramAttachment = {

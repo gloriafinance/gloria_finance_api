@@ -193,7 +193,9 @@ describe("TelegramController webhook", () => {
 
     await controller.telegram(
       {
+        update_id: 123456791,
         message: {
+          message_id: 3,
           from: { id: 987654321 },
           chat: { id: 987654321, type: "private" },
           text: "/start expired-token",
@@ -212,17 +214,16 @@ describe("TelegramController webhook", () => {
     expect(body.reply_markup).toBeUndefined()
   })
 
-  it("sends the missing-token instructions without a menu", async () => {
-    const executeMock = jest.fn()
-    const controller = new TelegramController(
-      { execute: executeMock },
-      "super-secret"
-    )
+  it("routes a bare /start to the conversation handler", async () => {
+    const flow = { execute: jest.fn().mockResolvedValue(undefined) }
+    const controller = new TelegramController(undefined, "super-secret", flow)
     const res = buildRes()
 
     await controller.telegram(
       {
+        update_id: 3,
         message: {
+          message_id: 4,
           from: { id: 987654321 },
           chat: { id: 987654321, type: "private" },
           text: "/start",
@@ -234,17 +235,23 @@ describe("TelegramController webhook", () => {
       res as any
     )
 
-    expect(executeMock).not.toHaveBeenCalled()
-    const body = sentBody()
-    expect(body.text).toBe(getTelegramReplyCatalog().missingToken)
-    expect(body.reply_markup).toBeUndefined()
+    expect(flow.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        chatId: "987654321",
+        telegramUserId: "987654321",
+      })
+    )
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(res.status).toHaveBeenCalledWith(HttpStatus.OK)
   })
 
-  it("acknowledges non-/start updates with 200 OK without linking", async () => {
+  it("routes private text updates to the conversation handler without linking", async () => {
     const executeMock = jest.fn()
+    const flow = { execute: jest.fn().mockResolvedValue(undefined) }
     const controller = new TelegramController(
       { execute: executeMock },
-      "super-secret"
+      "super-secret",
+      flow
     )
     const res = buildRes()
 
@@ -252,8 +259,9 @@ describe("TelegramController webhook", () => {
       {
         update_id: 2,
         message: {
+          message_id: 3,
           from: { id: 987654321 },
-          chat: { id: 987654321 },
+          chat: { id: 987654321, type: "private" },
           text: "Hola",
         },
       },
@@ -263,9 +271,36 @@ describe("TelegramController webhook", () => {
       res as any
     )
 
+    expect(flow.execute).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "Hola" })
+    )
     expect(executeMock).not.toHaveBeenCalled()
     expect(fetchMock).not.toHaveBeenCalled()
     expect(res.status).toHaveBeenCalledWith(HttpStatus.OK)
+  })
+
+  it("returns a retryable error when the conversation handler fails", async () => {
+    const flow = { execute: jest.fn().mockRejectedValue(new Error("busy")) }
+    const controller = new TelegramController(undefined, "super-secret", flow)
+    const res = buildRes()
+
+    await controller.telegram(
+      {
+        update_id: 5,
+        message: {
+          message_id: 6,
+          from: { id: 987654321 },
+          chat: { id: 987654321, type: "private" },
+          text: "Hola",
+        },
+      },
+      {
+        headers: { "x-telegram-bot-api-secret-token": "super-secret" },
+      } as any,
+      res as any
+    )
+
+    expect(res.status).toHaveBeenCalledWith(HttpStatus.INTERNAL_SERVER_ERROR)
   })
 
   it("routes private photo and callback updates to the conversation handler", async () => {

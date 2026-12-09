@@ -22,7 +22,7 @@ import {
   toTelegramEvent,
   type TelegramUpdate,
 } from "@/package/telegram/types/TelegramUpdate.type"
-import { buildTelegramFlow } from "@/package/telegram/services/TelegramFlow.factory"
+import { getTelegramFlow } from "@/package/telegram/services/TelegramFlow.factory"
 import type { TelegramFlowService } from "@/package/telegram/services/TelegramFlow.service"
 
 type TelegramAccountLinker = Pick<LinkTelegramAccount, "execute">
@@ -50,22 +50,18 @@ export class TelegramController {
       return
     }
 
-    const message = body?.message
-    const text = typeof message?.text === "string" ? message.text.trim() : ""
-    const startCommand = this.parseStartCommand(text)
-
     const event = toTelegramEvent(body)
-    if (
-      !startCommand.isStart ||
-      body?.callback_query ||
-      (!startCommand.token && event)
-    ) {
-      if (!event) {
-        res.status(HttpStatus.OK).send({ ok: true })
-        return
-      }
+    if (!event) {
+      res.status(HttpStatus.OK).send({ ok: true })
+      return
+    }
+
+    // Only `/start <token>` links an account; every other private update
+    // (menu labels, inline callbacks, receipts) belongs to the conversation.
+    const linkToken = this.parseStartToken(body?.message?.text)
+    if (!linkToken) {
       try {
-        await (this.flow ?? buildTelegramFlow()).execute(event)
+        await (this.flow ?? getTelegramFlow()).execute(event)
         res.status(HttpStatus.OK).send({ ok: true })
       } catch {
         this.logger.error("Telegram flow update failed", {
@@ -78,31 +74,6 @@ export class TelegramController {
       return
     }
 
-    if (!message || message.from?.is_bot || message.chat?.type !== "private") {
-      res.status(HttpStatus.OK).send({ ok: true })
-      return
-    }
-
-    const chatId = message.chat.id == null ? "" : String(message.chat.id)
-    const telegramUserId =
-      message.from?.id == null ? "" : String(message.from.id)
-
-    if (!startCommand.token) {
-      if (chatId) {
-        await new TelegramChatBotService().sendTelegramMessage(
-          chatId,
-          getTelegramReplyCatalog().missingToken
-        )
-      }
-      res.status(HttpStatus.OK).send({ ok: true })
-      return
-    }
-
-    if (!chatId || !telegramUserId) {
-      res.status(HttpStatus.OK).send({ ok: true })
-      return
-    }
-
     try {
       const linker =
         this.linkTelegramAccount ??
@@ -112,9 +83,9 @@ export class TelegramController {
         )
 
       const linkResult = await linker.execute({
-        token: startCommand.token,
-        telegramId: telegramUserId,
-        telegramChatId: chatId,
+        token: linkToken,
+        telegramId: event.telegramUserId,
+        telegramChatId: event.chatId,
       })
 
       const replyCatalog = getTelegramReplyCatalog(linkResult.lang)
@@ -122,12 +93,12 @@ export class TelegramController {
       if (linkResult.status === "LINKED") {
         await new TelegramChatBotService().sendMainMenu({
           message: replyCatalog.status[linkResult.status],
-          chatId,
+          chatId: event.chatId,
           lang: linkResult.lang ?? "pt-BR",
         })
       } else {
         await new TelegramChatBotService().sendTelegramMessage(
-          chatId,
+          event.chatId,
           replyCatalog.status[linkResult.status]
         )
       }
@@ -170,22 +141,10 @@ export class TelegramController {
     return timingSafeEqual(expectedBuffer, providedBuffer)
   }
 
-  private parseStartCommand(text: string): {
-    isStart: boolean
-    token?: string
-  } {
-    if (!text) {
-      return { isStart: false }
-    }
+  private parseStartToken(text: string | undefined): string | undefined {
+    if (!text) return undefined
 
-    const match = text.match(/^\/start(?:@[A-Za-z0-9_]+)?(?:\s+(\S+))?$/i)
-    if (!match) {
-      return { isStart: false }
-    }
-
-    return {
-      isStart: true,
-      token: match[1]?.trim() || undefined,
-    }
+    const match = text.trim().match(/^\/start(?:@[A-Za-z0-9_]+)?\s+(\S+)$/i)
+    return match?.[1]?.trim() || undefined
   }
 }
