@@ -4,6 +4,7 @@ import { PermissionMongoRepository } from "@/SecuritySystem/infrastructure/persi
 import { RolePermissionMongoRepository } from "@/SecuritySystem/infrastructure/persistence/RolePermissionMongoRepository"
 import { UserAssignmentMongoRepository } from "@/SecuritySystem/infrastructure/persistence/UserAssignmentMongoRepository"
 import { CacheProviderService } from "@/Shared/infrastructure"
+import { ChurchMongoRepository } from "@/Church/infrastructure"
 import {
   AvailabilityAccountMongoRepository,
   FinancialConfigurationMongoRepository,
@@ -13,6 +14,7 @@ import { QueueRegistry } from "@/package/queue/infrastructure/QueueRegistry"
 import { TelegramChatBotService } from "./ChatBot.service"
 import { TelegramSessionService } from "./TelegramSession.service"
 import { TelegramAccessService } from "./TelegramAccess.service"
+import { TelegramLanguageService } from "./TelegramLanguage.service"
 import { FinancialTools } from "./chatbot/FinancialTools"
 import { TelegramFlowService } from "./TelegramFlow.service"
 import type { TelegramSession } from "../types/TelegramFlow.type"
@@ -29,6 +31,9 @@ export const buildTelegramAccess = () =>
       CacheProviderService.getInstance()
     )
   )
+
+export const buildTelegramLanguage = () =>
+  new TelegramLanguageService(ChurchMongoRepository.getInstance())
 
 export const buildTelegramCatalogs = () =>
   new FinancialTools(
@@ -58,6 +63,7 @@ export function getTelegramFlow(): TelegramFlowService {
   telegramFlow ??= new TelegramFlowService(
     TelegramSessionService.getInstance(),
     buildTelegramAccess(),
+    buildTelegramLanguage(),
     buildTelegramCatalogs(),
     new TelegramChatBotService(),
     dispatchTelegramAssistance

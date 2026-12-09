@@ -9,13 +9,22 @@ import { getTelegramMainMenuOptions, getTelegramReplyCatalog } from "@/package/t
 
 const actor: TelegramActor = { churchId: "church-1", userId: "user-1", chatId: "100", telegramUserId: "100" }
 
-function fixture(allowed = true, linked = true) {
+function fixture(
+  options: { allowed?: boolean; linked?: boolean; churchLang?: string } = {}
+) {
+  const allowed = options.allowed ?? true
+  const linked = options.linked ?? true
+  const churchLang = Object.hasOwn(options, "churchLang")
+    ? options.churchLang
+    : "pt-BR"
   let session: TelegramSession | undefined
   let count = 0
+  let languageLookups = 0
   const seen = new Set<number>()
   const dispatched: TelegramSession[] = []
   const menu: string[] = []
   const messages: string[] = []
+  const prompts: string[] = []
   const store: TelegramSessionStore = {
     async run(_actor, id, handler) {
       if (seen.has(id)) return
@@ -30,11 +39,13 @@ function fixture(allowed = true, linked = true) {
   const bot: TelegramFlowBot = {
     async sendMainMenu(input) { menu.push(input.message) },
     async sendTelegramMessage(_chatId, message) { messages.push(message) },
-    async sendOptions() {},
+    async sendOptions(_chatId, text) { prompts.push(text) },
     async answerCallbackQuery() {},
   }
   const service = new TelegramFlowService(store, {
     resolve: async () => (linked ? actor : undefined), can: async () => allowed,
+  }, {
+    forChurch: async () => { languageLookups++; return churchLang },
   }, {
     list: async (churchId, _action, step) => {
       expect(churchId).toBe(actor.churchId)
@@ -51,7 +62,12 @@ function fixture(allowed = true, linked = true) {
   const click = (value: string) => send({
     callback: { id: "cb", data: callbackData(session!, value) },
   })
-  return { send, click, get session() { return session }, dispatched, menu, messages }
+  return {
+    send, click,
+    get session() { return session },
+    get languageLookups() { return languageLookups },
+    dispatched, menu, messages, prompts,
+  }
 }
 
 describe("Telegram financial conversation", () => {
@@ -110,7 +126,7 @@ describe("Telegram financial conversation", () => {
   })
 
   it("does not start an operation without the required permissions", async () => {
-    const f = fixture(false)
+    const f = fixture({ allowed: false })
     await f.send({ text: getTelegramMainMenuOptions("es").options[0]!.text })
     expect(f.session).toBeUndefined()
     expect(f.dispatched).toHaveLength(0)
@@ -143,8 +159,26 @@ describe("Telegram financial conversation", () => {
     expect(f.session?.data.financialConceptId).toBe("FINANCIAL_CONCEPT-1")
   })
 
+  it("uses the church language instead of the Telegram client language", async () => {
+    const f = fixture({ churchLang: "pt-BR" })
+    await f.send({ text: getTelegramMainMenuOptions("es").options[0]!.text })
+    expect(f.session?.lang).toBe("pt-BR")
+    expect(f.prompts.at(-1)).toContain("centro de custo")
+    expect(f.languageLookups).toBe(1)
+
+    await f.click("0")
+    expect(f.session?.lang).toBe("pt-BR")
+    expect(f.languageLookups).toBe(1)
+  })
+
+  it("falls back to the Telegram language when the church language is unavailable", async () => {
+    const f = fixture({ churchLang: undefined })
+    await f.send({ text: getTelegramMainMenuOptions("es").options[0]!.text })
+    expect(f.session?.lang).toBe("es")
+  })
+
   it("sends the linking instructions to an unlinked Telegram user", async () => {
-    const f = fixture(true, false)
+    const f = fixture({ linked: false })
     await f.send({ text: "Hola" })
     expect(f.messages.at(-1)).toBe(getTelegramReplyCatalog("es").missingToken)
     expect(f.session).toBeUndefined()

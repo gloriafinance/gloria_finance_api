@@ -23,6 +23,7 @@ import type {
   TelegramSessionTransaction,
 } from "./TelegramSession.service"
 import type { TelegramAccess } from "./TelegramAccess.service"
+import type { TelegramLanguage } from "./TelegramLanguage.service"
 import type { TelegramFinancialCatalogs } from "./chatbot/FinancialTools"
 import type { TelegramChatBotService, InlineKeyboard } from "./ChatBot.service"
 
@@ -35,6 +36,7 @@ export class TelegramFlowService {
   constructor(
     private readonly sessions: TelegramSessionStore,
     private readonly access: TelegramAccess,
+    private readonly language: TelegramLanguage,
     private readonly catalogs: TelegramFinancialCatalogs,
     private readonly bot: TelegramFlowBot,
     private readonly dispatch: (session: TelegramSession) => Promise<void>
@@ -58,7 +60,12 @@ export class TelegramFlowService {
 
     await this.sessions.run(actor, event.updateId, async (transaction) => {
       let session = await transaction.read()
-      const lang = session?.lang ?? event.lang
+      // The church language is the source of truth for an already linked actor;
+      // the Telegram profile language only covers a church that cannot be resolved.
+      const lang =
+        session?.lang ??
+        (await this.language.forChurch(actor.churchId)) ??
+        event.lang
       const text = telegramFlowText(lang)
       const menu = (message: string) =>
         this.bot.sendMainMenu({ chatId: actor.chatId, lang, message })

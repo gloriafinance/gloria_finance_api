@@ -21,6 +21,15 @@ financiero.
 - Gasto: concepto financiero (OUTGO) → centro de costo → cuenta de disponibilidad →
   comprobantes.
 
+## Idioma
+
+El idioma de la conversación es el configurado en la iglesia (`lang` de la iglesia), la
+misma fuente que usa el enlace de vinculación. El `language_code` del perfil de Telegram
+solo se usa como respaldo cuando la iglesia no se puede resolver (por ejemplo, un usuario
+todavía no vinculado). La sesión conserva el idioma con el que se creó, de modo que los
+mensajes posteriores no cambian a mitad de la operación aunque el perfil de Telegram esté
+en otro idioma.
+
 El teclado principal de respuestas usa etiquetas localizadas. Los botones inline se
 refieren a la sesión, la revisión y el índice de la opción, no a identificadores
 financieros arbitrarios enviados por el usuario. Los catálogos están acotados por
