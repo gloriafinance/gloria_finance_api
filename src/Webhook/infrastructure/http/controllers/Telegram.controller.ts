@@ -14,28 +14,16 @@ import { HttpStatus } from "@/Shared/domain"
 import { CacheProviderService } from "@/Shared/infrastructure"
 import {
   getTelegramReplyCatalog,
-  getTelegramMainMenuOptions,
   LinkTelegramAccount,
   TelegramChatBotService,
 } from "@/package/telegram"
 
-type TelegramPayload = {
-  update_id?: number
-  message?: {
-    message_id?: number
-    from?: {
-      id?: number | string
-      is_bot?: boolean
-      first_name?: string
-      language_code: string
-    }
-    chat?: {
-      id?: number | string
-      type?: string
-    }
-    text?: string
-  }
-}
+import {
+  toTelegramEvent,
+  type TelegramUpdate,
+} from "@/package/telegram/types/TelegramUpdate.type"
+import { getTelegramFlow } from "@/package/telegram/services/TelegramFlow.factory"
+import type { TelegramFlowService } from "@/package/telegram/services/TelegramFlow.service"
 
 type TelegramAccountLinker = Pick<LinkTelegramAccount, "execute">
 
@@ -46,72 +34,43 @@ export class TelegramController {
   constructor(
     private readonly linkTelegramAccount?: TelegramAccountLinker,
     private readonly webhookSecret: string | undefined = process.env
-      .TELEGRAM_WEBHOOK_SECRET
+      .TELEGRAM_WEBHOOK_SECRET,
+    private readonly flow?: Pick<TelegramFlowService, "execute">
   ) {}
 
   @Post("/")
   async telegram(
-    @Body() body: TelegramPayload,
+    @Body() body: TelegramUpdate,
     @Req() req: ServerRequest,
     @Res() res: ServerResponse
   ) {
-    this.logger.info("Received a Telegram webhook .", body)
-
     if (!this.isAuthorizedSecret(req)) {
       this.logger.info("Rejected Telegram webhook with invalid secret token")
       res.status(HttpStatus.UNAUTHORIZED).send({ message: "Unauthorized." })
       return
     }
 
-    const message = body?.message
-    if (!message || message.from?.is_bot) {
+    const event = toTelegramEvent(body)
+    if (!event) {
       res.status(HttpStatus.OK).send({ ok: true })
       return
     }
 
-    const chatId =
-      message.chat?.id !== undefined && message.chat?.id !== null
-        ? String(message.chat.id)
-        : ""
-    const telegramUserId =
-      message.from?.id !== undefined && message.from?.id !== null
-        ? String(message.from.id)
-        : ""
-    const text = typeof message.text === "string" ? message.text.trim() : ""
-
-    const lang = message.from?.language_code ?? "pt-BR"
-
-    const startCommand = this.parseStartCommand(text)
-    if (!startCommand.isStart) {
-      // envio el mensaje para Gloria Assistance a traves de un client
-      await new TelegramChatBotService().userMessage({
-        message: text,
-        chatId,
-        lang,
-      })
-
-      res.status(HttpStatus.OK).send({ ok: true })
-      return
-    }
-
-    if (message.chat?.type !== "private") {
-      res.status(HttpStatus.OK).send({ ok: true })
-      return
-    }
-
-    if (!startCommand.token) {
-      if (chatId) {
-        await new TelegramChatBotService().sendTelegramMessage(
-          chatId,
-          getTelegramReplyCatalog().missingToken
-        )
+    // Only `/start <token>` links an account; every other private update
+    // (menu labels, inline callbacks, receipts) belongs to the conversation.
+    const linkToken = this.parseStartToken(body?.message?.text)
+    if (!linkToken) {
+      try {
+        await (this.flow ?? getTelegramFlow()).execute(event)
+        res.status(HttpStatus.OK).send({ ok: true })
+      } catch {
+        this.logger.error("Telegram flow update failed", {
+          updateId: body.update_id,
+        })
+        res
+          .status(HttpStatus.INTERNAL_SERVER_ERROR)
+          .send({ message: "Failed to process Telegram update." })
       }
-      res.status(HttpStatus.OK).send({ ok: true })
-      return
-    }
-
-    if (!chatId || !telegramUserId) {
-      res.status(HttpStatus.OK).send({ ok: true })
       return
     }
 
@@ -124,9 +83,9 @@ export class TelegramController {
         )
 
       const linkResult = await linker.execute({
-        token: startCommand.token,
-        telegramId: telegramUserId,
-        telegramChatId: chatId,
+        token: linkToken,
+        telegramId: event.telegramUserId,
+        telegramChatId: event.chatId,
       })
 
       const replyCatalog = getTelegramReplyCatalog(linkResult.lang)
@@ -134,22 +93,20 @@ export class TelegramController {
       if (linkResult.status === "LINKED") {
         await new TelegramChatBotService().sendMainMenu({
           message: replyCatalog.status[linkResult.status],
-          chatId,
+          chatId: event.chatId,
           lang: linkResult.lang ?? "pt-BR",
         })
       } else {
         await new TelegramChatBotService().sendTelegramMessage(
-          chatId,
+          event.chatId,
           replyCatalog.status[linkResult.status]
         )
       }
 
       res.status(HttpStatus.OK).send({ ok: true, status: linkResult.status })
-    } catch (error: any) {
-      this.logger.error("Failed to process Telegram webhook update", {
-        error: error?.message ?? "Unknown error",
-        chatId,
-        telegramUserId,
+    } catch {
+      this.logger.error("Failed to process Telegram account link", {
+        updateId: body.update_id,
       })
       res
         .status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -184,22 +141,10 @@ export class TelegramController {
     return timingSafeEqual(expectedBuffer, providedBuffer)
   }
 
-  private parseStartCommand(text: string): {
-    isStart: boolean
-    token?: string
-  } {
-    if (!text) {
-      return { isStart: false }
-    }
+  private parseStartToken(text: string | undefined): string | undefined {
+    if (!text) return undefined
 
-    const match = text.match(/^\/start(?:@[A-Za-z0-9_]+)?(?:\s+(\S+))?/i)
-    if (!match) {
-      return { isStart: false }
-    }
-
-    return {
-      isStart: true,
-      token: match[1]?.trim() || undefined,
-    }
+    const match = text.trim().match(/^\/start(?:@[A-Za-z0-9_]+)?\s+(\S+)$/i)
+    return match?.[1]?.trim() || undefined
   }
 }

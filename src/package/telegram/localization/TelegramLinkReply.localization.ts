@@ -1,4 +1,5 @@
-import type { LinkTelegramAccountStatus } from "@/package/telegram"
+import type { LinkTelegramAccountStatus } from "../LinkTelegramAccount"
+import type { TelegramAction } from "../types/TelegramFlow.type"
 
 export type TelegramLinkReplyLocale = "pt-BR" | "es" | "en"
 
@@ -8,18 +9,33 @@ export type TelegramLinkReplyCatalog = {
 }
 
 export type TelegramCatalogOptions = {
-  options: string[]
+  options: { action: TelegramAction | "HELP"; text: string }[]
 }
 
 const CATALOGS_OPTS: Record<TelegramLinkReplyLocale, TelegramCatalogOptions> = {
   "pt-BR": {
-    options: ["🛒Registrar compra", "❔ Ajuda"],
+    options: [
+      { action: "REGISTER_PURCHASE", text: "🛒Registrar uma compra" },
+      { action: "REGISTER_INCOME", text: "💰Registrar receita" },
+      { action: "REGISTER_EXPENSE", text: "💸Registrar despesa" },
+      { action: "HELP", text: "❔ Ajuda" },
+    ],
   },
   es: {
-    options: ["🛒Registrar compra", "❔ Ayuda"],
+    options: [
+      { action: "REGISTER_PURCHASE", text: "🛒Registrar una compra" },
+      { action: "REGISTER_INCOME", text: "💰Registrar ingreso" },
+      { action: "REGISTER_EXPENSE", text: "💸Registrar gasto" },
+      { action: "HELP", text: "❔ Ayuda" },
+    ],
   },
   en: {
-    options: ["🛒Register purchase", "❔ Help"],
+    options: [
+      { action: "REGISTER_PURCHASE", text: "🛒Register purchase" },
+      { action: "REGISTER_INCOME", text: "💰Register income" },
+      { action: "REGISTER_EXPENSE", text: "💸Register expense" },
+      { action: "HELP", text: "❔ Help" },
+    ],
   },
 }
 
@@ -89,6 +105,7 @@ export const normalizeTelegramLinkReplyLocale = (
     return "es"
   }
 
+  if (normalized.startsWith("en")) return "en"
   return DEFAULT_TELEGRAM_LINK_REPLY_LOCALE
 }
 
@@ -102,4 +119,22 @@ export const getTelegramMainMenuOptions = (
   value?: string
 ): TelegramCatalogOptions => {
   return CATALOGS_OPTS[normalizeTelegramLinkReplyLocale(value)]
+}
+
+/** The link locale and the Telegram client's locale may differ. */
+export function resolveTelegramMenuAction(
+  text: string,
+  lang: string
+): TelegramAction | "HELP" | undefined {
+  const primary = getTelegramMainMenuOptions(lang).options.find(
+    (option) => option.text === text
+  )
+  if (primary) return primary.action
+  for (const locale of ["pt-BR", "es", "en"] as const) {
+    const option = CATALOGS_OPTS[locale].options.find(
+      (item) => item.text === text
+    )
+    if (option) return option.action
+  }
+  return undefined
 }
