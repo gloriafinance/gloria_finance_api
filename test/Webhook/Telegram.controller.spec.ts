@@ -40,7 +40,7 @@ describe("TelegramController webhook", () => {
     process.env.TELEGRAM_BOT_TOKEN = "test-token"
     fetchMock = jest
       .spyOn(globalThis, "fetch")
-      .mockResolvedValue(new Response("{}", { status: 200 }))
+      .mockResolvedValue(new Response('{"ok":true,"result":{}}', { status: 200 }))
   })
 
   afterEach(() => {
@@ -141,7 +141,7 @@ describe("TelegramController webhook", () => {
     expect(body.text).toContain("Conta vinculada")
     expect(body.chat_id).toBe("987654321")
     expect(body.reply_markup.keyboard).toEqual([
-      getTelegramMainMenuOptions("pt-BR").options.map((text) => ({ text })),
+      ...getTelegramMainMenuOptions("pt-BR").options.map((text) => [{ text }]),
     ])
     expect(res.status).toHaveBeenCalledWith(HttpStatus.OK)
     expect(res.send).toHaveBeenCalledWith({ ok: true, status: "LINKED" })
@@ -176,7 +176,7 @@ describe("TelegramController webhook", () => {
     const body = sentBody()
     expect(body.text).toContain("Cuenta vinculada")
     expect(body.reply_markup.keyboard).toEqual([
-      getTelegramMainMenuOptions("es").options.map((text) => ({ text })),
+      ...getTelegramMainMenuOptions("es").options.map((text) => [{ text }]),
     ])
     expect(res.send).toHaveBeenCalledWith({ ok: true, status: "LINKED" })
   })

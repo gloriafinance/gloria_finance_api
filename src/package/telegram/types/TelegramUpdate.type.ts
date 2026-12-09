@@ -1,0 +1,65 @@
+import type { TelegramEvent } from "./TelegramFlow.type"
+
+type Sender = {
+  id?: number | string
+  is_bot?: boolean
+  first_name?: string
+  language_code?: string
+}
+type Chat = { id?: number | string; type?: string }
+type Photo = { file_id: string; width: number; height: number; file_size?: number }
+
+export type TelegramMessage = {
+  message_id?: number
+  from?: Sender
+  chat?: Chat
+  text?: string
+  caption?: string
+  photo?: Photo[]
+  document?: { file_id: string; mime_type?: string; file_size?: number }
+}
+
+export type TelegramUpdate = {
+  update_id?: number
+  message?: TelegramMessage
+  callback_query?: { id: string; from?: Sender; message?: TelegramMessage; data?: string }
+}
+
+export function toTelegramEvent(update: TelegramUpdate): TelegramEvent | undefined {
+  const callback = update.callback_query
+  const message = callback ? callback.message : update.message
+  const sender = callback ? callback.from : message?.from
+  if (!message || !sender || sender.is_bot || message.chat?.type !== "private" ||
+      message.chat.id === undefined || sender.id === undefined ||
+      !Number.isSafeInteger(update.update_id) || !Number.isSafeInteger(message.message_id)) {
+    return undefined
+  }
+
+  const event: TelegramEvent = {
+    updateId: update.update_id!,
+    chatId: String(message.chat.id),
+    telegramUserId: String(sender.id),
+    lang: sender.language_code ?? "pt-BR",
+    messageId: message.message_id!,
+    text: callback ? undefined : message.text?.trim(),
+    callback: callback ? { id: callback.id, data: callback.data } : undefined,
+  }
+
+  if (callback) return event
+  if (message.photo?.length) {
+    const photo = message.photo.reduce((best, next) =>
+      next.width * next.height > best.width * best.height ? next : best)
+    event.attachment = {
+      fileId: photo.file_id, mimeType: "image/jpeg", fileSize: photo.file_size,
+      messageId: event.messageId,
+    }
+  } else if (message.document) {
+    event.attachment = {
+      fileId: message.document.file_id,
+      mimeType: message.document.mime_type ?? "application/octet-stream",
+      fileSize: message.document.file_size, messageId: event.messageId,
+    }
+  }
+  return event
+}
+

@@ -13,13 +13,13 @@ export type TelegramCatalogOptions = {
 
 const CATALOGS_OPTS: Record<TelegramLinkReplyLocale, TelegramCatalogOptions> = {
   "pt-BR": {
-    options: ["🛒Registrar compra", "❔ Ajuda"],
+    options: ["🛒Registrar compra", "💰Registrar receita", "💸Registrar despesa", "❔ Ajuda"],
   },
   es: {
-    options: ["🛒Registrar compra", "❔ Ayuda"],
+    options: ["🛒Registrar compra", "💰Registrar ingreso", "💸Registrar gasto", "❔ Ayuda"],
   },
   en: {
-    options: ["🛒Register purchase", "❔ Help"],
+    options: ["🛒Register purchase", "💰Register income", "💸Register expense", "❔ Help"],
   },
 }
 
@@ -89,6 +89,7 @@ export const normalizeTelegramLinkReplyLocale = (
     return "es"
   }
 
+  if (normalized.startsWith("en")) return "en"
   return DEFAULT_TELEGRAM_LINK_REPLY_LOCALE
 }
 

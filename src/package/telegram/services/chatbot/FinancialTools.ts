@@ -1,55 +1,45 @@
 import {
-  AvailabilityAccountMongoRepository,
-  FinancialConfigurationMongoRepository,
-} from "@/FinanceConfig/infrastructure/presistence"
+  AccountType,
+  ConceptType,
+  type IAvailabilityAccountRepository,
+  type IFinancialConfigurationRepository,
+  type IFinancialConceptRepository,
+} from "@/FinanceConfig/domain"
+import type { CatalogStep, TelegramAction, TelegramOption } from "../../types/TelegramFlow.type"
 
-type objectCache = {
-  id: string
-  name: string
+export interface TelegramFinancialCatalogs {
+  list(churchId: string, action: TelegramAction, step: CatalogStep): Promise<TelegramOption[]>
 }
-//cache de cuentas disponibles y centros de costos para telegram
-const availableAccountsCache: Map<string, objectCache[]> = new Map()
-const costsCenterCache: Map<string, objectCache[]> = new Map()
 
-async function availableAccounts(churchId: string): Promise<string[]> {
-  if (availableAccountsCache.has(churchId)) {
-    const accounts = availableAccountsCache.get(churchId)!
-    return accounts.map((account) => account.name)
+export class FinancialTools implements TelegramFinancialCatalogs {
+  constructor(
+    private readonly configuration: IFinancialConfigurationRepository,
+    private readonly accounts: IAvailabilityAccountRepository,
+    private readonly concepts: IFinancialConceptRepository,
+  ) {}
+
+  async list(churchId: string, action: TelegramAction, step: CatalogStep): Promise<TelegramOption[]> {
+    switch (step) {
+      case "COST_CENTER":
+        return (await this.configuration.searchCenterCostsByChurchId(churchId))
+          .filter(center => center.getChurchId() === churchId && center.toPrimitives().active === true)
+          .map(center => ({ id: center.getCostCenterId(), label: center.getCostCenterName() }))
+      case "AVAILABILITY_ACCOUNT":
+        return (await this.accounts.many({ churchId, active: true }))
+          .filter(account => account.getChurchId() === churchId &&
+            account.toPrimitives().active === true && account.getType() !== AccountType.INVESTMENT)
+          .map(account => ({
+            id: account.getAvailabilityAccountId(),
+            label: account.getAccountName() + " (" + account.getSymbol() + ")",
+          }))
+      case "FINANCIAL_CONCEPT": {
+        const type = action === "REGISTER_INCOME" ? ConceptType.INCOME :
+          action === "REGISTER_EXPENSE" ? ConceptType.OUTGO : ConceptType.PURCHASE
+        return (await this.concepts.search({ churchId, active: true, type }))
+          .filter(concept => concept.getChurchId() === churchId && !concept.isDisable() && concept.getType() === type)
+          .map(concept => ({ id: concept.getFinancialConceptId(), label: concept.getName() }))
+      }
+    }
   }
-
-  const accounts = await AvailabilityAccountMongoRepository.getInstance().many({
-    churchId,
-  })
-
-  availableAccountsCache.set(
-    churchId,
-    accounts.map((account) => ({
-      id: account.getAvailabilityAccountId(),
-      name: account.getAccountName(),
-    }))
-  )
-
-  return accounts.map((account) => account.getAccountName())
 }
 
-async function costsCenter(churchId: string): Promise<string[]> {
-  if (costsCenterCache.has(churchId)) {
-    const costs = costsCenterCache.get(churchId)!
-    return costs.map((cost) => cost.name)
-  }
-
-  const costs =
-    await FinancialConfigurationMongoRepository.getInstance().searchCenterCostsByChurchId(
-      churchId
-    )
-
-  costsCenterCache.set(
-    churchId,
-    costs.map((cost) => ({
-      id: cost.getCostCenterId(),
-      name: cost.getCostCenterName(),
-    }))
-  )
-
-  return costs.map((cost) => cost.getCostCenterName())
-}
