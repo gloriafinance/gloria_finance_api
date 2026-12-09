@@ -36,6 +36,7 @@ export type TelegramActor = {
   userId: string
   chatId: string
   telegramUserId: string
+  memberId?: string
 }
 
 export type TelegramEvent = {

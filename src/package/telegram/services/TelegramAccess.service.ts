@@ -40,6 +40,7 @@ export class TelegramAccessService implements TelegramAccess {
       telegramUserId,
       churchId: user.getChurchId(),
       userId: user.getUserId(),
+      memberId: user.getMemberId(),
     }
   }
 

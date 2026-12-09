@@ -4,7 +4,10 @@ import { PermissionMongoRepository } from "@/SecuritySystem/infrastructure/persi
 import { RolePermissionMongoRepository } from "@/SecuritySystem/infrastructure/persistence/RolePermissionMongoRepository"
 import { UserAssignmentMongoRepository } from "@/SecuritySystem/infrastructure/persistence/UserAssignmentMongoRepository"
 import { CacheProviderService } from "@/Shared/infrastructure"
-import { ChurchMongoRepository } from "@/Church/infrastructure"
+import {
+  ChurchMongoRepository,
+  MemberMongoRepository,
+} from "@/Church/infrastructure"
 import {
   AvailabilityAccountMongoRepository,
   FinancialConfigurationMongoRepository,
@@ -33,7 +36,10 @@ export const buildTelegramAccess = () =>
   )
 
 export const buildTelegramLanguage = () =>
-  new TelegramLanguageService(ChurchMongoRepository.getInstance())
+  new TelegramLanguageService(
+    MemberMongoRepository.getInstance(),
+    ChurchMongoRepository.getInstance()
+  )
 
 export const buildTelegramCatalogs = () =>
   new FinancialTools(

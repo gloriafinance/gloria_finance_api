@@ -23,12 +23,15 @@ financiero.
 
 ## Idioma
 
-El idioma de la conversación es el configurado en la iglesia (`lang` de la iglesia), la
-misma fuente que usa el enlace de vinculación. El `language_code` del perfil de Telegram
-solo se usa como respaldo cuando la iglesia no se puede resolver (por ejemplo, un usuario
-todavía no vinculado). La sesión conserva el idioma con el que se creó, de modo que los
-mensajes posteriores no cambian a mitad de la operación aunque el perfil de Telegram esté
-en otro idioma.
+El idioma de la conversación es el mismo que la aplicación usa para el usuario
+autenticado: primero `settings.lang` del miembro y, si no existe, `lang` de la iglesia.
+El `language_code` del perfil de Telegram solo se usa como respaldo cuando ninguno de los
+dos se puede resolver (por ejemplo, un usuario todavía no vinculado). Es el mismo
+criterio que usa el inicio de sesión para generar el enlace de vinculación.
+
+El idioma se resuelve en cada mensaje y se actualiza en la sesión, así que un cambio de
+idioma del usuario se aplica de inmediato y una sesión abierta no queda fijada al idioma
+anterior. `/start` descarta la operación en curso y vuelve a mostrar el menú principal.
 
 El teclado principal de respuestas usa etiquetas localizadas. Los botones inline se
 refieren a la sesión, la revisión y el índice de la opción, no a identificadores

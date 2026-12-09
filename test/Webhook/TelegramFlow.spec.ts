@@ -7,16 +7,14 @@ import {
 import { toTelegramEvent } from "@/package/telegram/types/TelegramUpdate.type"
 import { getTelegramMainMenuOptions, getTelegramReplyCatalog } from "@/package/telegram/localization/TelegramLinkReply.localization"
 
-const actor: TelegramActor = { churchId: "church-1", userId: "user-1", chatId: "100", telegramUserId: "100" }
+const actor: TelegramActor = { churchId: "church-1", userId: "user-1", chatId: "100", telegramUserId: "100", memberId: "member-1" }
 
 function fixture(
-  options: { allowed?: boolean; linked?: boolean; churchLang?: string } = {}
+  options: { allowed?: boolean; linked?: boolean; lang?: string } = {}
 ) {
   const allowed = options.allowed ?? true
   const linked = options.linked ?? true
-  const churchLang = Object.hasOwn(options, "churchLang")
-    ? options.churchLang
-    : "pt-BR"
+  let resolvedLang = Object.hasOwn(options, "lang") ? options.lang : "pt-BR"
   let session: TelegramSession | undefined
   let count = 0
   let languageLookups = 0
@@ -42,11 +40,19 @@ function fixture(
     async sendOptions(_chatId, text) { prompts.push(text) },
     async answerCallbackQuery() {},
   }
+  const language = {
+    resolve: async (subject: { churchId: string; memberId?: string }) => {
+      expect(subject).toEqual({
+        churchId: actor.churchId,
+        memberId: actor.memberId,
+      })
+      languageLookups++
+      return resolvedLang
+    },
+  }
   const service = new TelegramFlowService(store, {
     resolve: async () => (linked ? actor : undefined), can: async () => allowed,
-  }, {
-    forChurch: async () => { languageLookups++; return churchLang },
-  }, {
+  }, language, {
     list: async (churchId, _action, step) => {
       expect(churchId).toBe(actor.churchId)
       return [{ id: step + "-1", label: step }]
@@ -64,6 +70,7 @@ function fixture(
   })
   return {
     send, click,
+    setLang(value: string | undefined) { resolvedLang = value },
     get session() { return session },
     get languageLookups() { return languageLookups },
     dispatched, menu, messages, prompts,
@@ -159,8 +166,8 @@ describe("Telegram financial conversation", () => {
     expect(f.session?.data.financialConceptId).toBe("FINANCIAL_CONCEPT-1")
   })
 
-  it("uses the church language instead of the Telegram client language", async () => {
-    const f = fixture({ churchLang: "pt-BR" })
+  it("uses the linked user language instead of the Telegram client language", async () => {
+    const f = fixture({ lang: "pt-BR" })
     await f.send({ text: getTelegramMainMenuOptions("es").options[0]!.text })
     expect(f.session?.lang).toBe("pt-BR")
     expect(f.prompts.at(-1)).toContain("centro de custo")
@@ -168,13 +175,36 @@ describe("Telegram financial conversation", () => {
 
     await f.click("0")
     expect(f.session?.lang).toBe("pt-BR")
-    expect(f.languageLookups).toBe(1)
+    expect(f.languageLookups).toBe(2)
   })
 
-  it("falls back to the Telegram language when the church language is unavailable", async () => {
-    const f = fixture({ churchLang: undefined })
+  it("falls back to the Telegram language when the user language cannot be resolved", async () => {
+    const f = fixture({ lang: undefined })
     await f.send({ text: getTelegramMainMenuOptions("es").options[0]!.text })
     expect(f.session?.lang).toBe("es")
+  })
+
+  it("refreshes an open session when the user changes language", async () => {
+    const f = fixture({ lang: "pt-BR" })
+    await f.send({ text: getTelegramMainMenuOptions("es").options[0]!.text })
+    expect(f.session?.lang).toBe("pt-BR")
+
+    f.setLang("es")
+    await f.click("0")
+    expect(f.session?.lang).toBe("es")
+    expect(f.prompts.at(-1)).toContain("cuenta de disponibilidad")
+  })
+
+  it("/start resets the open operation and shows the main menu", async () => {
+    const f = fixture({ lang: "pt-BR" })
+    await f.send({ text: getTelegramMainMenuOptions("es").options[0]!.text })
+    await f.click("0")
+    expect(f.session).toBeDefined()
+
+    await f.send({ text: "/start" })
+    expect(f.session).toBeUndefined()
+    expect(f.menu.at(-1)).toBe("Selecione a operação desejada.")
+    expect(f.dispatched).toHaveLength(0)
   })
 
   it("sends the linking instructions to an unlinked Telegram user", async () => {

@@ -60,16 +60,27 @@ export class TelegramFlowService {
 
     await this.sessions.run(actor, event.updateId, async (transaction) => {
       let session = await transaction.read()
-      // The church language is the source of truth for an already linked actor;
-      // the Telegram profile language only covers a church that cannot be resolved.
+      // The linked user language (member settings, then church) is the source of
+      // truth. It is resolved on every update so a language change or a stale
+      // session never keeps the conversation in the wrong language.
       const lang =
-        session?.lang ??
-        (await this.language.forChurch(actor.churchId)) ??
-        event.lang
+        (await this.language.resolve({
+          churchId: actor.churchId,
+          memberId: actor.memberId,
+        })) ?? event.lang
+      if (session && session.lang !== lang) session.lang = lang
       const text = telegramFlowText(lang)
       const menu = (message: string) =>
         this.bot.sendMainMenu({ chatId: actor.chatId, lang, message })
+      const command = /^\/(start|cancel)(?:@[a-z0-9_]+)?$/.exec(
+        event.text?.trim().toLowerCase() ?? ""
+      )?.[1]
 
+      if (command === "start") {
+        await transaction.clear()
+        await menu(text.welcome)
+        return
+      }
       if (session && !(await this.access.can(actor, session.action))) {
         await transaction.clear()
         await menu(text.forbidden)
@@ -79,7 +90,7 @@ export class TelegramFlowService {
         await this.finalize(session, transaction)
         return
       }
-      if (event.text === "/cancel") {
+      if (command === "cancel") {
         await transaction.clear()
         await menu(text.cancelled)
         return

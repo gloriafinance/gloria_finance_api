@@ -9,6 +9,7 @@ const actor: TelegramActor = {
   userId: "user-1",
   chatId: "100",
   telegramUserId: "100",
+  memberId: "member-1",
 }
 
 type UserState = {
@@ -35,6 +36,7 @@ const linkedUser = (overrides: Partial<UserState> = {}): User => {
     isSuperUser: state.superUser,
     hasTelegramBotConnected: () => state.connected,
     getUserId: () => "user-1",
+    getMemberId: () => "member-1",
     getChurchId: () => state.churchId,
     getTelegramId: () => state.telegramId,
     getTelegramChatId: () => state.telegramChatId,
