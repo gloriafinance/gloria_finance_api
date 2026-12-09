@@ -17,6 +17,7 @@ export type LinkTelegramAccountStatus =
   | "INVALID_OR_EXPIRED_TOKEN"
   | "USER_ALREADY_CONNECTED"
   | "TELEGRAM_ALREADY_LINKED"
+  | "OPTION_NOT_RECOGNIZED"
 
 export type LinkTelegramAccountResult = {
   status: LinkTelegramAccountStatus

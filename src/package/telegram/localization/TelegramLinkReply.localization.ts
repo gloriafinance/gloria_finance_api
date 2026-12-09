@@ -26,6 +26,8 @@ const CATALOGS_OPTS: Record<TelegramLinkReplyLocale, TelegramCatalogOptions> = {
 const CATALOGS: Record<TelegramLinkReplyLocale, TelegramLinkReplyCatalog> = {
   "pt-BR": {
     status: {
+      OPTION_NOT_RECOGNIZED:
+        "Opção não reconhecida. Por favor, selecione uma opção válida.",
       LINKED:
         "✅ Conta vinculada com sucesso ao Glória Finance! Agora seu usuário está conectado ao chatbot.",
       INVALID_OR_EXPIRED_TOKEN:
@@ -40,6 +42,8 @@ const CATALOGS: Record<TelegramLinkReplyLocale, TelegramLinkReplyCatalog> = {
   },
   es: {
     status: {
+      OPTION_NOT_RECOGNIZED:
+        "Opción no reconocida. Por favor, seleccione una opción válida.",
       LINKED:
         "✅ ¡Cuenta vinculada con éxito a Glória Finance! Ahora tu usuario está conectado al chatbot.",
       INVALID_OR_EXPIRED_TOKEN:
@@ -54,6 +58,8 @@ const CATALOGS: Record<TelegramLinkReplyLocale, TelegramLinkReplyCatalog> = {
   },
   en: {
     status: {
+      OPTION_NOT_RECOGNIZED:
+        "Option not recognized. Please select a valid option.",
       LINKED:
         "✅ Account linked successfully to Glória Finance! Your user is now connected to the chatbot.",
       INVALID_OR_EXPIRED_TOKEN:
@@ -86,12 +92,13 @@ export const normalizeTelegramLinkReplyLocale = (
   return DEFAULT_TELEGRAM_LINK_REPLY_LOCALE
 }
 
-export const getTelegramLinkReplyCatalog = (
+export const getTelegramReplyCatalog = (
   value?: string
 ): TelegramLinkReplyCatalog => {
   return CATALOGS[normalizeTelegramLinkReplyLocale(value)]
 }
-export const getTelegramOptionsCatalog = (
+
+export const getTelegramMainMenuOptions = (
   value?: string
 ): TelegramCatalogOptions => {
   return CATALOGS_OPTS[normalizeTelegramLinkReplyLocale(value)]

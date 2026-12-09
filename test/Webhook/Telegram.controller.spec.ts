@@ -10,8 +10,8 @@ import {
 import { TelegramController } from "@/Webhook/infrastructure/http/controllers/Telegram.controller"
 import { HttpStatus } from "@/Shared/domain"
 import {
-  getTelegramLinkReplyCatalog,
-  getTelegramOptionsCatalog,
+  getTelegramReplyCatalog,
+  getTelegramMainMenuOptions,
 } from "@/package/telegram/localization/TelegramLinkReply.localization"
 
 const ORIGINAL_TOKEN = process.env.TELEGRAM_BOT_TOKEN
@@ -141,7 +141,7 @@ describe("TelegramController webhook", () => {
     expect(body.text).toContain("Conta vinculada")
     expect(body.chat_id).toBe("987654321")
     expect(body.reply_markup.keyboard).toEqual([
-      getTelegramOptionsCatalog("pt-BR").options.map((text) => ({ text })),
+      getTelegramMainMenuOptions("pt-BR").options.map((text) => ({ text })),
     ])
     expect(res.status).toHaveBeenCalledWith(HttpStatus.OK)
     expect(res.send).toHaveBeenCalledWith({ ok: true, status: "LINKED" })
@@ -176,7 +176,7 @@ describe("TelegramController webhook", () => {
     const body = sentBody()
     expect(body.text).toContain("Cuenta vinculada")
     expect(body.reply_markup.keyboard).toEqual([
-      getTelegramOptionsCatalog("es").options.map((text) => ({ text })),
+      getTelegramMainMenuOptions("es").options.map((text) => ({ text })),
     ])
     expect(res.send).toHaveBeenCalledWith({ ok: true, status: "LINKED" })
   })
@@ -207,7 +207,7 @@ describe("TelegramController webhook", () => {
 
     const body = sentBody()
     expect(body.text).toBe(
-      getTelegramLinkReplyCatalog().status.INVALID_OR_EXPIRED_TOKEN
+      getTelegramReplyCatalog().status.INVALID_OR_EXPIRED_TOKEN
     )
     expect(body.reply_markup).toBeUndefined()
   })
@@ -236,7 +236,7 @@ describe("TelegramController webhook", () => {
 
     expect(executeMock).not.toHaveBeenCalled()
     const body = sentBody()
-    expect(body.text).toBe(getTelegramLinkReplyCatalog().missingToken)
+    expect(body.text).toBe(getTelegramReplyCatalog().missingToken)
     expect(body.reply_markup).toBeUndefined()
   })
 

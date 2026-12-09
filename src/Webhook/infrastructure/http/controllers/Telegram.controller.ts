@@ -13,11 +13,10 @@ import { Logger } from "@/Shared/adapter"
 import { HttpStatus } from "@/Shared/domain"
 import { CacheProviderService } from "@/Shared/infrastructure"
 import {
-  getTelegramLinkReplyCatalog,
-  getTelegramOptionsCatalog,
+  getTelegramReplyCatalog,
+  getTelegramMainMenuOptions,
   LinkTelegramAccount,
-  menuOptionsTelegramMessage,
-  sendTelegramChatMessage,
+  TelegramChatBotService,
 } from "@/package/telegram"
 
 type TelegramPayload = {
@@ -28,6 +27,7 @@ type TelegramPayload = {
       id?: number | string
       is_bot?: boolean
       first_name?: string
+      language_code: string
     }
     chat?: {
       id?: number | string
@@ -79,9 +79,17 @@ export class TelegramController {
         : ""
     const text = typeof message.text === "string" ? message.text.trim() : ""
 
+    const lang = message.from?.language_code ?? "pt-BR"
+
     const startCommand = this.parseStartCommand(text)
     if (!startCommand.isStart) {
       // envio el mensaje para Gloria Assistance a traves de un client
+      await new TelegramChatBotService().userMessage({
+        message: text,
+        chatId,
+        lang,
+      })
+
       res.status(HttpStatus.OK).send({ ok: true })
       return
     }
@@ -93,9 +101,9 @@ export class TelegramController {
 
     if (!startCommand.token) {
       if (chatId) {
-        await sendTelegramChatMessage(
+        await new TelegramChatBotService().sendTelegramMessage(
           chatId,
-          getTelegramLinkReplyCatalog().missingToken
+          getTelegramReplyCatalog().missingToken
         )
       }
       res.status(HttpStatus.OK).send({ ok: true })
@@ -121,17 +129,16 @@ export class TelegramController {
         telegramChatId: chatId,
       })
 
-      const replyCatalog = getTelegramLinkReplyCatalog(linkResult.lang)
+      const replyCatalog = getTelegramReplyCatalog(linkResult.lang)
 
       if (linkResult.status === "LINKED") {
-        const catalogOptions = getTelegramOptionsCatalog(linkResult.lang)
-        await menuOptionsTelegramMessage(
-          replyCatalog.status[linkResult.status],
+        await new TelegramChatBotService().sendMainMenu({
+          message: replyCatalog.status[linkResult.status],
           chatId,
-          catalogOptions.options
-        )
+          lang: linkResult.lang ?? "pt-BR",
+        })
       } else {
-        await sendTelegramChatMessage(
+        await new TelegramChatBotService().sendTelegramMessage(
           chatId,
           replyCatalog.status[linkResult.status]
         )
