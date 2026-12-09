@@ -141,7 +141,7 @@ describe("TelegramController webhook", () => {
     expect(body.text).toContain("Conta vinculada")
     expect(body.chat_id).toBe("987654321")
     expect(body.reply_markup.keyboard).toEqual([
-      ...getTelegramMainMenuOptions("pt-BR").options.map((text) => [{ text }]),
+      ...getTelegramMainMenuOptions("pt-BR").options.map((option) => [{ text: option.text }]),
     ])
     expect(res.status).toHaveBeenCalledWith(HttpStatus.OK)
     expect(res.send).toHaveBeenCalledWith({ ok: true, status: "LINKED" })
@@ -176,7 +176,7 @@ describe("TelegramController webhook", () => {
     const body = sentBody()
     expect(body.text).toContain("Cuenta vinculada")
     expect(body.reply_markup.keyboard).toEqual([
-      ...getTelegramMainMenuOptions("es").options.map((text) => [{ text }]),
+      ...getTelegramMainMenuOptions("es").options.map((option) => [{ text: option.text }]),
     ])
     expect(res.send).toHaveBeenCalledWith({ ok: true, status: "LINKED" })
   })
@@ -266,6 +266,33 @@ describe("TelegramController webhook", () => {
     expect(executeMock).not.toHaveBeenCalled()
     expect(fetchMock).not.toHaveBeenCalled()
     expect(res.status).toHaveBeenCalledWith(HttpStatus.OK)
+  })
+
+  it("routes private photo and callback updates to the conversation handler", async () => {
+    const flow = { execute: jest.fn().mockResolvedValue(undefined) }
+    const controller = new TelegramController(undefined, "super-secret", flow)
+    const req = { headers: { "x-telegram-bot-api-secret-token": "super-secret" } } as any
+    await controller.telegram({
+      update_id: 101,
+      message: {
+        message_id: 12, chat: { id: 100, type: "private" }, from: { id: 100 },
+        photo: [{ file_id: "file", width: 900, height: 1200 }],
+      },
+    }, req, buildRes() as any)
+    expect(flow.execute).toHaveBeenCalledWith(expect.objectContaining({
+      chatId: "100", telegramUserId: "100",
+      attachment: expect.objectContaining({ fileId: "file" }),
+    }))
+    await controller.telegram({
+      update_id: 102,
+      callback_query: {
+        id: "cb", data: "choice", from: { id: 100 },
+        message: { message_id: 13, chat: { id: 100, type: "private" }, from: { id: 999, is_bot: true } },
+      },
+    }, req, buildRes() as any)
+    expect(flow.execute).toHaveBeenCalledWith(expect.objectContaining({
+      telegramUserId: "100", callback: { id: "cb", data: "choice" },
+    }))
   })
 
   it("ignores /start commands sent in group chats", async () => {

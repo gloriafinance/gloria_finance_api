@@ -63,8 +63,8 @@ register the operation idempotently. Assistance must honor Idempotency-Key to av
 repeated generation when the network or Redis fails after a successful response.
 
 Queue worker retries three times and failed jobs are retained seven days for review.
-A final failure notification/reconciliation workflow and durable financial record
-registration are intentionally outside this example. Do not deploy without confirming
+A best-effort final failure notification is sent to an authorized linked user. Manual
+reconciliation of failed jobs and durable financial record registration are outside this example. Do not deploy without confirming
 the real Assistance contract, data retention, and end-to-end behavior.
 
 ## Tests

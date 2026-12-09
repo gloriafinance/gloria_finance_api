@@ -17,11 +17,14 @@ export type GloriaAssistanceResponse = { payload: Record<string, unknown> }
 export class GloriaAssistanceClient {
   constructor(
     private readonly endpoint = process.env.GLORIA_ASSISTANCE_URL,
-    private readonly token = process.env.GLORIA_ASSISTANCE_TOKEN,
+    private readonly token = process.env.GLORIA_ASSISTANCE_TOKEN
   ) {}
 
-  async generate(request: GloriaAssistanceRequest): Promise<GloriaAssistanceResponse> {
-    if (!this.endpoint || !this.token) throw new Error("Gloria Assistance is not configured")
+  async generate(
+    request: GloriaAssistanceRequest
+  ): Promise<GloriaAssistanceResponse> {
+    if (!this.endpoint || !this.token)
+      throw new Error("Gloria Assistance is not configured")
     const url = new URL(this.endpoint)
     if (url.protocol !== "https:" || url.username || url.password) {
       throw new Error("Gloria Assistance requires a valid HTTPS endpoint")
@@ -42,12 +45,16 @@ export class GloriaAssistanceClient {
     } catch {
       throw new Error("Gloria Assistance request failed")
     }
-    if (!response.ok) throw new Error("Gloria Assistance HTTP " + response.status)
-    const data = await response.json() as GloriaAssistanceResponse
-    if (!data?.payload || typeof data.payload !== "object" || Array.isArray(data.payload)) {
+    if (!response.ok)
+      throw new Error("Gloria Assistance HTTP " + response.status)
+    const data = (await response.json()) as GloriaAssistanceResponse
+    if (
+      !data?.payload ||
+      typeof data.payload !== "object" ||
+      Array.isArray(data.payload)
+    ) {
       throw new Error("Invalid Gloria Assistance response")
     }
     return data
   }
 }
-

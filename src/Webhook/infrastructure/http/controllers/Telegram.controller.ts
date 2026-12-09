@@ -18,7 +18,10 @@ import {
   TelegramChatBotService,
 } from "@/package/telegram"
 
-import { toTelegramEvent, type TelegramUpdate } from "@/package/telegram/types/TelegramUpdate.type"
+import {
+  toTelegramEvent,
+  type TelegramUpdate,
+} from "@/package/telegram/types/TelegramUpdate.type"
 import { buildTelegramFlow } from "@/package/telegram/services/TelegramFlow.factory"
 import type { TelegramFlowService } from "@/package/telegram/services/TelegramFlow.service"
 
@@ -51,8 +54,12 @@ export class TelegramController {
     const text = typeof message?.text === "string" ? message.text.trim() : ""
     const startCommand = this.parseStartCommand(text)
 
-    if (!startCommand.isStart || body?.callback_query) {
-      const event = toTelegramEvent(body)
+    const event = toTelegramEvent(body)
+    if (
+      !startCommand.isStart ||
+      body?.callback_query ||
+      (!startCommand.token && event)
+    ) {
       if (!event) {
         res.status(HttpStatus.OK).send({ ok: true })
         return
@@ -61,8 +68,12 @@ export class TelegramController {
         await (this.flow ?? buildTelegramFlow()).execute(event)
         res.status(HttpStatus.OK).send({ ok: true })
       } catch {
-        this.logger.error("Telegram flow update failed", { updateId: body.update_id })
-        res.status(HttpStatus.INTERNAL_SERVER_ERROR).send({ message: "Failed to process Telegram update." })
+        this.logger.error("Telegram flow update failed", {
+          updateId: body.update_id,
+        })
+        res
+          .status(HttpStatus.INTERNAL_SERVER_ERROR)
+          .send({ message: "Failed to process Telegram update." })
       }
       return
     }
@@ -73,7 +84,8 @@ export class TelegramController {
     }
 
     const chatId = message.chat.id == null ? "" : String(message.chat.id)
-    const telegramUserId = message.from?.id == null ? "" : String(message.from.id)
+    const telegramUserId =
+      message.from?.id == null ? "" : String(message.from.id)
 
     if (!startCommand.token) {
       if (chatId) {
@@ -122,7 +134,9 @@ export class TelegramController {
 
       res.status(HttpStatus.OK).send({ ok: true, status: linkResult.status })
     } catch {
-      this.logger.error("Failed to process Telegram account link", { updateId: body.update_id })
+      this.logger.error("Failed to process Telegram account link", {
+        updateId: body.update_id,
+      })
       res
         .status(HttpStatus.INTERNAL_SERVER_ERROR)
         .send({ message: "Failed to process Telegram webhook." })

@@ -9,7 +9,7 @@ import { getTelegramMainMenuOptions } from "@/package/telegram/localization/Tele
 
 const actor: TelegramActor = { churchId: "church-1", userId: "user-1", chatId: "100", telegramUserId: "100" }
 
-function fixture() {
+function fixture(allowed = true) {
   let session: TelegramSession | undefined
   let count = 0
   const seen = new Set<number>()
@@ -33,7 +33,7 @@ function fixture() {
     async answerCallbackQuery() {},
   }
   const service = new TelegramFlowService(store, {
-    resolve: async () => actor, can: async () => true,
+    resolve: async () => actor, can: async () => allowed,
   }, {
     list: async (churchId, _action, step) => {
       expect(churchId).toBe(actor.churchId)
@@ -75,7 +75,7 @@ describe("Telegram financial conversation", () => {
 
   it("collects purchase cost center, account and multiple files before dispatch", async () => {
     const f = fixture()
-    await f.send({ text: getTelegramMainMenuOptions("es").options[0] })
+    await f.send({ text: getTelegramMainMenuOptions("es").options[0]!.text })
     expect(currentStep(f.session!)).toBe("COST_CENTER")
     const stale = callbackData(f.session!, "0")
     await f.click("0")
@@ -102,15 +102,28 @@ describe("Telegram financial conversation", () => {
 
   it("supports cancellation without dispatching", async () => {
     const f = fixture()
-    await f.send({ text: getTelegramMainMenuOptions("es").options[0] })
+    await f.send({ text: getTelegramMainMenuOptions("es").options[0]!.text })
     await f.click("cancel")
     expect(f.session).toBeUndefined()
     expect(f.dispatched).toHaveLength(0)
   })
 
+  it("does not start an operation without the required permissions", async () => {
+    const f = fixture(false)
+    await f.send({ text: getTelegramMainMenuOptions("es").options[0]!.text })
+    expect(f.session).toBeUndefined()
+    expect(f.dispatched).toHaveLength(0)
+  })
+
+  it("recognizes a menu rendered in a different language", async () => {
+    const f = fixture()
+    await f.send({ text: getTelegramMainMenuOptions("pt-BR").options[1]!.text })
+    expect(f.session?.action).toBe("REGISTER_INCOME")
+  })
+
   it("starts income with concept selection", async () => {
     const f = fixture()
-    await f.send({ text: getTelegramMainMenuOptions("es").options[1] })
+    await f.send({ text: getTelegramMainMenuOptions("es").options[1]!.text })
     expect(currentStep(f.session!)).toBe("FINANCIAL_CONCEPT")
     await f.click("0")
     expect(currentStep(f.session!)).toBe("AVAILABILITY_ACCOUNT")

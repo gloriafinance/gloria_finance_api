@@ -4,8 +4,11 @@ import { PermissionMongoRepository } from "@/SecuritySystem/infrastructure/persi
 import { RolePermissionMongoRepository } from "@/SecuritySystem/infrastructure/persistence/RolePermissionMongoRepository"
 import { UserAssignmentMongoRepository } from "@/SecuritySystem/infrastructure/persistence/UserAssignmentMongoRepository"
 import { CacheProviderService } from "@/Shared/infrastructure"
-import { AvailabilityAccountMongoRepository, FinancialConfigurationMongoRepository,
-  FinancialConceptMongoRepository } from "@/FinanceConfig/infrastructure/presistence"
+import {
+  AvailabilityAccountMongoRepository,
+  FinancialConfigurationMongoRepository,
+  FinancialConceptMongoRepository,
+} from "@/FinanceConfig/infrastructure/presistence"
 import { QueueRegistry } from "@/package/queue/infrastructure/QueueRegistry"
 import { TelegramChatBotService } from "./ChatBot.service"
 import { TelegramSessionService } from "./TelegramSession.service"
@@ -16,23 +19,27 @@ import type { TelegramSession } from "../types/TelegramFlow.type"
 
 export const TELEGRAM_ASSISTANCE_JOB = "TelegramAssistanceJob"
 
-export const buildTelegramAccess = () => new TelegramAccessService(
-  UserMongoRepository.getInstance(),
-  AuthorizationService.getInstance(
-    UserAssignmentMongoRepository.getInstance(),
-    RolePermissionMongoRepository.getInstance(),
-    PermissionMongoRepository.getInstance(),
-    CacheProviderService.getInstance(),
-  ),
-)
+export const buildTelegramAccess = () =>
+  new TelegramAccessService(
+    UserMongoRepository.getInstance(),
+    AuthorizationService.getInstance(
+      UserAssignmentMongoRepository.getInstance(),
+      RolePermissionMongoRepository.getInstance(),
+      PermissionMongoRepository.getInstance(),
+      CacheProviderService.getInstance()
+    )
+  )
 
-export const buildTelegramCatalogs = () => new FinancialTools(
-  FinancialConfigurationMongoRepository.getInstance(),
-  AvailabilityAccountMongoRepository.getInstance(),
-  FinancialConceptMongoRepository.getInstance(),
-)
+export const buildTelegramCatalogs = () =>
+  new FinancialTools(
+    FinancialConfigurationMongoRepository.getInstance(),
+    AvailabilityAccountMongoRepository.getInstance(),
+    FinancialConceptMongoRepository.getInstance()
+  )
 
-export async function dispatchTelegramAssistance(session: TelegramSession): Promise<void> {
+export async function dispatchTelegramAssistance(
+  session: TelegramSession
+): Promise<void> {
   const queue = QueueRegistry.getInstance().getQueue(TELEGRAM_ASSISTANCE_JOB)
   if (!queue) throw new Error("Telegram Assistance queue unavailable")
   // Await Redis acknowledgement, unlike QueueService.dispatch's fire-and-forget contract.
@@ -51,7 +58,6 @@ export function buildTelegramFlow(): TelegramFlowService {
     buildTelegramAccess(),
     buildTelegramCatalogs(),
     new TelegramChatBotService(),
-    dispatchTelegramAssistance,
+    dispatchTelegramAssistance
   )
 }
-

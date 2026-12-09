@@ -14,8 +14,11 @@ export interface TelegramSessionTransaction {
 }
 
 export interface TelegramSessionStore {
-  run(actor: TelegramActor, updateId: number,
-    handler: (transaction: TelegramSessionTransaction) => Promise<void>): Promise<void>
+  run(
+    actor: TelegramActor,
+    updateId: number,
+    handler: (transaction: TelegramSessionTransaction) => Promise<void>
+  ): Promise<void>
 }
 
 // Every mutation checks lock ownership, including after a slow external call.
@@ -37,27 +40,50 @@ export class TelegramSessionService implements TelegramSessionStore {
 
   static getInstance(): TelegramSessionService {
     if (!this.instance) {
-      this.instance = new TelegramSessionService(new Redis({
-        ...readRedisConnectionOptions(), maxRetriesPerRequest: 1,
-      }))
+      this.instance = new TelegramSessionService(
+        new Redis({
+          ...readRedisConnectionOptions(),
+          maxRetriesPerRequest: 1,
+        })
+      )
     }
     return this.instance
   }
 
-  async run(actor: TelegramActor, updateId: number,
-    handler: (transaction: TelegramSessionTransaction) => Promise<void>): Promise<void> {
-    const key = "telegram:session:" + [actor.churchId, actor.userId, actor.chatId]
-      .map(encodeURIComponent).join(":")
+  async run(
+    actor: TelegramActor,
+    updateId: number,
+    handler: (transaction: TelegramSessionTransaction) => Promise<void>
+  ): Promise<void> {
+    const key =
+      "telegram:session:" +
+      [actor.churchId, actor.userId, actor.chatId]
+        .map(encodeURIComponent)
+        .join(":")
     const lock = key + ":lock"
     const seen = key + ":update:" + updateId
     const token = randomUUID()
-    if (await this.redis.set(lock, token, "PX", LOCK_TTL_MS, "NX") !== "OK") {
+    if ((await this.redis.set(lock, token, "PX", LOCK_TTL_MS, "NX")) !== "OK") {
       // The controller returns a retryable error. Never silently drop an update.
       throw new Error("Telegram session is busy")
     }
 
-    const mutate = async (target: string, action: string, value: string, ttl: number) => {
-      const result = await this.redis.eval(MUTATE, 2, lock, target, token, action, value, String(ttl))
+    const mutate = async (
+      target: string,
+      action: string,
+      value: string,
+      ttl: number
+    ) => {
+      const result = await this.redis.eval(
+        MUTATE,
+        2,
+        lock,
+        target,
+        token,
+        action,
+        value,
+        String(ttl)
+      )
       if (result !== 1) throw new Error("Telegram session lock expired")
     }
 
@@ -66,9 +92,10 @@ export class TelegramSessionService implements TelegramSessionStore {
       await handler({
         read: async () => {
           const raw = await this.redis.get(key)
-          return raw ? JSON.parse(raw) as TelegramSession : undefined
+          return raw ? (JSON.parse(raw) as TelegramSession) : undefined
         },
-        save: session => mutate(key, "set", JSON.stringify(session), SESSION_TTL),
+        save: (session) =>
+          mutate(key, "set", JSON.stringify(session), SESSION_TTL),
         clear: () => mutate(key, "delete", "", SESSION_TTL),
       })
       await mutate(seen, "set", "1", UPDATE_TTL)
@@ -77,4 +104,3 @@ export class TelegramSessionService implements TelegramSessionStore {
     }
   }
 }
-
