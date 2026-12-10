@@ -13,6 +13,7 @@ import { Logger } from "@/Shared/adapter"
 import type { MemberAddress } from "../../domain/type/MemberAddress.type"
 
 export type RegisterMemberByTokenRequest = {
+  conversionDate: Date
   token: string
   fullName: string
   phone: string

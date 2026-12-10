@@ -17,6 +17,7 @@ import {
 import {
   type AuthenticatedRequest,
   CacheProviderService,
+  Can,
   PermissionMiddleware,
 } from "@/Shared/infrastructure"
 import { Logger } from "@/Shared/adapter"
@@ -149,7 +150,7 @@ export class IntegrationsController {
   }
 
   @Post("/telegram")
-  @Use([PermissionMiddleware])
+  @Use([PermissionMiddleware, Can("church", "upsert")])
   async connectTelegram(
     @Req() req: AuthenticatedRequest,
     @Res() res: ServerResponse

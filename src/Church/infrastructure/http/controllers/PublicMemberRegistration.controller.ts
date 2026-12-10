@@ -93,6 +93,9 @@ export class PublicMemberRegistrationController {
         phone,
         lgpdConsentAccepted,
         stagedProfilePhotoPath,
+        conversionDate: body.conversionDate
+          ? new Date(body.conversionDate)
+          : new Date(),
         email: body.email?.toString().trim(),
         dni: body.dni?.toString().trim(),
         birthdate,
