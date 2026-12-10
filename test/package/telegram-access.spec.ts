@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test"
-import { TelegramAccessService } from "@/package/telegram/services/TelegramAccess.service"
+import { TelegramAccessService } from "@/package/chatbot/services/TelegramAccess.service"
 import type { AuthorizationService } from "@/SecuritySystem/applications/rbac/AuthorizationService"
 import type { IUserRepository, User } from "@/SecuritySystem/domain"
-import type { TelegramActor } from "@/package/telegram/types/TelegramFlow.type"
+import type { TelegramActor } from "@/package/chatbot/types/TelegramFlow.type"
 
 const actor: TelegramActor = {
   churchId: "church-1",
@@ -58,7 +58,10 @@ const authorization = (
 
 describe("TelegramAccessService", () => {
   it("resolves a linked, active user to the current actor", async () => {
-    const service = new TelegramAccessService(users(linkedUser()), authorization([]))
+    const service = new TelegramAccessService(
+      users(linkedUser()),
+      authorization([])
+    )
 
     await expect(service.resolve("100", "100")).resolves.toEqual(actor)
   })
@@ -99,7 +102,7 @@ describe("TelegramAccessService", () => {
       } as unknown as Pick<AuthorizationService, "resolveAuthorization">
     )
 
-    await expect(service.can(actor, "REGISTER_PURCHASE")).resolves.toBe(true)
+    await expect(service.can(actor, "PURCHASE")).resolves.toBe(true)
     expect(consulted).toBe(false)
   })
 
@@ -109,8 +112,8 @@ describe("TelegramAccessService", () => {
       authorization(["purchases:manage"])
     )
 
-    await expect(service.can(actor, "REGISTER_PURCHASE")).resolves.toBe(true)
-    await expect(service.can(actor, "REGISTER_INCOME")).resolves.toBe(false)
+    await expect(service.can(actor, "PURCHASE")).resolves.toBe(true)
+    await expect(service.can(actor, "INCOME")).resolves.toBe(false)
   })
 
   it("rejects an actor whose chat no longer matches the linked account", async () => {
@@ -120,7 +123,7 @@ describe("TelegramAccessService", () => {
     )
 
     await expect(
-      service.can({ ...actor, chatId: "200" }, "REGISTER_PURCHASE")
+      service.can({ ...actor, chatId: "200" }, "PURCHASE")
     ).resolves.toBe(false)
   })
 
@@ -130,6 +133,6 @@ describe("TelegramAccessService", () => {
       authorization(["purchases:manage"])
     )
 
-    await expect(service.can(actor, "REGISTER_PURCHASE")).resolves.toBe(false)
+    await expect(service.can(actor, "PURCHASE")).resolves.toBe(false)
   })
 })

@@ -15,25 +15,25 @@ export type TelegramCatalogOptions = {
 const CATALOGS_OPTS: Record<TelegramLinkReplyLocale, TelegramCatalogOptions> = {
   "pt-BR": {
     options: [
-      { action: "REGISTER_PURCHASE", text: "🛒Registrar uma compra" },
-      { action: "REGISTER_INCOME", text: "💰Registrar receita" },
-      { action: "REGISTER_EXPENSE", text: "💸Registrar despesa" },
+      { action: "PURCHASE", text: "🛒Registrar uma compra" },
+      { action: "INCOME", text: "💰Registrar receita" },
+      { action: "EXPENSE", text: "💸Registrar despesa" },
       { action: "HELP", text: "❔ Ajuda" },
     ],
   },
   es: {
     options: [
-      { action: "REGISTER_PURCHASE", text: "🛒Registrar una compra" },
-      { action: "REGISTER_INCOME", text: "💰Registrar ingreso" },
-      { action: "REGISTER_EXPENSE", text: "💸Registrar gasto" },
+      { action: "PURCHASE", text: "🛒Registrar una compra" },
+      { action: "INCOME", text: "💰Registrar ingreso" },
+      { action: "EXPENSE", text: "💸Registrar gasto" },
       { action: "HELP", text: "❔ Ayuda" },
     ],
   },
   en: {
     options: [
-      { action: "REGISTER_PURCHASE", text: "🛒Register purchase" },
-      { action: "REGISTER_INCOME", text: "💰Register income" },
-      { action: "REGISTER_EXPENSE", text: "💸Register expense" },
+      { action: "PURCHASE", text: "🛒Register purchase" },
+      { action: "INCOME", text: "💰Register income" },
+      { action: "EXPENSE", text: "💸Register expense" },
       { action: "HELP", text: "❔ Help" },
     ],
   },

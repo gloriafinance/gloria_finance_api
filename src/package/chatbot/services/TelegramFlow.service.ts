@@ -63,12 +63,14 @@ export class TelegramFlowService {
       // The linked user language (member settings, then church) is the source of
       // truth. It is resolved on every update so a language change or a stale
       // session never keeps the conversation in the wrong language.
-      const lang =
-        (await this.language.resolve({
-          churchId: actor.churchId,
-          memberId: actor.memberId,
-        })) ?? event.lang
+      const { lang, country } = (await this.language.resolve({
+        churchId: actor.churchId,
+        memberId: actor.memberId,
+      })) ?? { lang: event.lang, country: "pt-BR" }
+
       if (session && session.lang !== lang) session.lang = lang
+      if (session && session.country !== country) session.country = country
+
       const text = telegramFlowText(lang)
       const menu = (message: string) =>
         this.bot.sendMainMenu({ chatId: actor.chatId, lang, message })
@@ -114,6 +116,7 @@ export class TelegramFlowService {
           sessionId: randomUUID(),
           action,
           lang,
+          country,
           revision: 0,
           stepIndex: 0,
           page: 0,

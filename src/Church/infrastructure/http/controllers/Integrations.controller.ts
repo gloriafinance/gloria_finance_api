@@ -30,7 +30,7 @@ import {
   SendWhatsappTextMessage,
   SetWhatsappCredentials,
 } from "@/Church/applications"
-import { GenerateTelegramConnectToken } from "@/package/telegram"
+import { GenerateTelegramConnectToken } from "@/package/chatbot"
 
 @Controller("/api/v1/integrations")
 export class IntegrationsController {

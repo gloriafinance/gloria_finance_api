@@ -112,20 +112,22 @@ export class TelegramAssistanceJob implements IJob {
       [session.churchId, session.userId, session.sessionId]
         .map(encodeURIComponent)
         .join(":")
+
     const existing = await cache.get(key)
     if (!existing) {
-      const attachments: { mimeType: string; data: string }[] = []
-      for (const file of session.data.attachments)
-        attachments.push(await bot.downloadFile(file))
+      const images: string[] = []
+
+      for (const file of session.data.attachments) {
+        const { mimeType, data } = await bot.downloadFile(file)
+        images.push("data:" + mimeType + ";base64," + data)
+      }
+
       const result: GloriaAssistanceResponse = await assistance.generate({
         requestId: session.sessionId,
-        action: session.action,
-        churchId: session.churchId,
-        userId: session.userId,
-        costCenterId: session.data.costCenterId,
-        availabilityAccountId: session.data.availabilityAccountId,
-        financialConceptId: session.data.financialConceptId,
-        attachments,
+        operationType: session.action,
+        lang: session.lang,
+        country: session.country,
+        images,
       })
       await cache.set(key, JSON.stringify(result), "EX", 172800)
     }

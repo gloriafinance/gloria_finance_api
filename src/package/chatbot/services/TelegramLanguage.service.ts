@@ -10,7 +10,9 @@ export interface TelegramLanguage {
    * Same resolution the app uses for the authenticated user: member settings
    * first, then the church configuration. Never the Telegram profile language.
    */
-  resolve(subject: TelegramLanguageSubject): Promise<string | undefined>
+  resolve(
+    subject: TelegramLanguageSubject
+  ): Promise<{ lang: string; country: string } | undefined>
 }
 
 export class TelegramLanguageService implements TelegramLanguage {
@@ -19,17 +21,29 @@ export class TelegramLanguageService implements TelegramLanguage {
     private readonly churches: IChurchRepository
   ) {}
 
-  async resolve(subject: TelegramLanguageSubject): Promise<string | undefined> {
+  async resolve(
+    subject: TelegramLanguageSubject
+  ): Promise<{ lang: string; country: string } | undefined> {
+    const church = await this.churches.one({ churchId: subject.churchId })
+    if (!church) return undefined
+
+    const { country, lang: churchLang } = church.toPrimitives()
+
     if (subject.memberId) {
       const member = await this.members.one({
         memberId: subject.memberId,
         "church.churchId": subject.churchId,
       })
       const lang = member?.getSettings()?.lang
-      if (lang) return lang
+      if (lang)
+        return {
+          lang,
+          country,
+        }
     }
 
-    const church = await this.churches.findById(subject.churchId)
-    return church?.getLang()
+    if (churchLang) return { lang: churchLang, country }
+
+    return undefined
   }
 }

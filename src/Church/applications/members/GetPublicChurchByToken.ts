@@ -4,6 +4,7 @@ export type PublicChurchInfoDTO = {
   churchId: string
   churchName: string
   country: string
+  lang: string
 }
 
 export class GetPublicChurchByToken {
@@ -22,6 +23,7 @@ export class GetPublicChurchByToken {
       churchId: church.getChurchId(),
       churchName: church.getName(),
       country: church.getCountry(),
+      lang: church.getLang() ?? "pt-BR",
     }
   }
 }

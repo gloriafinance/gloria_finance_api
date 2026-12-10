@@ -1,14 +1,13 @@
-export type TelegramAction =
-  "REGISTER_PURCHASE" | "REGISTER_INCOME" | "REGISTER_EXPENSE"
+export type TelegramAction = "PURCHASE" | "INCOME" | "EXPENSE"
 
 export type CatalogStep =
   "COST_CENTER" | "AVAILABILITY_ACCOUNT" | "FINANCIAL_CONCEPT"
 export type TelegramStep = CatalogStep | "ATTACHMENTS"
 
 export const TELEGRAM_FLOWS: Record<TelegramAction, readonly TelegramStep[]> = {
-  REGISTER_PURCHASE: ["COST_CENTER", "AVAILABILITY_ACCOUNT", "ATTACHMENTS"],
-  REGISTER_INCOME: ["FINANCIAL_CONCEPT", "AVAILABILITY_ACCOUNT", "ATTACHMENTS"],
-  REGISTER_EXPENSE: [
+  PURCHASE: ["COST_CENTER", "AVAILABILITY_ACCOUNT", "ATTACHMENTS"],
+  INCOME: ["FINANCIAL_CONCEPT", "AVAILABILITY_ACCOUNT", "ATTACHMENTS"],
+  EXPENSE: [
     "FINANCIAL_CONCEPT",
     "COST_CENTER",
     "AVAILABILITY_ACCOUNT",
@@ -17,9 +16,9 @@ export const TELEGRAM_FLOWS: Record<TelegramAction, readonly TelegramStep[]> = {
 }
 
 export const TELEGRAM_PERMISSIONS: Record<TelegramAction, string> = {
-  REGISTER_PURCHASE: "purchases:manage",
-  REGISTER_INCOME: "financial_records:create",
-  REGISTER_EXPENSE: "financial_records:create",
+  PURCHASE: "purchases:manage",
+  INCOME: "financial_records:create",
+  EXPENSE: "financial_records:create",
 }
 
 export type TelegramAttachment = {
@@ -54,6 +53,7 @@ export type TelegramSession = TelegramActor & {
   sessionId: string
   action: TelegramAction
   lang: string
+  country: string
   stepIndex: number
   revision: number
   page: number

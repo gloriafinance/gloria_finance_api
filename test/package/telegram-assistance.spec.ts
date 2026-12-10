@@ -3,15 +3,38 @@ import type Redis from "ioredis"
 import {
   TelegramAssistanceJob,
   type TelegramAssistanceDependencies,
-} from "@/package/telegram/jobs/TelegramAssistance.job"
-import { telegramFlowText } from "@/package/telegram/localization/TelegramFlow.localization"
+} from "@/package/chatbot/jobs/TelegramAssistance.job"
+import { telegramFlowText } from "@/package/chatbot/localization/TelegramFlow.localization"
 import type {
   CatalogStep,
+  TelegramAttachment,
   TelegramSession,
-} from "@/package/telegram/types/TelegramFlow.type"
+} from "@/package/chatbot/types/TelegramFlow.type"
 
-const RESULT_KEY =
-  "telegram:assistance:result:church-1:user-1:session-1"
+const RESULT_KEY = "telegram:assistance:result:church-1:user-1:session-1"
+
+const assistanceResult = {
+  status: "VALID" as const,
+  operationType: "PURCHASE" as const,
+  extraction: {
+    purchase: {
+      purchaseDate: "2026-01-10",
+      currency: "BRL",
+      items: [
+        {
+          name: "Toner",
+          quantity: "1",
+          price: "10.00",
+          discount: "0.00",
+          total: "10.00",
+        },
+      ],
+    },
+    charges: [],
+    tax: "0.00",
+    total: "10.00",
+  },
+}
 
 const session = (
   overrides: Partial<TelegramSession> = {}
@@ -21,8 +44,9 @@ const session = (
   chatId: "100",
   telegramUserId: "100",
   sessionId: "session-1",
-  action: "REGISTER_PURCHASE",
+  action: "PURCHASE",
   lang: "es",
+  country: "BR",
   stepIndex: 3,
   revision: 3,
   page: 0,
@@ -51,11 +75,11 @@ function fixture(
 ) {
   const messages: string[] = []
   const ids = { ...catalogIds, ...options.catalogIds }
-  const downloadFile = jest.fn(async () => ({
-    mimeType: "image/jpeg",
+  const downloadFile = jest.fn(async (file: TelegramAttachment) => ({
+    mimeType: file.mimeType,
     data: "BASE64",
   }))
-  const generate = jest.fn(async () => ({ payload: { amount: 10 } }))
+  const generate = jest.fn(async () => assistanceResult)
   const cache = {
     get: jest.fn(async () => options.cached ?? null),
     set: jest.fn(async () => "OK"),
@@ -72,9 +96,11 @@ function fixture(
     },
     access: { resolve: jest.fn(async () => undefined), can },
     catalogs: {
-      list: jest.fn(async (_churchId: string, _action: string, step: CatalogStep) => [
-        { id: ids[step], label: step },
-      ]),
+      list: jest.fn(
+        async (_churchId: string, _action: string, step: CatalogStep) => [
+          { id: ids[step], label: step },
+        ]
+      ),
     },
     assistance: { generate },
     cache: cache as unknown as Pick<Redis, "get" | "set">,
@@ -105,25 +131,56 @@ describe("TelegramAssistanceJob", () => {
     )
     expect(f.generate).toHaveBeenCalledWith({
       requestId: "session-1",
-      action: "REGISTER_PURCHASE",
-      churchId: "church-1",
-      userId: "user-1",
-      costCenterId: "cost-1",
-      availabilityAccountId: "account-1",
-      financialConceptId: undefined,
-      attachments: [{ mimeType: "image/jpeg", data: "BASE64" }],
+      operationType: "PURCHASE",
+      lang: "es",
+      country: "BR",
+      images: ["data:image/jpeg;base64,BASE64"],
     })
     expect(f.cache.set).toHaveBeenCalledWith(
       RESULT_KEY,
-      JSON.stringify({ payload: { amount: 10 } }),
+      JSON.stringify(assistanceResult),
       "EX",
       172800
     )
     expect(f.messages.at(-1)).toBe(telegramFlowText("es").generated)
   })
 
+  it("keeps the attachment order and MIME types in the Assistance request", async () => {
+    const f = fixture()
+
+    await f.job.handle(
+      session({
+        lang: "pt-BR",
+        country: "VE",
+        data: {
+          costCenterId: "cost-1",
+          availabilityAccountId: "account-1",
+          attachments: [
+            { fileId: "photo", mimeType: "image/png", messageId: 5 },
+            { fileId: "invoice", mimeType: "application/pdf", messageId: 6 },
+          ],
+        },
+      })
+    )
+
+    expect(f.downloadFile.mock.calls.map(([file]) => file.fileId)).toEqual([
+      "photo",
+      "invoice",
+    ])
+    expect(f.generate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        lang: "pt-BR",
+        country: "VE",
+        images: [
+          "data:image/png;base64,BASE64",
+          "data:application/pdf;base64,BASE64",
+        ],
+      })
+    )
+  })
+
   it("reuses a stored result without calling Assistance again", async () => {
-    const f = fixture({ cached: JSON.stringify({ payload: {} }) })
+    const f = fixture({ cached: JSON.stringify(assistanceResult) })
 
     await f.job.handle(session())
 

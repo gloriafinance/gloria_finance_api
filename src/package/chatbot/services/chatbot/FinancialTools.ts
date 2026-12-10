@@ -50,9 +50,9 @@ export class FinancialTools implements TelegramFinancialCatalogs {
           }))
       case "FINANCIAL_CONCEPT": {
         const type =
-          action === "REGISTER_INCOME"
+          action === "INCOME"
             ? ConceptType.INCOME
-            : action === "REGISTER_EXPENSE"
+            : action === "EXPENSE"
               ? ConceptType.OUTGO
               : ConceptType.PURCHASE
         return (

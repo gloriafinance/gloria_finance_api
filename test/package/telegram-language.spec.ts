@@ -1,6 +1,11 @@
 import { describe, expect, it } from "bun:test"
-import type { Church, IChurchRepository, IMemberRepository, Member } from "@/Church/domain"
-import { TelegramLanguageService } from "@/package/telegram/services/TelegramLanguage.service"
+import type {
+  Church,
+  IChurchRepository,
+  IMemberRepository,
+  Member,
+} from "@/Church/domain"
+import { TelegramLanguageService } from "@/package/chatbot/services/TelegramLanguage.service"
 
 const members = (
   member: Member | null,
@@ -13,9 +18,15 @@ const members = (
     },
   }) as unknown as IMemberRepository
 
-const churches = (church: Church | undefined): IChurchRepository =>
+const churches = (
+  church: Church | undefined,
+  filters: object[] = []
+): IChurchRepository =>
   ({
-    findById: async () => church,
+    one: async (filter: object) => {
+      filters.push(filter)
+      return church
+    },
   }) as unknown as IChurchRepository
 
 const buildMember = (lang?: string) =>
@@ -23,21 +34,21 @@ const buildMember = (lang?: string) =>
     getSettings: () => ({ lang }),
   }) as unknown as Member
 
-const buildChurch = (lang: string) =>
+const buildChurch = (lang: string, country = "BR") =>
   ({
-    getLang: () => lang,
+    toPrimitives: () => ({ lang, country }),
   }) as unknown as Church
 
 describe("TelegramLanguageService", () => {
   it("prefers the member language over the church language", async () => {
     const service = new TelegramLanguageService(
       members(buildMember("pt-BR")),
-      churches(buildChurch("es"))
+      churches(buildChurch("es", "AR"))
     )
 
     await expect(
       service.resolve({ churchId: "church-1", memberId: "member-1" })
-    ).resolves.toBe("pt-BR")
+    ).resolves.toEqual({ lang: "pt-BR", country: "AR" })
   })
 
   it("looks up the member inside the actor church", async () => {
@@ -54,15 +65,27 @@ describe("TelegramLanguageService", () => {
     ])
   })
 
+  it("looks up the actor church", async () => {
+    const filters: object[] = []
+    const service = new TelegramLanguageService(
+      members(null),
+      churches(buildChurch("pt-BR"), filters)
+    )
+
+    await service.resolve({ churchId: "church-1" })
+
+    expect(filters).toEqual([{ churchId: "church-1" }])
+  })
+
   it("falls back to the church when the member has no language", async () => {
     const service = new TelegramLanguageService(
       members(buildMember(undefined)),
-      churches(buildChurch("es"))
+      churches(buildChurch("es", "AR"))
     )
 
     await expect(
       service.resolve({ churchId: "church-1", memberId: "member-1" })
-    ).resolves.toBe("es")
+    ).resolves.toEqual({ lang: "es", country: "AR" })
   })
 
   it("uses the church language when the actor has no member", async () => {
@@ -71,19 +94,22 @@ describe("TelegramLanguageService", () => {
       churches(buildChurch("pt-BR"))
     )
 
-    await expect(service.resolve({ churchId: "church-1" })).resolves.toBe(
-      "pt-BR"
-    )
+    await expect(service.resolve({ churchId: "church-1" })).resolves.toEqual({
+      lang: "pt-BR",
+      country: "BR",
+    })
   })
 
-  it("returns undefined when neither the member nor the church resolves", async () => {
+  it("returns undefined when the church does not resolve", async () => {
+    const memberFilters: object[] = []
     const service = new TelegramLanguageService(
-      members(null),
+      members(buildMember("pt-BR"), memberFilters),
       churches(undefined)
     )
 
     await expect(
       service.resolve({ churchId: "church-1", memberId: "member-1" })
     ).resolves.toBeUndefined()
+    expect(memberFilters).toHaveLength(0)
   })
 })

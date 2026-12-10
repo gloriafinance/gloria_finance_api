@@ -33,7 +33,7 @@ jest.mock("@/Shared/helpers/domainResponse", () => ({
 }))
 
 import { IntegrationsController } from "@/Church/infrastructure/http/controllers/Integrations.controller"
-import { GenerateTelegramConnectToken } from "@/package/telegram"
+import { GenerateTelegramConnectToken } from "@/package/chatbot"
 import { HttpStatus } from "@/Shared/domain"
 import domainResponse from "@/Shared/helpers/domainResponse"
 

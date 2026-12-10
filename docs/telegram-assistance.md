@@ -65,20 +65,36 @@ Cuerpo JSON:
 ```json
 {
   "requestId": "session-uuid",
-  "action": "REGISTER_PURCHASE",
-  "churchId": "church-id",
-  "userId": "user-id",
-  "costCenterId": "center-id",
-  "availabilityAccountId": "account-id",
-  "attachments": [{ "mimeType": "image/jpeg", "data": "BASE64" }]
+  "operationType": "PURCHASE",
+  "lang": "pt-BR",
+  "country": "BR",
+  "images": ["data:image/jpeg;base64,BASE64"]
 }
 ```
 
-Respuesta JSON de ejemplo: `{"payload":{}}` (el esquema real del payload financiero
-está por definir). El cliente de ejemplo exige un objeto `payload` y lo almacena durante
-48 horas en
+`operationType` es la acción de la sesión (`PURCHASE`, `INCOME` o `EXPENSE`), `lang` y
+`country` salen de la resolución del idioma (miembro → iglesia), y cada `images[i]` es un
+data URL con el MIME real del comprobante, porque el contrato ya no envía el MIME en un
+campo aparte. El endpoint debe ser HTTPS completo, sin credenciales embebidas.
+
+Respuesta JSON de ejemplo:
+
+```json
+{
+  "status": "VALID",
+  "operationType": "PURCHASE",
+  "extraction": {
+    "purchase": { "purchaseDate": "2026-01-10", "currency": "BRL", "items": [] },
+    "charges": [],
+    "tax": "0.00",
+    "total": "0.00"
+  }
+}
+```
+
+El cliente de ejemplo acepta esa respuesta y la almacena durante 48 horas en
 `telegram:assistance:result:<encoded churchId>:<encoded userId>:<sessionId>`.
-No confía ni ejecuta el payload. Un consumidor futuro debe validar el DTO real de
+No confía ni ejecuta la extracción. Un consumidor futuro debe validar el DTO real de
 compra/registro financiero, resolver el financialConceptId de la compra dentro de la
 iglesia, validar el período y los permisos, almacenar los documentos de respaldo,
 confirmar y registrar la operación de forma idempotente. Assistance debe respetar

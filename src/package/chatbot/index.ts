@@ -6,7 +6,7 @@ export { TelegramChatBotService } from "./services/ChatBot.service"
 
 import type { IJob } from "@/package/queue/domain"
 import { Logger } from "@/Shared/adapter"
-import { TelegramChatBotService } from "@/package/telegram/services/ChatBot.service"
+import { TelegramChatBotService } from "@/package/chatbot/services/ChatBot.service"
 
 export class TelegramNotificationJob
   extends TelegramChatBotService

@@ -1,11 +1,11 @@
 import { describe, expect, it } from "bun:test"
 import type Redis from "ioredis"
-import { TelegramSessionService } from "@/package/telegram/services/TelegramSession.service"
-import type { TelegramSessionTransaction } from "@/package/telegram/services/TelegramSession.service"
+import { TelegramSessionService } from "@/package/chatbot/services/TelegramSession.service"
+import type { TelegramSessionTransaction } from "@/package/chatbot/services/TelegramSession.service"
 import type {
   TelegramActor,
   TelegramSession,
-} from "@/package/telegram/types/TelegramFlow.type"
+} from "@/package/chatbot/types/TelegramFlow.type"
 
 class FakeRedis {
   readonly values = new Map<string, string>()
@@ -59,8 +59,9 @@ const session = (
 ): TelegramSession => ({
   ...actor,
   sessionId: "session-1",
-  action: "REGISTER_PURCHASE",
+  action: "PURCHASE",
   lang: "es",
+  country: "BR",
   stepIndex: 0,
   revision: 0,
   page: 0,
@@ -92,7 +93,9 @@ describe("TelegramSessionService", () => {
     await service.run(actor, 1, handler)
 
     expect(runs).toBe(1)
-    expect(JSON.parse(redis.values.get(sessionKey)!).sessionId).toBe("session-1")
+    expect(JSON.parse(redis.values.get(sessionKey)!).sessionId).toBe(
+      "session-1"
+    )
     expect(redis.values.has(sessionKey + ":update:1")).toBe(true)
   })
 
@@ -100,9 +103,7 @@ describe("TelegramSessionService", () => {
     const { service } = build()
     let loaded: TelegramSession | undefined
 
-    await service.run(actor, 1, (transaction) =>
-      transaction.save(session())
-    )
+    await service.run(actor, 1, (transaction) => transaction.save(session()))
     await service.run(actor, 2, async (transaction) => {
       loaded = await transaction.read()
     })
@@ -113,9 +114,7 @@ describe("TelegramSessionService", () => {
   it("clears the stored session", async () => {
     const { redis, service } = build()
 
-    await service.run(actor, 1, (transaction) =>
-      transaction.save(session())
-    )
+    await service.run(actor, 1, (transaction) => transaction.save(session()))
     await service.run(actor, 2, (transaction) => transaction.clear())
 
     expect(redis.values.has(sessionKey)).toBe(false)
@@ -125,9 +124,9 @@ describe("TelegramSessionService", () => {
     const { redis, service } = build()
     redis.values.set(lockKey, "another-update")
 
-    await expect(
-      service.run(actor, 1, async () => undefined)
-    ).rejects.toThrow("Telegram session is busy")
+    await expect(service.run(actor, 1, async () => undefined)).rejects.toThrow(
+      "Telegram session is busy"
+    )
   })
 
   it("releases the lock and the update marker after a failure", async () => {

@@ -16,14 +16,14 @@ import {
   getTelegramReplyCatalog,
   LinkTelegramAccount,
   TelegramChatBotService,
-} from "@/package/telegram"
+} from "@/package/chatbot"
 
 import {
   toTelegramEvent,
   type TelegramUpdate,
-} from "@/package/telegram/types/TelegramUpdate.type"
-import { getTelegramFlow } from "@/package/telegram/services/TelegramFlow.factory"
-import type { TelegramFlowService } from "@/package/telegram/services/TelegramFlow.service"
+} from "@/package/chatbot/types/TelegramUpdate.type"
+import { getTelegramFlow } from "@/package/chatbot/services/TelegramFlow.factory"
+import type { TelegramFlowService } from "@/package/chatbot/services/TelegramFlow.service"
 
 type TelegramAccountLinker = Pick<LinkTelegramAccount, "execute">
 

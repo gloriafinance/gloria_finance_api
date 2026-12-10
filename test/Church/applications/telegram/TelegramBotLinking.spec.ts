@@ -1,8 +1,8 @@
 import {
   GenerateTelegramConnectToken,
   LinkTelegramAccount,
-} from "@/package/telegram"
-import { buildTelegramLinkCacheKey } from "@/package/telegram/TelegramLinkCache.ts"
+} from "@/package/chatbot"
+import { buildTelegramLinkCacheKey } from "@/package/chatbot/TelegramLinkCache.ts"
 import { TelegramAlreadyConnected } from "@/Church/domain"
 import {
   type IUserRepository,

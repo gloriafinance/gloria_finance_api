@@ -7,9 +7,9 @@ import {
   it,
   jest,
 } from "bun:test"
-import { TelegramChatBotService } from "@/package/telegram/services/ChatBot.service"
-import { getTelegramMainMenuOptions } from "@/package/telegram/localization/TelegramLinkReply.localization"
-import { MAX_ATTACHMENT_BYTES } from "@/package/telegram/types/TelegramFlow.type"
+import { TelegramChatBotService } from "@/package/chatbot/services/ChatBot.service"
+import { getTelegramMainMenuOptions } from "@/package/chatbot/localization/TelegramLinkReply.localization"
+import { MAX_ATTACHMENT_BYTES } from "@/package/chatbot/types/TelegramFlow.type"
 
 const ORIGINAL_TOKEN = process.env.TELEGRAM_BOT_TOKEN
 
@@ -21,7 +21,10 @@ const sendMessageResponse = () =>
 
 const getFileResponse = (filePath: string, fileSize?: number) =>
   new Response(
-    JSON.stringify({ ok: true, result: { file_path: filePath, file_size: fileSize } }),
+    JSON.stringify({
+      ok: true,
+      result: { file_path: filePath, file_size: fileSize },
+    }),
     { status: 200 }
   )
 
@@ -102,7 +105,9 @@ describe("TelegramChatBotService", () => {
 
   it("downloads an attachment and returns its verified base64 content", async () => {
     fetchMock
-      .mockResolvedValueOnce(getFileResponse("photos/file_1.jpg", JPEG.byteLength))
+      .mockResolvedValueOnce(
+        getFileResponse("photos/file_1.jpg", JPEG.byteLength)
+      )
       .mockResolvedValueOnce(new Response(JPEG, { status: 200 }))
 
     const result = await new TelegramChatBotService().downloadFile({
