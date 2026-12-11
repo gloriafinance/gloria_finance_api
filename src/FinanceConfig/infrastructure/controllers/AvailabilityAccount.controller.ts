@@ -90,6 +90,7 @@ export class AvailabilityAccountController {
         accountType: request.accountType,
         symbol: request.symbol,
         source: request.source,
+        balance: request.balance,
       })
 
       res.status(HttpStatus.CREATED).send({
