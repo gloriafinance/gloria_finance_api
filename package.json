@@ -1,6 +1,6 @@
 {
   "name": "church_financial_api",
-  "version": "2.23.4",
+  "version": "2.23.5",
   "description": "API Church Financial System",
   "main": "dist/app.js",
   "scripts": {

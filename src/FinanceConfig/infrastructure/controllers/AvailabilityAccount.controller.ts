@@ -152,7 +152,7 @@ export class AvailabilityAccountController {
                 "availabilityAccount.availabilityAccountId": accountId,
               })
 
-            return financialMovement !== undefined
+            return financialMovement !== null
           },
         },
         {
@@ -163,7 +163,7 @@ export class AvailabilityAccountController {
                 "availabilityAccount.availabilityAccountId": accountId,
               })
 
-            return bankStatement !== undefined
+            return bankStatement !== null
           },
         }
       ).execute({
