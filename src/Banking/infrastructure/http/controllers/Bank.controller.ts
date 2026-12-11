@@ -46,7 +46,7 @@ export class BankController {
     @Res() res: ServerResponse
   ) {
     try {
-      await new CreateOrUpdateBank(
+      const bank = await new CreateOrUpdateBank(
         BankMongoRepository.getInstance(),
         ChurchMongoRepository.getInstance()
       ).execute(request)
@@ -54,9 +54,13 @@ export class BankController {
       if (!request.bankId) {
         res.status(HttpStatus.CREATED).send({
           message: "Registered bank",
+          bankId: bank.getBankId(),
         })
       } else {
-        res.status(HttpStatus.OK).send({ message: "Updated bank" })
+        res.status(HttpStatus.OK).send({
+          message: "Updated bank",
+          bankId: bank.getBankId(),
+        })
       }
     } catch (e) {
       domainResponse(e, res)
