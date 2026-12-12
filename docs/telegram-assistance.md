@@ -13,8 +13,7 @@ financiero.
 - Configurar `GLORIA_ASSISTANCE_URL` (endpoint HTTPS completo).
 - El token de identidad de Google se obtiene con Application Default Credentials
   (cuenta de servicio en Cloud Run; `gcloud auth application-default login` en local).
-  La audiencia es el origen del endpoint; se puede fijar con
-  `GLORIA_ASSISTANCE_AUDIENCE` cuando el servicio usa un dominio personalizado.
+  La audiencia del token es el endpoint configurado en `GLORIA_ASSISTANCE_URL`.
 - Configurar `GLORIA_ASSISTANCE_PROVIDER`, `GLORIA_ASSISTANCE_MODEL` y
   `GLORIA_ASSISTANCE_REASONING_EFFORT`. Glória Finance elige esa combinación por
   petición; no existen valores por defecto silenciosos.

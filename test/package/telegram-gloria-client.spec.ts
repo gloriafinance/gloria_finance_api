@@ -81,18 +81,12 @@ describe("GloriaAssistanceClient", () => {
     })
   })
 
-  it("requests the token for the endpoint origin by default", async () => {
+  it("requests the identity token for the configured endpoint", async () => {
     await new GloriaAssistanceClient(options()).generate(request)
 
-    expect(getInstance).toHaveBeenCalledWith("https://assistance.test")
-  })
-
-  it("uses the configured audience when present", async () => {
-    await new GloriaAssistanceClient(
-      options({ audience: "https://assistance-audience.test" })
-    ).generate(request)
-
-    expect(getInstance).toHaveBeenCalledWith("https://assistance-audience.test")
+    expect(getInstance).toHaveBeenCalledWith(
+      "https://assistance.test/v1/extractions"
+    )
   })
 
   it("rejects a non-HTTPS endpoint without calling GCP or the network", async () => {

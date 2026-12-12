@@ -53,8 +53,6 @@ export type GloriaAssistanceClientOptions = {
   provider?: string
   model?: string
   reasoningEffort?: string
-  /** Audience of the Google identity token. Defaults to the endpoint origin. */
-  audience?: string
 }
 
 const STATUSES: readonly GloriaAssistanceStatus[] = [
@@ -69,7 +67,6 @@ export class GloriaAssistanceClient {
   private readonly provider?: string
   private readonly model?: string
   private readonly reasoningEffort?: string
-  private readonly audience?: string
 
   constructor(options: GloriaAssistanceClientOptions = {}) {
     this.endpoint = options.endpoint ?? process.env.GLORIA_ASSISTANCE_URL
@@ -77,7 +74,6 @@ export class GloriaAssistanceClient {
     this.model = options.model ?? process.env.GLORIA_ASSISTANCE_MODEL
     this.reasoningEffort =
       options.reasoningEffort ?? process.env.GLORIA_ASSISTANCE_REASONING_EFFORT
-    this.audience = options.audience ?? process.env.GLORIA_ASSISTANCE_AUDIENCE
   }
 
   async generate(
@@ -99,8 +95,7 @@ export class GloriaAssistanceClient {
     if (url.protocol !== "https:" || url.username || url.password)
       throw new Error("Gloria Assistance requires a valid HTTPS endpoint")
 
-    const audience = this.audience?.trim() || url.origin
-    const token = await GCPAuthService.getInstance(audience).getToken()
+    const token = await GCPAuthService.getInstance(endpoint.trim()).getToken()
     if (!token)
       throw new Error("Gloria Assistance identity token is not available")
 
