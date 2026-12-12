@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test"
 import {
   GloriaAssistanceClient,
+  type GloriaAssistanceClientOptions,
   type GloriaAssistanceRequest,
 } from "@/package/chatbot/services/GloriaAssistance.client"
 
@@ -24,14 +25,16 @@ const responseBody = {
   issues: [],
 }
 
-const client = () =>
-  new GloriaAssistanceClient(
-    "https://assistance.test/v1/extractions",
-    "token",
-    "deepseek",
-    "deepseek-flash",
-    "high"
-  )
+const options = (
+  overrides: Partial<GloriaAssistanceClientOptions> = {}
+): GloriaAssistanceClientOptions => ({
+  endpoint: "https://assistance.test/v1/extractions",
+  provider: "deepseek",
+  model: "deepseek-flash",
+  reasoningEffort: "high",
+  tokenProvider: async () => "token",
+  ...overrides,
+})
 
 describe("GloriaAssistanceClient", () => {
   let fetchMock: ReturnType<typeof jest.spyOn>
@@ -48,8 +51,8 @@ describe("GloriaAssistanceClient", () => {
     jest.restoreAllMocks()
   })
 
-  it("sends the exact contract with provider, model and reasoning effort", async () => {
-    await client().generate(request)
+  it("sends the exact contract with a GCP identity token", async () => {
+    await new GloriaAssistanceClient(options()).generate(request)
 
     const [url, init] = fetchMock.mock.calls[0]!
     expect(String(url)).toBe("https://assistance.test/v1/extractions")
@@ -71,51 +74,83 @@ describe("GloriaAssistanceClient", () => {
     })
   })
 
-  it("rejects a non-HTTPS endpoint without calling the network", async () => {
-    const insecure = new GloriaAssistanceClient(
-      "http://assistance.test/v1/extractions",
-      "token",
-      "deepseek",
-      "deepseek-flash",
-      "high"
+  it("requests the token for the endpoint origin by default", async () => {
+    const tokenProvider = jest.fn(async () => "token")
+
+    await new GloriaAssistanceClient(options({ tokenProvider })).generate(
+      request
     )
 
-    await expect(insecure.generate(request)).rejects.toThrow("HTTPS")
+    expect(tokenProvider).toHaveBeenCalledWith("https://assistance.test")
+  })
+
+  it("uses the configured audience when present", async () => {
+    const tokenProvider = jest.fn(async () => "token")
+
+    await new GloriaAssistanceClient(
+      options({
+        audience: "https://assistance-audience.test",
+        tokenProvider,
+      })
+    ).generate(request)
+
+    expect(tokenProvider).toHaveBeenCalledWith(
+      "https://assistance-audience.test"
+    )
+  })
+
+  it("rejects a non-HTTPS endpoint without calling the network or the token provider", async () => {
+    const tokenProvider = jest.fn(async () => "token")
+    const client = new GloriaAssistanceClient(
+      options({
+        endpoint: "http://assistance.test/v1/extractions",
+        tokenProvider,
+      })
+    )
+
+    await expect(client.generate(request)).rejects.toThrow("HTTPS")
+    expect(tokenProvider).not.toHaveBeenCalled()
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it("rejects a malformed endpoint without calling the network", async () => {
-    const malformed = new GloriaAssistanceClient(
-      "not a url",
-      "token",
-      "deepseek",
-      "deepseek-flash",
-      "high"
+    const client = new GloriaAssistanceClient(
+      options({ endpoint: "not a url" })
     )
 
-    await expect(malformed.generate(request)).rejects.toThrow("HTTPS")
+    await expect(client.generate(request)).rejects.toThrow("HTTPS")
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it("fails fast when the provider configuration is missing", async () => {
-    const unconfigured = new GloriaAssistanceClient(
-      "https://assistance.test/v1/extractions",
-      "token",
-      "",
-      "deepseek-flash",
-      "high"
+    const client = new GloriaAssistanceClient(options({ provider: "" }))
+
+    await expect(client.generate(request)).rejects.toThrow("not configured")
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("fails when the endpoint is not configured", async () => {
+    const client = new GloriaAssistanceClient(options({ endpoint: "" }))
+
+    await expect(client.generate(request)).rejects.toThrow("not configured")
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("fails when the identity token is not available", async () => {
+    const client = new GloriaAssistanceClient(
+      options({ tokenProvider: async () => "" })
     )
 
-    await expect(unconfigured.generate(request)).rejects.toThrow(
-      "not configured"
-    )
+    await expect(client.generate(request)).rejects.toThrow("identity token")
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it("rejects an HTTP error", async () => {
     fetchMock.mockResolvedValueOnce(new Response("{}", { status: 400 }))
 
-    await expect(client().generate(request)).rejects.toThrow("HTTP 400")
+    await expect(
+      new GloriaAssistanceClient(options()).generate(request)
+    ).rejects.toThrow("HTTP 400")
   })
 
   it("rejects a response with an unknown status", async () => {
@@ -123,7 +158,9 @@ describe("GloriaAssistanceClient", () => {
       new Response(JSON.stringify({ status: "UNKNOWN" }), { status: 200 })
     )
 
-    await expect(client().generate(request)).rejects.toThrow("invalid response")
+    await expect(
+      new GloriaAssistanceClient(options()).generate(request)
+    ).rejects.toThrow("invalid response")
   })
 
   it("rejects a response that is not valid JSON", async () => {
@@ -131,6 +168,8 @@ describe("GloriaAssistanceClient", () => {
       new Response("<!doctype html>", { status: 200 })
     )
 
-    await expect(client().generate(request)).rejects.toThrow("invalid response")
+    await expect(
+      new GloriaAssistanceClient(options()).generate(request)
+    ).rejects.toThrow("invalid response")
   })
 })

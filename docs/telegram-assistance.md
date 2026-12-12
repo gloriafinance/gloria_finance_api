@@ -10,8 +10,11 @@ financiero.
 - Permitir las actualizaciones de Telegram `message` y `callback_query`.
 - Redis es obligatorio para las sesiones de conversación, incluso cuando
   `CACHE_DRIVER=memory`.
-- Configurar `GLORIA_ASSISTANCE_URL` (endpoint HTTPS completo) y
-  `GLORIA_ASSISTANCE_TOKEN`.
+- Configurar `GLORIA_ASSISTANCE_URL` (endpoint HTTPS completo).
+- El token de identidad de Google se obtiene con Application Default Credentials
+  (cuenta de servicio en Cloud Run; `gcloud auth application-default login` en local).
+  La audiencia es el origen del endpoint; se puede fijar con
+  `GLORIA_ASSISTANCE_AUDIENCE` cuando el servicio usa un dominio personalizado.
 - Configurar `GLORIA_ASSISTANCE_PROVIDER`, `GLORIA_ASSISTANCE_MODEL` y
   `GLORIA_ASSISTANCE_REASONING_EFFORT`. Glória Finance elige esa combinación por
   petición; no existen valores por defecto silenciosos.
@@ -68,9 +71,10 @@ apropiadas para producción; Redis no es un libro contable.
 ## Contrato de Assistance
 
 POST a `GLORIA_ASSISTANCE_URL` (`/v1/extractions`), `Content-Type: application/json`;
-`Authorization: Bearer` e `Idempotency-Key = requestId`. El servicio Go del MVP todavía
-no valida autenticación ni idempotencia; estas cabeceras se envían como convención del
-consumidor.
+`Authorization: Bearer <ID token de Google>` e `Idempotency-Key = requestId`. En Cloud
+Run, IAM valida el token antes de llegar al handler Go; el handler no lo verifica. El
+cliente obtiene el token con `GoogleAuth.getIdTokenClient` (Application Default
+Credentials) y lo cachea 50 minutos por audiencia.
 
 Cuerpo JSON:
 

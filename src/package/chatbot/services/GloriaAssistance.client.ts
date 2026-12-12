@@ -1,3 +1,4 @@
+import { GCPAuthService } from "@/package/gcp/infrastructure/GCPAuth.service"
 import type { AssistanceCountry, AssistanceLocale } from "./AssistanceContract"
 
 export type GloriaAssistanceFinancialConcept = {
@@ -47,6 +48,20 @@ export type GloriaAssistanceResponse = {
   issues: GloriaAssistanceIssue[]
 }
 
+export type GloriaAssistanceTokenProvider = (
+  audience: string
+) => Promise<string>
+
+export type GloriaAssistanceClientOptions = {
+  endpoint?: string
+  provider?: string
+  model?: string
+  reasoningEffort?: string
+  /** Audience of the Google identity token. Defaults to the endpoint origin. */
+  audience?: string
+  tokenProvider?: GloriaAssistanceTokenProvider
+}
+
 const STATUSES: readonly GloriaAssistanceStatus[] = [
   "VALID",
   "INVALID",
@@ -54,22 +69,32 @@ const STATUSES: readonly GloriaAssistanceStatus[] = [
   "REVIEW_REQUIRED",
 ]
 
+const defaultTokenProvider: GloriaAssistanceTokenProvider = (audience) =>
+  GCPAuthService.getInstance(audience).getToken()
+
 export class GloriaAssistanceClient {
-  constructor(
-    private readonly endpoint = process.env.GLORIA_ASSISTANCE_URL,
-    private readonly token = process.env.GLORIA_ASSISTANCE_TOKEN,
-    private readonly provider = process.env.GLORIA_ASSISTANCE_PROVIDER,
-    private readonly model = process.env.GLORIA_ASSISTANCE_MODEL,
-    private readonly reasoningEffort = process.env
-      .GLORIA_ASSISTANCE_REASONING_EFFORT
-  ) {}
+  private readonly endpoint?: string
+  private readonly provider?: string
+  private readonly model?: string
+  private readonly reasoningEffort?: string
+  private readonly audience?: string
+  private readonly tokenProvider: GloriaAssistanceTokenProvider
+
+  constructor(options: GloriaAssistanceClientOptions = {}) {
+    this.endpoint = options.endpoint ?? process.env.GLORIA_ASSISTANCE_URL
+    this.provider = options.provider ?? process.env.GLORIA_ASSISTANCE_PROVIDER
+    this.model = options.model ?? process.env.GLORIA_ASSISTANCE_MODEL
+    this.reasoningEffort =
+      options.reasoningEffort ?? process.env.GLORIA_ASSISTANCE_REASONING_EFFORT
+    this.audience = options.audience ?? process.env.GLORIA_ASSISTANCE_AUDIENCE
+    this.tokenProvider = options.tokenProvider ?? defaultTokenProvider
+  }
 
   async generate(
     request: GloriaAssistanceRequest
   ): Promise<GloriaAssistanceResponse> {
-    const { endpoint, token, provider, model, reasoningEffort } = this
-    if (!endpoint || !token)
-      throw new Error("Gloria Assistance is not configured")
+    const { endpoint, provider, model, reasoningEffort } = this
+    if (!endpoint) throw new Error("Gloria Assistance is not configured")
     if (!provider || !model || !reasoningEffort)
       throw new Error(
         "Gloria Assistance provider/model/reasoning effort is not configured"
@@ -83,6 +108,11 @@ export class GloriaAssistanceClient {
     }
     if (url.protocol !== "https:" || url.username || url.password)
       throw new Error("Gloria Assistance requires a valid HTTPS endpoint")
+
+    const audience = this.audience?.trim() || url.origin
+    const token = await this.tokenProvider(audience)
+    if (!token)
+      throw new Error("Gloria Assistance identity token is not available")
 
     let response: Response
     try {
