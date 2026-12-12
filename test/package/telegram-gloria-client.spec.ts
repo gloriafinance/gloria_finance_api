@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test"
+import { GCPAuthService } from "@/package/gcp/infrastructure/GCPAuth.service"
 import {
   GloriaAssistanceClient,
   type GloriaAssistanceClientOptions,
@@ -32,14 +33,20 @@ const options = (
   provider: "deepseek",
   model: "deepseek-flash",
   reasoningEffort: "high",
-  tokenProvider: async () => "token",
   ...overrides,
 })
 
+const identity = (token: string) =>
+  ({ getToken: async () => token }) as unknown as GCPAuthService
+
 describe("GloriaAssistanceClient", () => {
   let fetchMock: ReturnType<typeof jest.spyOn>
+  let getInstance: ReturnType<typeof jest.spyOn>
 
   beforeEach(() => {
+    getInstance = jest
+      .spyOn(GCPAuthService, "getInstance")
+      .mockReturnValue(identity("token"))
     fetchMock = jest
       .spyOn(globalThis, "fetch")
       .mockResolvedValue(
@@ -75,50 +82,36 @@ describe("GloriaAssistanceClient", () => {
   })
 
   it("requests the token for the endpoint origin by default", async () => {
-    const tokenProvider = jest.fn(async () => "token")
+    await new GloriaAssistanceClient(options()).generate(request)
 
-    await new GloriaAssistanceClient(options({ tokenProvider })).generate(
-      request
-    )
-
-    expect(tokenProvider).toHaveBeenCalledWith("https://assistance.test")
+    expect(getInstance).toHaveBeenCalledWith("https://assistance.test")
   })
 
   it("uses the configured audience when present", async () => {
-    const tokenProvider = jest.fn(async () => "token")
-
     await new GloriaAssistanceClient(
-      options({
-        audience: "https://assistance-audience.test",
-        tokenProvider,
-      })
+      options({ audience: "https://assistance-audience.test" })
     ).generate(request)
 
-    expect(tokenProvider).toHaveBeenCalledWith(
-      "https://assistance-audience.test"
-    )
+    expect(getInstance).toHaveBeenCalledWith("https://assistance-audience.test")
   })
 
-  it("rejects a non-HTTPS endpoint without calling the network or the token provider", async () => {
-    const tokenProvider = jest.fn(async () => "token")
+  it("rejects a non-HTTPS endpoint without calling GCP or the network", async () => {
     const client = new GloriaAssistanceClient(
-      options({
-        endpoint: "http://assistance.test/v1/extractions",
-        tokenProvider,
-      })
+      options({ endpoint: "http://assistance.test/v1/extractions" })
     )
 
     await expect(client.generate(request)).rejects.toThrow("HTTPS")
-    expect(tokenProvider).not.toHaveBeenCalled()
+    expect(getInstance).not.toHaveBeenCalled()
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it("rejects a malformed endpoint without calling the network", async () => {
+  it("rejects a malformed endpoint without calling GCP or the network", async () => {
     const client = new GloriaAssistanceClient(
       options({ endpoint: "not a url" })
     )
 
     await expect(client.generate(request)).rejects.toThrow("HTTPS")
+    expect(getInstance).not.toHaveBeenCalled()
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
@@ -137,9 +130,8 @@ describe("GloriaAssistanceClient", () => {
   })
 
   it("fails when the identity token is not available", async () => {
-    const client = new GloriaAssistanceClient(
-      options({ tokenProvider: async () => "" })
-    )
+    getInstance.mockReturnValue(identity(""))
+    const client = new GloriaAssistanceClient(options())
 
     await expect(client.generate(request)).rejects.toThrow("identity token")
     expect(fetchMock).not.toHaveBeenCalled()
