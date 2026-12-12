@@ -1,48 +1,103 @@
+import { GCPAuthService } from "@/package/gcp/infrastructure/GCPAuth.service"
+import type { AssistanceCountry, AssistanceLocale } from "./AssistanceContract"
+
+export type GloriaAssistanceFinancialConcept = {
+  financialConceptId: string
+  name: string
+}
+
 export type GloriaAssistanceRequest = {
   requestId: string
-  operationType: "PURCHASE" | "INCOME" | "EXPENSE"
-  lang: string
-  country: string
+  operationType: "PURCHASE"
+  lang: AssistanceLocale
+  country: AssistanceCountry
+  description: string
+  financialConcepts: GloriaAssistanceFinancialConcept[]
   images: string[]
 }
 
-export type GloriaAssistanceResponse = {
-  status: "VALID" | "INVALID" | "INCOMPLETE" | "REVIEW_REQUIRED"
-  operationType: "PURCHASE" | "INCOME" | "EXPENSE"
-  extraction: {
-    purchase: {
-      purchaseDate: string
-      currency: string
-      items: {
-        name: string
-        quantity: string
-        price: string
-        discount: string
-        total: string
-      }[]
-    }
-    charges: { description: string; amount: string }[]
-    tax: string
-    total: string
-  }
+export type GloriaAssistanceStatus =
+  "VALID" | "INVALID" | "INCOMPLETE" | "REVIEW_REQUIRED"
+
+export type GloriaAssistancePurchaseItem = {
+  name: string | null
+  quantity: string
+  price: string
+  total: string
 }
 
-// Example contract only. This client does not create a financial entry.
+export type GloriaAssistancePurchase = {
+  purchaseDate: string | null
+  currency: string | null
+  total: string
+  tax: string
+  items: GloriaAssistancePurchaseItem[]
+}
+
+export type GloriaAssistanceIssue = {
+  code: string
+  field: string
+  message: string
+}
+
+export type GloriaAssistanceResponse = {
+  requestId: string
+  operationType: "PURCHASE"
+  status: GloriaAssistanceStatus
+  purchase: GloriaAssistancePurchase | null
+  issues: GloriaAssistanceIssue[]
+}
+
+export type GloriaAssistanceClientOptions = {
+  endpoint?: string
+  provider?: string
+  model?: string
+  reasoningEffort?: string
+}
+
+const STATUSES: readonly GloriaAssistanceStatus[] = [
+  "VALID",
+  "INVALID",
+  "INCOMPLETE",
+  "REVIEW_REQUIRED",
+]
+
 export class GloriaAssistanceClient {
-  constructor(
-    private readonly endpoint = process.env.GLORIA_ASSISTANCE_URL,
-    private readonly token = process.env.GLORIA_ASSISTANCE_TOKEN
-  ) {}
+  private readonly endpoint?: string
+  private readonly provider?: string
+  private readonly model?: string
+  private readonly reasoningEffort?: string
+
+  constructor(options: GloriaAssistanceClientOptions = {}) {
+    this.endpoint = options.endpoint ?? process.env.GLORIA_ASSISTANCE_URL
+    this.provider = options.provider ?? process.env.GLORIA_ASSISTANCE_PROVIDER
+    this.model = options.model ?? process.env.GLORIA_ASSISTANCE_MODEL
+    this.reasoningEffort =
+      options.reasoningEffort ?? process.env.GLORIA_ASSISTANCE_REASONING_EFFORT
+  }
 
   async generate(
     request: GloriaAssistanceRequest
   ): Promise<GloriaAssistanceResponse> {
-    if (!this.endpoint || !this.token)
-      throw new Error("Gloria Assistance is not configured")
+    const { endpoint, provider, model, reasoningEffort } = this
+    if (!endpoint) throw new Error("Gloria Assistance is not configured")
+    if (!provider || !model || !reasoningEffort)
+      throw new Error(
+        "Gloria Assistance provider/model/reasoning effort is not configured"
+      )
 
-    const url = new URL(this.endpoint)
+    let url: URL
+    try {
+      url = new URL(endpoint)
+    } catch {
+      throw new Error("Gloria Assistance requires a valid HTTPS endpoint")
+    }
     if (url.protocol !== "https:" || url.username || url.password)
       throw new Error("Gloria Assistance requires a valid HTTPS endpoint")
+
+    const token = await GCPAuthService.getInstance(endpoint.trim()).getToken()
+    if (!token)
+      throw new Error("Gloria Assistance identity token is not available")
 
     let response: Response
     try {
@@ -50,10 +105,20 @@ export class GloriaAssistanceClient {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: "Bearer " + this.token,
+          Authorization: "Bearer " + token,
           "Idempotency-Key": request.requestId,
         },
-        body: JSON.stringify(request),
+        body: JSON.stringify({
+          operationType: request.operationType,
+          provider,
+          model,
+          reasoningEffort,
+          lang: request.lang,
+          country: request.country,
+          description: request.description,
+          financialConcepts: request.financialConcepts,
+          images: request.images,
+        }),
         signal: AbortSignal.timeout(60_000),
       })
     } catch {
@@ -62,8 +127,23 @@ export class GloriaAssistanceClient {
 
     if (!response.ok)
       throw new Error("Gloria Assistance HTTP " + response.status)
-    const data = (await response.json()) as GloriaAssistanceResponse
+    return this.parseResponse(response)
+  }
 
-    return data
+  private async parseResponse(
+    response: Response
+  ): Promise<GloriaAssistanceResponse> {
+    let data: unknown
+    try {
+      data = await response.json()
+    } catch {
+      throw new Error("Gloria Assistance invalid response")
+    }
+    if (!data || typeof data !== "object")
+      throw new Error("Gloria Assistance invalid response")
+    const status = (data as { status?: unknown }).status
+    if (!STATUSES.includes(status as GloriaAssistanceStatus))
+      throw new Error("Gloria Assistance invalid response")
+    return data as GloriaAssistanceResponse
   }
 }

@@ -11,29 +11,27 @@ import type {
   TelegramSession,
 } from "@/package/chatbot/types/TelegramFlow.type"
 
-const RESULT_KEY = "telegram:assistance:result:church-1:user-1:session-1"
+const RESULT_KEY = "telegram:assistance:result:v2:church-1:user-1:session-1"
 
 const assistanceResult = {
-  status: "VALID" as const,
+  requestId: "session-1",
   operationType: "PURCHASE" as const,
-  extraction: {
-    purchase: {
-      purchaseDate: "2026-01-10",
-      currency: "BRL",
-      items: [
-        {
-          name: "Toner",
-          quantity: "1",
-          price: "10.00",
-          discount: "0.00",
-          total: "10.00",
-        },
-      ],
-    },
-    charges: [],
-    tax: "0.00",
+  status: "VALID" as const,
+  purchase: {
+    purchaseDate: "2026-01-10",
+    currency: "BRL",
     total: "10.00",
+    tax: "0.00",
+    items: [
+      {
+        name: "Toner",
+        quantity: "1",
+        price: "10.00",
+        total: "10.00",
+      },
+    ],
   },
+  issues: [],
 }
 
 const session = (
@@ -55,26 +53,29 @@ const session = (
   data: {
     costCenterId: "cost-1",
     availabilityAccountId: "account-1",
+    description: "Compra de toner",
     attachments: [{ fileId: "file-1", mimeType: "image/jpeg", messageId: 5 }],
   },
   ...overrides,
 })
 
-const catalogIds: Record<CatalogStep, string> = {
-  COST_CENTER: "cost-1",
-  AVAILABILITY_ACCOUNT: "account-1",
-  FINANCIAL_CONCEPT: "concept-1",
-}
+const defaultConcepts = [{ id: "concept-1", label: "Compra operativa" }]
 
 function fixture(
   options: {
     allowed?: boolean
     catalogIds?: Partial<Record<CatalogStep, string>>
     cached?: string | null
+    concepts?: typeof defaultConcepts
   } = {}
 ) {
   const messages: string[] = []
-  const ids = { ...catalogIds, ...options.catalogIds }
+  const ids = {
+    COST_CENTER: "cost-1",
+    AVAILABILITY_ACCOUNT: "account-1",
+    FINANCIAL_CONCEPT: "concept-1",
+    ...options.catalogIds,
+  }
   const downloadFile = jest.fn(async (file: TelegramAttachment) => ({
     mimeType: file.mimeType,
     data: "BASE64",
@@ -97,9 +98,12 @@ function fixture(
     access: { resolve: jest.fn(async () => undefined), can },
     catalogs: {
       list: jest.fn(
-        async (_churchId: string, _action: string, step: CatalogStep) => [
-          { id: ids[step], label: step },
-        ]
+        async (_churchId: string, _action: string, step: CatalogStep) => {
+          if (step === "FINANCIAL_CONCEPT") {
+            return options.concepts ?? defaultConcepts
+          }
+          return [{ id: ids[step], label: step }]
+        }
       ),
     },
     assistance: { generate },
@@ -121,7 +125,7 @@ function fixture(
 }
 
 describe("TelegramAssistanceJob", () => {
-  it("downloads the attachments and sends one Assistance request", async () => {
+  it("loads purchase concepts and sends one Assistance request", async () => {
     const f = fixture()
 
     await f.job.handle(session())
@@ -134,7 +138,11 @@ describe("TelegramAssistanceJob", () => {
       operationType: "PURCHASE",
       lang: "es",
       country: "BR",
-      images: ["data:image/jpeg;base64,BASE64"],
+      description: "Compra de toner",
+      financialConcepts: [
+        { financialConceptId: "concept-1", name: "Compra operativa" },
+      ],
+      images: ["BASE64"],
     })
     expect(f.cache.set).toHaveBeenCalledWith(
       RESULT_KEY,
@@ -145,7 +153,7 @@ describe("TelegramAssistanceJob", () => {
     expect(f.messages.at(-1)).toBe(telegramFlowText("es").generated)
   })
 
-  it("keeps the attachment order and MIME types in the Assistance request", async () => {
+  it("keeps the attachment order and sends raw base64 images", async () => {
     const f = fixture()
 
     await f.job.handle(
@@ -155,9 +163,10 @@ describe("TelegramAssistanceJob", () => {
         data: {
           costCenterId: "cost-1",
           availabilityAccountId: "account-1",
+          description: "Compra de toner",
           attachments: [
             { fileId: "photo", mimeType: "image/png", messageId: 5 },
-            { fileId: "invoice", mimeType: "application/pdf", messageId: 6 },
+            { fileId: "invoice", mimeType: "image/jpeg", messageId: 6 },
           ],
         },
       })
@@ -171,10 +180,7 @@ describe("TelegramAssistanceJob", () => {
       expect.objectContaining({
         lang: "pt-BR",
         country: "VE",
-        images: [
-          "data:image/png;base64,BASE64",
-          "data:application/pdf;base64,BASE64",
-        ],
+        images: ["BASE64", "BASE64"],
       })
     )
   })
@@ -208,6 +214,81 @@ describe("TelegramAssistanceJob", () => {
     expect(f.messages.at(-1)).toBe(telegramFlowText("es").rejected)
   })
 
+  it("rejects a usage that is not available yet", async () => {
+    const f = fixture()
+
+    await f.job.handle(
+      session({
+        action: "INCOME",
+        stepIndex: 2,
+        data: {
+          availabilityAccountId: "account-1",
+          description: "Ofrenda del domingo",
+          attachments: [
+            { fileId: "file-1", mimeType: "image/jpeg", messageId: 5 },
+          ],
+        },
+      })
+    )
+
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(f.messages.at(-1)).toBe(telegramFlowText("es").notAvailable)
+  })
+
+  it("rejects a church outside the supported regions", async () => {
+    const f = fixture()
+
+    await f.job.handle(session({ country: "AR" }))
+
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(f.messages.at(-1)).toBe(telegramFlowText("es").unsupportedRegion)
+  })
+
+  it("rejects a purchase without active purchase concepts", async () => {
+    const f = fixture({ concepts: [] })
+
+    await f.job.handle(session())
+
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(f.messages.at(-1)).toBe(telegramFlowText("es").noConcepts)
+  })
+
+  it("rejects a purchase with too many purchase concepts", async () => {
+    const concepts = Array.from({ length: 201 }, (_, index) => ({
+      id: "concept-" + index,
+      label: "Concept " + index,
+    }))
+    const f = fixture({ concepts })
+
+    await f.job.handle(session())
+
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(f.messages.at(-1)).toBe(telegramFlowText("es").rejected)
+  })
+
+  it("rejects a purchase with more attachments than the contract allows", async () => {
+    const f = fixture()
+    const attachments = Array.from({ length: 11 }, (_, index) => ({
+      fileId: "file-" + index,
+      mimeType: "image/jpeg",
+      messageId: index + 1,
+    }))
+
+    await f.job.handle(
+      session({
+        data: {
+          costCenterId: "cost-1",
+          availabilityAccountId: "account-1",
+          description: "Compra de toner",
+          attachments,
+        },
+      })
+    )
+
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(f.messages.at(-1)).toBe(telegramFlowText("es").rejected)
+  })
+
   it("fails an incomplete queued session before calling any dependency", async () => {
     const f = fixture()
 
@@ -215,6 +296,25 @@ describe("TelegramAssistanceJob", () => {
       "Incomplete Telegram assistance job"
     )
     expect(f.downloadFile).not.toHaveBeenCalled()
+    expect(f.generate).not.toHaveBeenCalled()
+  })
+
+  it("fails a purchase without a description before calling any dependency", async () => {
+    const f = fixture()
+
+    await expect(
+      f.job.handle(
+        session({
+          data: {
+            costCenterId: "cost-1",
+            availabilityAccountId: "account-1",
+            attachments: [
+              { fileId: "file-1", mimeType: "image/jpeg", messageId: 5 },
+            ],
+          },
+        })
+      )
+    ).rejects.toThrow("Incomplete Telegram assistance job")
     expect(f.generate).not.toHaveBeenCalled()
   })
 

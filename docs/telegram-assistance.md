@@ -1,7 +1,7 @@
 # Conversación financiera por Telegram
 
 Glória Finance es dueño de la máquina de estados. Glória Assistance recibe una
-solicitud completa, no cada mensaje de Telegram. Este cambio no crea ningún asiento
+solicitud completa, no cada mensaje de Telegram. Este flujo no crea ningún asiento
 financiero.
 
 ## Configuración
@@ -10,18 +10,30 @@ financiero.
 - Permitir las actualizaciones de Telegram `message` y `callback_query`.
 - Redis es obligatorio para las sesiones de conversación, incluso cuando
   `CACHE_DRIVER=memory`.
-- Configurar `GLORIA_ASSISTANCE_URL` (endpoint HTTPS completo) y
-  `GLORIA_ASSISTANCE_TOKEN`. El cliente HTTP es un ejemplo, no un contrato de
-  servicio verificado.
+- Configurar `GLORIA_ASSISTANCE_URL` (endpoint HTTPS completo).
+- El token de identidad de Google se obtiene con Application Default Credentials
+  (cuenta de servicio en Cloud Run; `gcloud auth application-default login` en local).
+  La audiencia del token es el endpoint configurado en `GLORIA_ASSISTANCE_URL`.
+- Configurar `GLORIA_ASSISTANCE_PROVIDER`, `GLORIA_ASSISTANCE_MODEL` y
+  `GLORIA_ASSISTANCE_REASONING_EFFORT`. Glória Finance elige esa combinación por
+  petición; no existen valores por defecto silenciosos.
 
 ## Flujos
 
-- Compra: centro de costo → cuenta de disponibilidad → comprobantes de la factura.
-- Ingreso: concepto financiero (INCOME) → cuenta de disponibilidad → comprobantes.
-- Gasto: concepto financiero (OUTGO) → centro de costo → cuenta de disponibilidad →
-  comprobantes.
+- Compra: centro de costo → cuenta de disponibilidad → descripción del propósito →
+  fotos de la factura.
+- Ingreso y gasto: **ocultos del menú** hasta que Glória Assistance soporte esas
+  operaciones. Sus definiciones ya usan el mismo paso de descripción y no piden concepto
+  financiero: ingreso es cuenta → descripción → fotos; gasto es centro de costo →
+  cuenta → descripción → fotos. El motor y el job solo despachan `PURCHASE`.
 
-## Idioma
+La descripción de la operación es texto libre del usuario: 3–160 caracteres, sin
+comandos ni etiquetas del menú. El bot la pide como «¿Para qué fue la compra?» y muestra
+ejemplos como «Compra de productos para organizar un culto especial» o «Compra realizada
+para una venta». Viaja a Glória Assistance y es el futuro `description` de
+`RecordPurchase`.
+
+## Idioma y región
 
 El idioma de la conversación es el mismo que la aplicación usa para el usuario
 autenticado: primero `settings.lang` del miembro y, si no existe, `lang` de la iglesia.
@@ -33,83 +45,128 @@ El idioma se resuelve en cada mensaje y se actualiza en la sesión, así que un 
 idioma del usuario se aplica de inmediato y una sesión abierta no queda fijada al idioma
 anterior. `/start` descarta la operación en curso y vuelve a mostrar el menú principal.
 
+Glória Assistance solo admite iglesias en `BR` y `VE`. Una compra iniciada en otro país
+se rechaza al comenzar con el mensaje de región no soportada; el job vuelve a validarlo.
+
 El teclado principal de respuestas usa etiquetas localizadas. Los botones inline se
 refieren a la sesión, la revisión y el índice de la opción, no a identificadores
 financieros arbitrarios enviados por el usuario. Los catálogos están acotados por
 iglesia y activos; las cuentas de inversión se excluyen porque no pueden financiar una
-compra o un gasto. El usuario debe tener el permiso existente de compras o de registro
-financiero (o ser superusuario). La autorización se vuelve a comprobar al procesar el
-despacho usando el servicio RBAC existente, incluida su política de caché actual.
+compra. El usuario debe tener el permiso existente de compras (o ser superusuario). La
+autorización se vuelve a comprobar al procesar el despacho usando el servicio RBAC
+existente, incluida su política de caché actual.
 
 Una sola operación sin terminar por usuario/iglesia/chat vinculados. TTL de la sesión en
 Redis: 30 minutos desde la última mutación de estado. Usar /cancel o el botón inline
-Cancelar. Los archivos se referencian por el file ID de Telegram, con un máximo de cinco
-archivos JPEG/PNG/PDF de 5 MiB cada uno. Cada foto de un álbum es una actualización
-separada. Esperar la confirmación del bot para cada comprobante antes de presionar
-Finalizar. El bot exige un Finalizar explícito en lugar de adivinar cuándo terminó un
-álbum.
+Cancelar. Los archivos se referencian por el file ID de Telegram, con un máximo de diez
+archivos JPEG/PNG de 5 MiB cada uno y 20 MiB acumulados. Cada foto de un álbum es una
+actualización separada. Esperar la confirmación del bot para cada comprobante antes de
+presionar Finalizar. El bot exige un Finalizar explícito en lugar de adivinar cuándo
+terminó un álbum.
 
-El lock de Redis serializa las actualizaciones de la sesión, su lease (concesión) se
-verifica en cada escritura y las solicitudes ocupadas reciben un error HTTP reintentable.
-Los IDs de actualización se conservan durante 48 horas. La revisión invalida los botones
-de pasos y cargas anteriores. El borrador se limpia solo después de que BullMQ confirma
-el job (ID = UUID de la sesión). Configurar la persistencia de Redis y políticas sin
-desalojo (no-eviction) apropiadas para producción; Redis no es un libro contable.
+El lock de Redis serializa las actualizaciones de la sesión, su lease se verifica en cada
+escritura y las solicitudes ocupadas reciben un error HTTP reintentable. Los IDs de
+actualización se conservan durante 48 horas. La revisión invalida los botones de pasos y
+cargas anteriores. El borrador se limpia solo después de que BullMQ confirma el job
+(ID = UUID de la sesión). Configurar la persistencia de Redis y políticas sin desalojo
+apropiadas para producción; Redis no es un libro contable.
 
-## Contrato de ejemplo de Assistance
+## Contrato de Assistance
 
-POST a GLORIA_ASSISTANCE_URL; Bearer token; Idempotency-Key = requestId.
+POST a `GLORIA_ASSISTANCE_URL` (`/v1/extractions`), `Content-Type: application/json`;
+`Authorization: Bearer <ID token de Google>` e `Idempotency-Key = requestId`. En Cloud
+Run, IAM valida el token antes de llegar al handler Go; el handler no lo verifica. El
+cliente obtiene el token con `GoogleAuth.getIdTokenClient` (Application Default
+Credentials) y lo cachea 50 minutos por audiencia.
 
 Cuerpo JSON:
 
 ```json
 {
-  "requestId": "session-uuid",
   "operationType": "PURCHASE",
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "reasoningEffort": "high",
   "lang": "pt-BR",
   "country": "BR",
-  "images": ["data:image/jpeg;base64,BASE64"]
+  "description": "Compra de tóner para la oficina",
+  "financialConcepts": [
+    { "financialConceptId": "financialConcept-abc", "name": "Compra operativa" }
+  ],
+  "images": ["BASE64_SIN_DATA_URI"]
 }
 ```
 
-`operationType` es la acción de la sesión (`PURCHASE`, `INCOME` o `EXPENSE`), `lang` y
-`country` salen de la resolución del idioma (miembro → iglesia), y cada `images[i]` es un
-data URL con el MIME real del comprobante, porque el contrato ya no envía el MIME en un
-campo aparte. El endpoint debe ser HTTPS completo, sin credenciales embebidas.
+- `operationType` es la acción de la sesión; el MVP solo admite `PURCHASE`.
+- `provider`, `model` y `reasoningEffort` salen de las variables de entorno.
+- `lang` es `pt-BR`, `es-VE`, `es` o `en`; `country` es `BR` o `VE`.
+- `description` es el propósito escrito por el usuario (3–160 caracteres).
+- `financialConcepts` son los conceptos activos de tipo `PURCHASE` de la iglesia,
+  cargados por el job inmediatamente antes de llamar a Assistance. El máximo acordado es
+  200; una lista vacía se rechaza con un mensaje al usuario y sin llamar al servicio.
+- `images[i]` es Base64 estándar con padding, **sin** prefijo `data:`; entre 1 y 10
+  imágenes JPEG/PNG de 5 MiB cada una y 20 MiB acumulados.
+- El endpoint debe ser HTTPS completo, sin credenciales embebidas.
 
-Respuesta JSON de ejemplo:
+Respuesta JSON v2:
 
 ```json
 {
-  "status": "VALID",
+  "requestId": "session-uuid",
   "operationType": "PURCHASE",
-  "extraction": {
-    "purchase": { "purchaseDate": "2026-01-10", "currency": "BRL", "items": [] },
-    "charges": [],
+  "status": "VALID",
+  "purchase": {
+    "purchaseDate": "2026-01-10",
+    "currency": "BRL",
+    "total": "10.00",
     "tax": "0.00",
-    "total": "0.00"
-  }
+    "items": [
+      { "name": "Toner", "quantity": "1", "price": "10.00", "total": "10.00" }
+    ]
+  },
+  "issues": []
 }
 ```
 
-El cliente de ejemplo acepta esa respuesta y la almacena durante 48 horas en
-`telegram:assistance:result:<encoded churchId>:<encoded userId>:<sessionId>`.
+`purchase` es `null` cuando no existe una compra compatible. El job acepta la
+respuesta y la almacena durante 48 horas en
+`telegram:assistance:result:v2:<encoded churchId>:<encoded userId>:<sessionId>`.
 No confía ni ejecuta la extracción. Un consumidor futuro debe validar el DTO real de
-compra/registro financiero, resolver el financialConceptId de la compra dentro de la
+compra/registro financiero, resolver el `financialConceptId` de la compra dentro de la
 iglesia, validar el período y los permisos, almacenar los documentos de respaldo,
 confirmar y registrar la operación de forma idempotente. Assistance debe respetar
-Idempotency-Key para evitar generaciones repetidas cuando la red o Redis fallan después
+`Idempotency-Key` para evitar generaciones repetidas cuando la red o Redis fallan después
 de una respuesta exitosa.
 
-El worker de la cola hace tres intentos (dos reintentos) y los jobs fallidos se
-conservan siete días para revisión. Se envía una notificación de fallo final de mejor
-esfuerzo a un usuario vinculado autorizado. La reconciliación manual de los jobs
-fallidos y el registro durable del asiento financiero quedan fuera de este ejemplo. No
-desplegar sin confirmar el contrato real de Assistance, la retención de datos y el
-comportamiento de extremo a extremo.
+### Despliegue coordinado
+
+El contrato v2 requiere actualizar `gloria-assistance` (schema de petición, prompt y
+tests) para aceptar `description` y `financialConcepts` como campos obligatorios. Sin ese
+cambio, el servicio responde `400 INVALID_INPUT` porque los objetos son cerrados. El orden
+es: desplegar Assistance y, de inmediato, esta API; la ventana de error transitorio queda
+cubierta por los tres intentos del job. No hay campos opcionales de transición ni alias.
+
+## Cola y fallos
+
+El worker de la cola hace tres intentos (dos reintentos) y los jobs fallidos se conservan
+siete días para revisión. Se envía una notificación de fallo final de mejor esfuerzo a un
+usuario vinculado autorizado.
+
+Los rechazos de contrato/datos (permiso revocado, catálogo inactivo, operación no
+disponible, región no soportada, sin conceptos de compra, adjuntos fuera de límite) se
+notifican al usuario y el job termina sin reintentos. Los fallos técnicos (Telegram,
+red o Assistance no disponible) se reintentan y, al agotarse, avisan del fallo final.
+
+La reconciliación manual de los jobs fallidos y el registro durable del asiento
+financiero quedan fuera de este flujo. No desplegar sin confirmar la retención de datos y
+el comportamiento de extremo a extremo.
 
 ## Tests
 
-`bun test test/Webhook/Telegram.controller.spec.ts test/Webhook/TelegramFlow.spec.ts test/package`
-y `bun run typecheck`. Se necesitan pruebas de integración con Redis, Telegram y
-Assistance reales antes del release.
+```bash
+bun test test/Webhook/TelegramFlow.spec.ts test/Webhook/Telegram.controller.spec.ts test/package
+bun run typecheck
+```
+
+Se necesitan pruebas de integración con Redis, Telegram y Assistance reales antes del
+release.

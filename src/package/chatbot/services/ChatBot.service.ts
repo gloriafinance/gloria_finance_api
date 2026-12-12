@@ -144,9 +144,7 @@ export class TelegramChatBotService {
             .subarray(0, 8)
             .equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
         ? "image/png"
-        : buffer.subarray(0, 5).toString("ascii") === "%PDF-"
-          ? "application/pdf"
-          : undefined
+        : undefined
     if (!mimeType || mimeType !== file.mimeType)
       throw new Error("Unsupported Telegram attachment")
     return { mimeType, data: buffer.toString("base64") }

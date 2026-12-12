@@ -16,24 +16,18 @@ const CATALOGS_OPTS: Record<TelegramLinkReplyLocale, TelegramCatalogOptions> = {
   "pt-BR": {
     options: [
       { action: "PURCHASE", text: "🛒Registrar uma compra" },
-      { action: "INCOME", text: "💰Registrar receita" },
-      { action: "EXPENSE", text: "💸Registrar despesa" },
       { action: "HELP", text: "❔ Ajuda" },
     ],
   },
   es: {
     options: [
       { action: "PURCHASE", text: "🛒Registrar una compra" },
-      { action: "INCOME", text: "💰Registrar ingreso" },
-      { action: "EXPENSE", text: "💸Registrar gasto" },
       { action: "HELP", text: "❔ Ayuda" },
     ],
   },
   en: {
     options: [
       { action: "PURCHASE", text: "🛒Register purchase" },
-      { action: "INCOME", text: "💰Register income" },
-      { action: "EXPENSE", text: "💸Register expense" },
       { action: "HELP", text: "❔ Help" },
     ],
   },

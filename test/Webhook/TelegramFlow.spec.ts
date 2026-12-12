@@ -7,6 +7,10 @@ import type { TelegramSessionStore } from "@/package/chatbot/services/TelegramSe
 import {
   callbackData,
   currentStep,
+} from "@/package/chatbot/types/TelegramFlow.definition"
+import {
+  MAX_ATTACHMENT_BYTES,
+  MAX_TOTAL_ATTACHMENT_BYTES,
   type TelegramActor,
   type TelegramEvent,
   type TelegramSession,
@@ -16,6 +20,7 @@ import {
   getTelegramMainMenuOptions,
   getTelegramReplyCatalog,
 } from "@/package/chatbot/localization/TelegramLinkReply.localization"
+import { telegramFlowText } from "@/package/chatbot/localization/TelegramFlow.localization"
 
 const actor: TelegramActor = {
   churchId: "church-1",
@@ -138,6 +143,16 @@ function fixture(
   }
 }
 
+const purchaseLabel = () => getTelegramMainMenuOptions("es").options[0]!.text
+
+async function selectCostCenterAndAccount(
+  f: ReturnType<typeof fixture>
+): Promise<void> {
+  await f.send({ text: purchaseLabel() })
+  await f.click("0")
+  await f.click("0")
+}
+
 describe("Telegram financial conversation", () => {
   it("selects the largest variant of a photo, not multiple files", () => {
     const event = toTelegramEvent({
@@ -168,9 +183,9 @@ describe("Telegram financial conversation", () => {
     ).toBeUndefined()
   })
 
-  it("collects purchase cost center, account and multiple files before dispatch", async () => {
+  it("collects purchase cost center, account, description and files before dispatch", async () => {
     const f = fixture()
-    await f.send({ text: getTelegramMainMenuOptions("es").options[0]!.text })
+    await f.send({ text: purchaseLabel() })
     expect(currentStep(f.session!)).toBe("COST_CENTER")
     const stale = callbackData(f.session!, "0")
     await f.click("0")
@@ -178,7 +193,11 @@ describe("Telegram financial conversation", () => {
     await f.send({ callback: { id: "old", data: stale } })
     expect(currentStep(f.session!)).toBe("AVAILABILITY_ACCOUNT")
     await f.click("0")
+    expect(currentStep(f.session!)).toBe("DESCRIPTION")
+
+    await f.send({ text: "Compra de toner" })
     expect(currentStep(f.session!)).toBe("ATTACHMENTS")
+
     await f.send({
       messageId: 20,
       attachment: { fileId: "one", mimeType: "image/jpeg", messageId: 20 },
@@ -189,10 +208,11 @@ describe("Telegram financial conversation", () => {
     })
     await f.send({
       messageId: 21,
-      attachment: { fileId: "two", mimeType: "application/pdf", messageId: 21 },
+      attachment: { fileId: "two", mimeType: "image/png", messageId: 21 },
     })
     expect(f.session?.data.attachments.length).toBe(2)
     expect(f.dispatched.length).toBe(0)
+
     const finish = callbackData(f.session!, "finish")
     await f.click("finish")
     expect(f.session).toBeUndefined()
@@ -200,14 +220,133 @@ describe("Telegram financial conversation", () => {
     expect(f.dispatched[0]?.data).toMatchObject({
       costCenterId: "COST_CENTER-1",
       availabilityAccountId: "AVAILABILITY_ACCOUNT-1",
+      description: "Compra de toner",
     })
     await f.send({ callback: { id: "repeat", data: finish } })
     expect(f.dispatched.length).toBe(1)
   })
 
+  it("keeps the description step until a valid purpose is provided", async () => {
+    const f = fixture()
+    await selectCostCenterAndAccount(f)
+    expect(currentStep(f.session!)).toBe("DESCRIPTION")
+
+    await f.send({ text: "  " })
+    expect(currentStep(f.session!)).toBe("DESCRIPTION")
+    await f.send({ text: "ab" })
+    expect(currentStep(f.session!)).toBe("DESCRIPTION")
+    await f.send({ text: "x".repeat(161) })
+    expect(currentStep(f.session!)).toBe("DESCRIPTION")
+    expect(f.messages.at(-1)).toBe(telegramFlowText("pt-BR").descriptionInvalid)
+
+    await f.send({ text: "Compra de toner" })
+    expect(currentStep(f.session!)).toBe("ATTACHMENTS")
+  })
+
+  it("explains the purchase description with concrete examples", async () => {
+    const f = fixture({ lang: "es" })
+    await selectCostCenterAndAccount(f)
+
+    const prompt = f.prompts.at(-1)!
+    expect(prompt).toContain("¿Para qué fue la compra?")
+    expect(prompt).toContain("Ejemplos")
+    expect(prompt).toContain("culto especial")
+    expect(prompt).toContain("una venta")
+  })
+
+  it("does not accept commands or menu labels as the purchase description", async () => {
+    const f = fixture()
+    await selectCostCenterAndAccount(f)
+
+    await f.send({ text: "/foo" })
+    expect(currentStep(f.session!)).toBe("DESCRIPTION")
+    await f.send({ text: purchaseLabel() })
+    expect(currentStep(f.session!)).toBe("DESCRIPTION")
+    expect(f.session?.data.description).toBeUndefined()
+  })
+
+  it("ignores numeric callbacks while the description is pending", async () => {
+    const f = fixture()
+    await selectCostCenterAndAccount(f)
+
+    await f.click("0")
+    expect(currentStep(f.session!)).toBe("DESCRIPTION")
+  })
+
+  it("ignores photos sent before the description", async () => {
+    const f = fixture()
+    await selectCostCenterAndAccount(f)
+
+    await f.send({
+      messageId: 50,
+      attachment: { fileId: "early", mimeType: "image/jpeg", messageId: 50 },
+    })
+    expect(f.session?.data.attachments).toHaveLength(0)
+    expect(currentStep(f.session!)).toBe("DESCRIPTION")
+  })
+
+  it("rejects unsupported attachments and enforces the file limits", async () => {
+    const f = fixture()
+    await selectCostCenterAndAccount(f)
+    await f.send({ text: "Compra de toner" })
+
+    await f.send({
+      messageId: 60,
+      attachment: { fileId: "pdf", mimeType: "application/pdf", messageId: 60 },
+    })
+    expect(f.session?.data.attachments).toHaveLength(0)
+    expect(f.messages.at(-1)).toBe(telegramFlowText("pt-BR").invalid)
+
+    await f.send({
+      messageId: 61,
+      attachment: {
+        fileId: "big",
+        mimeType: "image/jpeg",
+        fileSize: MAX_ATTACHMENT_BYTES + 1,
+        messageId: 61,
+      },
+    })
+    expect(f.session?.data.attachments).toHaveLength(0)
+
+    for (let index = 0; index < 11; index++) {
+      const messageId = 100 + index
+      await f.send({
+        messageId,
+        attachment: {
+          fileId: "file-" + index,
+          mimeType: "image/jpeg",
+          messageId,
+        },
+      })
+    }
+    expect(f.session?.data.attachments).toHaveLength(10)
+    expect(f.messages.at(-1)).toBe(telegramFlowText("pt-BR").invalid)
+  })
+
+  it("enforces the accumulated attachment size", async () => {
+    const f = fixture()
+    await selectCostCenterAndAccount(f)
+    await f.send({ text: "Compra de toner" })
+
+    for (let index = 0; index < 5; index++) {
+      const messageId = 200 + index
+      await f.send({
+        messageId,
+        attachment: {
+          fileId: "file-" + index,
+          mimeType: "image/jpeg",
+          fileSize: MAX_TOTAL_ATTACHMENT_BYTES / 4,
+          messageId,
+        },
+      })
+    }
+    expect(f.session?.data.attachments).toHaveLength(4)
+    expect(f.messages.at(-1)).toBe(telegramFlowText("pt-BR").invalid)
+  })
+
   it("supports cancellation without dispatching", async () => {
     const f = fixture()
-    await f.send({ text: getTelegramMainMenuOptions("es").options[0]!.text })
+    await f.send({ text: purchaseLabel() })
     await f.click("cancel")
     expect(f.session).toBeUndefined()
     expect(f.dispatched).toHaveLength(0)
@@ -215,62 +354,52 @@ describe("Telegram financial conversation", () => {
 
   it("does not start an operation without the required permissions", async () => {
     const f = fixture({ allowed: false })
-    await f.send({ text: getTelegramMainMenuOptions("es").options[0]!.text })
+    await f.send({ text: purchaseLabel() })
     expect(f.session).toBeUndefined()
     expect(f.dispatched).toHaveLength(0)
   })
 
-  it("recognizes a menu rendered in a different language", async () => {
+  it("offers only purchase and help and ignores retired menu labels", async () => {
+    const options = getTelegramMainMenuOptions("es").options
+    expect(options.map((option) => option.action)).toEqual(["PURCHASE", "HELP"])
+
     const f = fixture()
-    await f.send({ text: getTelegramMainMenuOptions("pt-BR").options[1]!.text })
-    expect(f.session?.action).toBe("INCOME")
+    await f.send({ text: "💰Registrar ingreso" })
+    expect(f.session).toBeUndefined()
+    expect(f.menu.at(-1)).toBe(telegramFlowText("pt-BR").welcome)
   })
 
-  it("starts income with concept selection", async () => {
-    const f = fixture()
-    await f.send({ text: getTelegramMainMenuOptions("es").options[1]!.text })
-    expect(currentStep(f.session!)).toBe("FINANCIAL_CONCEPT")
-    await f.click("0")
-    expect(currentStep(f.session!)).toBe("AVAILABILITY_ACCOUNT")
-  })
-
-  it("walks concept, cost center and account for an expense", async () => {
-    const f = fixture()
-    await f.send({ text: getTelegramMainMenuOptions("es").options[2]!.text })
-    expect(currentStep(f.session!)).toBe("FINANCIAL_CONCEPT")
-    await f.click("0")
-    expect(currentStep(f.session!)).toBe("COST_CENTER")
-    await f.click("0")
-    expect(currentStep(f.session!)).toBe("AVAILABILITY_ACCOUNT")
-    await f.click("0")
-    expect(currentStep(f.session!)).toBe("ATTACHMENTS")
-    expect(f.session?.data.financialConceptId).toBe("FINANCIAL_CONCEPT-1")
+  it("rejects a purchase when the church country is not supported", async () => {
+    const f = fixture({ lang: "es", country: "US" })
+    await f.send({ text: purchaseLabel() })
+    expect(f.session).toBeUndefined()
+    expect(f.menu.at(-1)).toBe(telegramFlowText("es").unsupportedRegion)
   })
 
   it("uses the linked user language instead of the Telegram client language", async () => {
-    const f = fixture({ lang: "pt-BR", country: "AR" })
-    await f.send({ text: getTelegramMainMenuOptions("es").options[0]!.text })
+    const f = fixture({ lang: "pt-BR", country: "VE" })
+    await f.send({ text: purchaseLabel() })
     expect(f.session?.lang).toBe("pt-BR")
-    expect(f.session?.country).toBe("AR")
+    expect(f.session?.country).toBe("VE")
     expect(f.prompts.at(-1)).toContain("centro de custo")
     expect(f.languageLookups).toBe(1)
 
     await f.click("0")
     expect(f.session?.lang).toBe("pt-BR")
-    expect(f.session?.country).toBe("AR")
+    expect(f.session?.country).toBe("VE")
     expect(f.languageLookups).toBe(2)
   })
 
   it("falls back to the Telegram language when the user language cannot be resolved", async () => {
     const f = fixture({ lang: undefined })
-    await f.send({ text: getTelegramMainMenuOptions("es").options[0]!.text })
+    await f.send({ text: purchaseLabel() })
     expect(f.session?.lang).toBe("es")
-    expect(f.session?.country).toBe("pt-BR")
+    expect(f.session?.country).toBe("BR")
   })
 
   it("refreshes an open session when the user changes language", async () => {
     const f = fixture({ lang: "pt-BR" })
-    await f.send({ text: getTelegramMainMenuOptions("es").options[0]!.text })
+    await f.send({ text: purchaseLabel() })
     expect(f.session?.lang).toBe("pt-BR")
 
     f.setLang("es")
@@ -281,7 +410,7 @@ describe("Telegram financial conversation", () => {
 
   it("refreshes the open session when the church country changes", async () => {
     const f = fixture({ lang: "pt-BR", country: "BR" })
-    await f.send({ text: getTelegramMainMenuOptions("es").options[0]!.text })
+    await f.send({ text: purchaseLabel() })
     expect(f.session?.country).toBe("BR")
 
     f.setCountry("AR")
@@ -292,7 +421,7 @@ describe("Telegram financial conversation", () => {
 
   it("/start resets the open operation and shows the main menu", async () => {
     const f = fixture({ lang: "pt-BR" })
-    await f.send({ text: getTelegramMainMenuOptions("es").options[0]!.text })
+    await f.send({ text: purchaseLabel() })
     await f.click("0")
     expect(f.session).toBeDefined()
 
