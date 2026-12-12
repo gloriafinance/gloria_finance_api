@@ -3,8 +3,8 @@ import type { ServerResponse } from "bun-platform-kit"
 import { openApiDocument } from "@/Shared/infrastructure/http/openapi/OpenApiDocument.generated"
 import { ApiDocsController } from "@/Shared/infrastructure/http/controllers/ApiDocs.controller"
 
-describe("Scalar documentation", () => {
-  it("serves the generated OpenAPI document and the Scalar reference", async () => {
+describe("API documentation", () => {
+  it("serves the generated OpenAPI document and a same-origin reference", async () => {
     const openApiResponse = responseStub()
     await new ApiDocsController().spec(openApiResponse.value)
 
@@ -17,8 +17,11 @@ describe("Scalar documentation", () => {
       "application/json"
     )
     expect(docsResponse.status).toBe(200)
-    expect(docsResponse.body).toContain("@scalar/api-reference")
-    expect(docsResponse.body).toContain('data-url="/docs/openapi.json"')
+    expect(docsResponse.body).toContain('fetch("/docs/openapi.json")')
+    expect(docsResponse.body).toContain('rel="icon"')
+    expect(docsResponse.body).toContain("data:image/svg+xml")
+    expect(docsResponse.body).not.toContain("cdn.jsdelivr.net")
+    expect(docsResponse.body).not.toContain("cloudflareinsights.com/beacon")
   })
 
   it("preserves handler-specific authentication, input, and success contracts", () => {

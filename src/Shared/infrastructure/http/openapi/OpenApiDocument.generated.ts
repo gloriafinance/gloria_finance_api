@@ -13336,8 +13336,7 @@ export const openApiDocument = {
                 examples: {
                   success: {
                     summary: "Successful response",
-                    value:
-                      '<!DOCTYPE html>\n<html lang="pt-BR">\n  <head>\n    <title>Glória Finance API Reference</title>\n    <meta charset="utf-8" />\n    <meta name="viewport" content="width=device-width, initial-scale=1" />\n  </head>\n  <body>\n    <script\n      id="api-reference"\n      data-url="/docs/openapi.json"\n    ></script>\n    <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>\n  </body>\n</html>',
+                    value: "Gloria Finance",
                   },
                 },
               },
