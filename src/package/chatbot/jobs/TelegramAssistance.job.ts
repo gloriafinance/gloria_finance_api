@@ -15,8 +15,18 @@ import {
 import type { TelegramAccess } from "../services/TelegramAccess.service"
 import type { TelegramFinancialCatalogs } from "../services/chatbot/FinancialTools"
 import {
+  MAX_PURCHASE_CONCEPTS,
+  toAssistanceCountry,
+  toAssistanceLocale,
+} from "../services/AssistanceContract"
+import {
+  TELEGRAM_FLOWS,
+  isActionAvailable,
   isComplete,
-  type CatalogStep,
+} from "../types/TelegramFlow.definition"
+import {
+  MAX_ATTACHMENTS,
+  MAX_TOTAL_ATTACHMENT_BYTES,
   type TelegramSession,
 } from "../types/TelegramFlow.type"
 import { telegramFlowText } from "../localization/TelegramFlow.localization"
@@ -29,6 +39,9 @@ export type TelegramAssistanceDependencies = {
   cache: Pick<Redis, "get" | "set">
   isFinalAttempt: (sessionId: string) => Promise<boolean>
 }
+
+const RESULT_TTL_SECONDS = 172800
+const RESULT_KEY_PREFIX = "telegram:assistance:result:v2"
 
 const isFinalAttempt = async (sessionId: string): Promise<boolean> => {
   // BullMQ increments attemptsMade after the processor throws.
@@ -85,53 +98,118 @@ export class TelegramAssistanceJob implements IJob {
     const text = telegramFlowText(session.lang)
 
     if (!(await access.can(session, session.action))) {
-      await bot.sendTelegramMessage(session.chatId, text.rejected)
+      await this.notify(session, text.rejected)
       return
     }
-    const selections: [CatalogStep, string | undefined][] = [
-      ["COST_CENTER", session.data.costCenterId],
-      ["AVAILABILITY_ACCOUNT", session.data.availabilityAccountId],
-      ["FINANCIAL_CONCEPT", session.data.financialConceptId],
-    ]
-    for (const [step, selected] of selections) {
-      if (
-        selected &&
-        !(await catalogs.list(session.churchId, session.action, step)).some(
-          (option) => option.id === selected
-        )
-      ) {
-        await bot.sendTelegramMessage(session.chatId, text.rejected)
-        return
-      }
+    if (!isActionAvailable(session.action)) {
+      await this.notify(session, text.notAvailable)
+      return
+    }
+    if (!(await this.selectionsAreActive(session))) {
+      await this.notify(session, text.rejected)
+      return
     }
 
     // Keep the generated payload temporarily for the future consumer.
     // If Telegram notification fails, retry without invoking Assistance again.
-    const key =
-      "telegram:assistance:result:" +
+    const key = this.resultKey(session)
+    if (await cache.get(key)) {
+      await this.notify(session, text.generated)
+      return
+    }
+
+    const lang = toAssistanceLocale(session.lang, session.country)
+    const country = toAssistanceCountry(session.country)
+    if (!lang || !country) {
+      await this.notify(session, text.unsupportedRegion)
+      return
+    }
+
+    const financialConcepts = (
+      await catalogs.list(session.churchId, "PURCHASE", "FINANCIAL_CONCEPT")
+    ).map((concept) => ({
+      financialConceptId: concept.id,
+      name: concept.label,
+    }))
+    if (!financialConcepts.length) {
+      await this.notify(session, text.noConcepts)
+      return
+    }
+    if (financialConcepts.length > MAX_PURCHASE_CONCEPTS) {
+      await this.notify(session, text.rejected)
+      return
+    }
+
+    const description = session.data.description?.trim()
+    if (!description) {
+      await this.notify(session, text.rejected)
+      return
+    }
+    if (session.data.attachments.length > MAX_ATTACHMENTS) {
+      await this.notify(session, text.rejected)
+      return
+    }
+
+    const images: string[] = []
+    let totalBytes = 0
+    for (const file of session.data.attachments) {
+      const { data } = await bot.downloadFile(file)
+      totalBytes += Buffer.from(data, "base64").byteLength
+      if (
+        images.length + 1 > MAX_ATTACHMENTS ||
+        totalBytes > MAX_TOTAL_ATTACHMENT_BYTES
+      ) {
+        await this.notify(session, text.rejected)
+        return
+      }
+      images.push(data)
+    }
+    if (!images.length) {
+      await this.notify(session, text.rejected)
+      return
+    }
+
+    const result: GloriaAssistanceResponse = await assistance.generate({
+      requestId: session.sessionId,
+      operationType: "PURCHASE",
+      lang,
+      country,
+      description,
+      financialConcepts,
+      images,
+    })
+    await cache.set(key, JSON.stringify(result), "EX", RESULT_TTL_SECONDS)
+    await this.notify(session, text.generated)
+  }
+
+  private async selectionsAreActive(
+    session: TelegramSession
+  ): Promise<boolean> {
+    for (const step of TELEGRAM_FLOWS[session.action] ?? []) {
+      if (step.kind !== "catalog") continue
+      const selected = session.data[step.field]
+      if (!selected) return false
+      const options = await this.deps.catalogs.list(
+        session.churchId,
+        session.action,
+        step.key
+      )
+      if (!options.some((option) => option.id === selected)) return false
+    }
+    return true
+  }
+
+  private resultKey(session: TelegramSession): string {
+    return (
+      RESULT_KEY_PREFIX +
+      ":" +
       [session.churchId, session.userId, session.sessionId]
         .map(encodeURIComponent)
         .join(":")
+    )
+  }
 
-    const existing = await cache.get(key)
-    if (!existing) {
-      const images: string[] = []
-
-      for (const file of session.data.attachments) {
-        const { mimeType, data } = await bot.downloadFile(file)
-        images.push("data:" + mimeType + ";base64," + data)
-      }
-
-      const result: GloriaAssistanceResponse = await assistance.generate({
-        requestId: session.sessionId,
-        operationType: session.action,
-        lang: session.lang,
-        country: session.country,
-        images,
-      })
-      await cache.set(key, JSON.stringify(result), "EX", 172800)
-    }
-    // No calls to RecordPurchase or CreateFinancialRecordJob in this PR.
-    await bot.sendTelegramMessage(session.chatId, text.generated)
+  private notify(session: TelegramSession, message: string): Promise<void> {
+    return this.deps.bot.sendTelegramMessage(session.chatId, message)
   }
 }

@@ -4,7 +4,7 @@ import type { TelegramStep } from "../types/TelegramFlow.type"
 const catalogs = {
   "pt-BR": {
     welcome: "Selecione a operação desejada.",
-    help: "Selecione uma operação no menu. Envie os comprovantes e pressione Finalizar.",
+    help: "Selecione uma operação no menu. Envie a descrição, as fotos e pressione Finalizar.",
     forbidden: "Você não tem permissão para realizar esta operação.",
     cancelled: "Operação cancelada.",
     expired: "Esta opção expirou. Selecione uma operação no menu.",
@@ -12,11 +12,14 @@ const catalogs = {
     cost: "Selecione o centro de custo:",
     account: "Selecione a conta de disponibilidade:",
     concept: "Selecione o conceito financeiro:",
+    description: "Descreva em poucas palavras o propósito da compra:",
+    descriptionInvalid:
+      "A descrição deve ter entre 3 e 160 caracteres e não pode ser um comando ou uma opção do menu.",
     files:
-      "Envie as fotos ou PDFs do comprovante (até 5 arquivos de 5 MB). Aguarde a confirmação de cada envio antes de finalizar.",
+      "Envie as fotos JPEG ou PNG da fatura (até 10 arquivos de 5 MB, 20 MB no total). Aguarde a confirmação de cada envio antes de finalizar.",
     count: "Arquivos recebidos:",
     invalid:
-      "Arquivo não aceito ou já recebido. Envie JPEG, PNG ou PDF, até 5 MB por arquivo.",
+      "Arquivo não aceito ou já recebido. Envie JPEG ou PNG, até 5 MB por arquivo.",
     finish: "✅ Finalizar",
     cancel: "❌ Cancelar",
     previous: "‹ Anterior",
@@ -29,10 +32,15 @@ const catalogs = {
       "Dados preparados pelo Glória Assistance. Nenhum lançamento foi registrado ainda.",
     rejected:
       "Não foi possível preparar a operação: a autorização ou os dados selecionados não estão mais disponíveis.",
+    notAvailable: "Esta operação ainda não está disponível no assistente.",
+    unsupportedRegion:
+      "Por enquanto esta operação só está disponível para igrejas no Brasil e na Venezuela.",
+    noConcepts:
+      "Não há conceitos financeiros de compra ativos nesta igreja. Configure-os no Glória Finance antes de registrar a compra.",
   },
   es: {
     welcome: "Selecciona la operación deseada.",
-    help: "Selecciona una operación en el menú. Envía los comprobantes y presiona Finalizar.",
+    help: "Selecciona una operación en el menú. Envía la descripción, las fotos y presiona Finalizar.",
     forbidden: "No tienes permiso para realizar esta operación.",
     cancelled: "Operación cancelada.",
     expired: "Esta opción expiró. Selecciona una operación en el menú.",
@@ -40,11 +48,14 @@ const catalogs = {
     cost: "Selecciona el centro de costo:",
     account: "Selecciona la cuenta de disponibilidad:",
     concept: "Selecciona el concepto financiero:",
+    description: "Describe en pocas palabras el propósito de la compra:",
+    descriptionInvalid:
+      "La descripción debe tener entre 3 y 160 caracteres y no puede ser un comando ni una opción del menú.",
     files:
-      "Envía fotos o PDF del comprobante (hasta 5 archivos de 5 MB). Espera la confirmación de cada envío antes de finalizar.",
+      "Envía fotos JPEG o PNG de la factura (hasta 10 archivos de 5 MB, 20 MB en total). Espera la confirmación de cada envío antes de finalizar.",
     count: "Archivos recibidos:",
     invalid:
-      "Archivo no admitido o ya recibido. Envía JPEG, PNG o PDF, hasta 5 MB por archivo.",
+      "Archivo no admitido o ya recibido. Envía JPEG o PNG, hasta 5 MB por archivo.",
     finish: "✅ Finalizar",
     cancel: "❌ Cancelar",
     previous: "‹ Anterior",
@@ -57,10 +68,15 @@ const catalogs = {
       "Glória Assistance preparó los datos. Todavía no se ha registrado ningún movimiento.",
     rejected:
       "No se pudo preparar la operación: el permiso o los datos seleccionados ya no están disponibles.",
+    notAvailable: "Esta operación todavía no está disponible en el asistente.",
+    unsupportedRegion:
+      "Por ahora esta operación solo está disponible para iglesias en Brasil y Venezuela.",
+    noConcepts:
+      "No hay conceptos financieros de compra activos en esta iglesia. Configúralos en Glória Finance antes de registrar la compra.",
   },
   en: {
     welcome: "Select an operation.",
-    help: "Select an operation from the menu. Send receipts and press Finish.",
+    help: "Select an operation from the menu. Send the description, the photos and press Finish.",
     forbidden: "You are not authorized to perform this operation.",
     cancelled: "Operation cancelled.",
     expired: "This option expired. Select an operation from the menu.",
@@ -68,11 +84,14 @@ const catalogs = {
     cost: "Select the cost center:",
     account: "Select the availability account:",
     concept: "Select the financial concept:",
+    description: "Describe the purpose of the purchase in a few words:",
+    descriptionInvalid:
+      "The description must be between 3 and 160 characters and cannot be a command or a menu option.",
     files:
-      "Send receipt photos or PDFs (up to 5 files, 5 MB each). Wait for each upload acknowledgement before finishing.",
+      "Send JPEG or PNG photos of the invoice (up to 10 files, 5 MB each, 20 MB total). Wait for each upload acknowledgement before finishing.",
     count: "Files received:",
     invalid:
-      "Unsupported or duplicate file. Send JPEG, PNG or PDF, up to 5 MB each.",
+      "Unsupported or duplicate file. Send JPEG or PNG, up to 5 MB each.",
     finish: "✅ Finish",
     cancel: "❌ Cancel",
     previous: "‹ Previous",
@@ -85,6 +104,11 @@ const catalogs = {
       "Glória Assistance prepared the data. No financial entry has been recorded yet.",
     rejected:
       "The operation could not be prepared: authorization or selected data is no longer available.",
+    notAvailable: "This operation is not available in the assistant yet.",
+    unsupportedRegion:
+      "For now this operation is only available for churches in Brazil and Venezuela.",
+    noConcepts:
+      "There are no active purchase financial concepts for this church. Configure them in Glória Finance before recording the purchase.",
   },
 }
 export const telegramFlowText = (lang: string) =>
@@ -95,6 +119,7 @@ export function stepPrompt(step: TelegramStep, lang: string): string {
     COST_CENTER: text.cost,
     AVAILABILITY_ACCOUNT: text.account,
     FINANCIAL_CONCEPT: text.concept,
+    DESCRIPTION: text.description,
     ATTACHMENTS: text.files,
   }[step]
 }
