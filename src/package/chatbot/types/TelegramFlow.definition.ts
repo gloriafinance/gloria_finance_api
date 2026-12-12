@@ -43,15 +43,25 @@ const catalog = (
   field: CatalogField
 ): CatalogStepDefinition => ({ key, kind: "catalog", field })
 
+const description = (): TextStepDefinition => ({
+  key: "DESCRIPTION",
+  kind: "text",
+  field: "description",
+  minLength: DESCRIPTION_MIN_LENGTH,
+  maxLength: DESCRIPTION_MAX_LENGTH,
+})
+
 const attachments = (): AttachmentsStepDefinition => ({
   key: "ATTACHMENTS",
   kind: "attachments",
 })
 
 /**
- * The conversation step order has a single owner: this table. Incomes and
- * expenses keep their definitions so they can be re-enabled without
- * rewriting the engine, but only available actions can be started or queued.
+ * The conversation step order has a single owner: this table. Every action asks
+ * for a short purpose description before the receipts; income and expense no
+ * longer ask the user to pick a financial concept. Incomes and expenses keep
+ * their definitions so they can be re-enabled without rewriting the engine,
+ * but only available actions can be started or queued.
  */
 export const TELEGRAM_FLOWS: Record<
   TelegramAction,
@@ -60,24 +70,18 @@ export const TELEGRAM_FLOWS: Record<
   PURCHASE: [
     catalog("COST_CENTER", "costCenterId"),
     catalog("AVAILABILITY_ACCOUNT", "availabilityAccountId"),
-    {
-      key: "DESCRIPTION",
-      kind: "text",
-      field: "description",
-      minLength: DESCRIPTION_MIN_LENGTH,
-      maxLength: DESCRIPTION_MAX_LENGTH,
-    },
+    description(),
     attachments(),
   ],
   INCOME: [
-    catalog("FINANCIAL_CONCEPT", "financialConceptId"),
     catalog("AVAILABILITY_ACCOUNT", "availabilityAccountId"),
+    description(),
     attachments(),
   ],
   EXPENSE: [
-    catalog("FINANCIAL_CONCEPT", "financialConceptId"),
     catalog("COST_CENTER", "costCenterId"),
     catalog("AVAILABILITY_ACCOUNT", "availabilityAccountId"),
+    description(),
     attachments(),
   ],
 }

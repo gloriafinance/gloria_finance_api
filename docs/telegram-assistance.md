@@ -23,12 +23,14 @@ financiero.
 
 - Compra: centro de costo → cuenta de disponibilidad → descripción del propósito →
   fotos de la factura.
-- Ingreso y gasto: **ocultos del menú** hasta refinar sus flujos. Sus definiciones se
-  conservan para reactivarlas, pero el motor y el job solo despachan `PURCHASE`.
+- Ingreso y gasto: **ocultos del menú** hasta que Glória Assistance soporte esas
+  operaciones. Sus definiciones ya usan el mismo paso de descripción y no piden concepto
+  financiero: ingreso es cuenta → descripción → fotos; gasto es centro de costo →
+  cuenta → descripción → fotos. El motor y el job solo despachan `PURCHASE`.
 
-La descripción de la compra es texto libre del usuario: 3–160 caracteres, sin comandos
-ni etiquetas del menú. Viaja a Glória Assistance y es el futuro `description` de
-`RecordPurchase`.
+La descripción de la operación es texto libre del usuario: 3–160 caracteres, sin
+comandos ni etiquetas del menú. Viaja a Glória Assistance y es el futuro `description`
+de `RecordPurchase`.
 
 ## Idioma y región
 

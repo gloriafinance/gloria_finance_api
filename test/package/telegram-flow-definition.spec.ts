@@ -48,6 +48,64 @@ describe("Telegram flow definition", () => {
     expect(TELEGRAM_FLOWS.EXPENSE).toBeDefined()
   })
 
+  it("asks for a description and no financial concept in every flow", () => {
+    for (const action of ["PURCHASE", "INCOME", "EXPENSE"] as const) {
+      const steps = TELEGRAM_FLOWS[action].map((step) => step.key)
+      expect(steps).toContain("DESCRIPTION")
+      expect(steps).not.toContain("FINANCIAL_CONCEPT")
+      expect(steps.at(-1)).toBe("ATTACHMENTS")
+    }
+  })
+
+  it("defines the income and expense steps", () => {
+    expect(TELEGRAM_FLOWS.INCOME.map((step) => step.key)).toEqual([
+      "AVAILABILITY_ACCOUNT",
+      "DESCRIPTION",
+      "ATTACHMENTS",
+    ])
+    expect(TELEGRAM_FLOWS.EXPENSE.map((step) => step.key)).toEqual([
+      "COST_CENTER",
+      "AVAILABILITY_ACCOUNT",
+      "DESCRIPTION",
+      "ATTACHMENTS",
+    ])
+  })
+
+  it("requires the description for the income and expense flows", () => {
+    const incomeBase = {
+      availabilityAccountId: "account-1",
+      attachments: [attachment(1)],
+    }
+    expect(
+      isComplete(session({ action: "INCOME", data: { ...incomeBase } }))
+    ).toBe(false)
+    expect(
+      isComplete(
+        session({
+          action: "INCOME",
+          data: { ...incomeBase, description: "Ofrenda del domingo" },
+        })
+      )
+    ).toBe(true)
+
+    const expenseBase = {
+      costCenterId: "cost-1",
+      availabilityAccountId: "account-1",
+      attachments: [attachment(1)],
+    }
+    expect(
+      isComplete(session({ action: "EXPENSE", data: { ...expenseBase } }))
+    ).toBe(false)
+    expect(
+      isComplete(
+        session({
+          action: "EXPENSE",
+          data: { ...expenseBase, description: "Servicio de internet" },
+        })
+      )
+    ).toBe(true)
+  })
+
   it("requires cost center, account, description and at least one attachment", () => {
     expect(isComplete(session())).toBe(false)
 

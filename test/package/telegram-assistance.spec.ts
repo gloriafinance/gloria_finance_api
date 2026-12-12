@@ -222,8 +222,8 @@ describe("TelegramAssistanceJob", () => {
         action: "INCOME",
         stepIndex: 2,
         data: {
-          financialConceptId: "concept-1",
           availabilityAccountId: "account-1",
+          description: "Ofrenda del domingo",
           attachments: [
             { fileId: "file-1", mimeType: "image/jpeg", messageId: 5 },
           ],
