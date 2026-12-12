@@ -4,7 +4,7 @@ import type { TelegramStep } from "../types/TelegramFlow.type"
 const catalogs = {
   "pt-BR": {
     welcome: "Selecione a operação desejada.",
-    help: "Selecione uma operação no menu. Envie a descrição, as fotos e pressione Finalizar.",
+    help: "Selecione uma operação no menu. Escreva para que foi a compra, envie as fotos e pressione Finalizar.",
     forbidden: "Você não tem permissão para realizar esta operação.",
     cancelled: "Operação cancelada.",
     expired: "Esta opção expirou. Selecione uma operação no menu.",
@@ -12,9 +12,10 @@ const catalogs = {
     cost: "Selecione o centro de custo:",
     account: "Selecione a conta de disponibilidade:",
     concept: "Selecione o conceito financeiro:",
-    description: "Descreva em poucas palavras o propósito da compra:",
+    description:
+      "Para que foi a compra? Escreva em poucas palavras. Exemplos: «Compra de produtos para organizar um culto especial» ou «Compra realizada para uma venda».",
     descriptionInvalid:
-      "A descrição deve ter entre 3 e 160 caracteres e não pode ser um comando ou uma opção do menu.",
+      "A descrição deve ter entre 3 e 160 caracteres e não pode ser um comando ou uma opção do menu. Exemplo: «Compra de produtos para um culto especial».",
     files:
       "Envie as fotos JPEG ou PNG da fatura (até 10 arquivos de 5 MB, 20 MB no total). Aguarde a confirmação de cada envio antes de finalizar.",
     count: "Arquivos recebidos:",
@@ -40,7 +41,7 @@ const catalogs = {
   },
   es: {
     welcome: "Selecciona la operación deseada.",
-    help: "Selecciona una operación en el menú. Envía la descripción, las fotos y presiona Finalizar.",
+    help: "Selecciona una operación en el menú. Escribe para qué fue la compra, envía las fotos y presiona Finalizar.",
     forbidden: "No tienes permiso para realizar esta operación.",
     cancelled: "Operación cancelada.",
     expired: "Esta opción expiró. Selecciona una operación en el menú.",
@@ -48,9 +49,10 @@ const catalogs = {
     cost: "Selecciona el centro de costo:",
     account: "Selecciona la cuenta de disponibilidad:",
     concept: "Selecciona el concepto financiero:",
-    description: "Describe en pocas palabras el propósito de la compra:",
+    description:
+      "¿Para qué fue la compra? Escríbelo en pocas palabras. Ejemplos: «Compra de productos para organizar un culto especial» o «Compra realizada para una venta».",
     descriptionInvalid:
-      "La descripción debe tener entre 3 y 160 caracteres y no puede ser un comando ni una opción del menú.",
+      "La descripción debe tener entre 3 y 160 caracteres y no puede ser un comando ni una opción del menú. Ejemplo: «Compra de productos para un culto especial».",
     files:
       "Envía fotos JPEG o PNG de la factura (hasta 10 archivos de 5 MB, 20 MB en total). Espera la confirmación de cada envío antes de finalizar.",
     count: "Archivos recibidos:",
@@ -76,7 +78,7 @@ const catalogs = {
   },
   en: {
     welcome: "Select an operation.",
-    help: "Select an operation from the menu. Send the description, the photos and press Finish.",
+    help: "Select an operation from the menu. Write what the purchase was for, send the photos and press Finish.",
     forbidden: "You are not authorized to perform this operation.",
     cancelled: "Operation cancelled.",
     expired: "This option expired. Select an operation from the menu.",
@@ -84,9 +86,10 @@ const catalogs = {
     cost: "Select the cost center:",
     account: "Select the availability account:",
     concept: "Select the financial concept:",
-    description: "Describe the purpose of the purchase in a few words:",
+    description:
+      "What was the purchase for? Write it in a few words. Examples: “Purchase of supplies for a special service” or “Purchase made for a sale”.",
     descriptionInvalid:
-      "The description must be between 3 and 160 characters and cannot be a command or a menu option.",
+      "The description must be between 3 and 160 characters and cannot be a command or a menu option. Example: “Purchase of supplies for a special service”.",
     files:
       "Send JPEG or PNG photos of the invoice (up to 10 files, 5 MB each, 20 MB total). Wait for each upload acknowledgement before finishing.",
     count: "Files received:",

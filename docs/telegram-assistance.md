@@ -28,8 +28,10 @@ financiero.
   cuenta → descripción → fotos. El motor y el job solo despachan `PURCHASE`.
 
 La descripción de la operación es texto libre del usuario: 3–160 caracteres, sin
-comandos ni etiquetas del menú. Viaja a Glória Assistance y es el futuro `description`
-de `RecordPurchase`.
+comandos ni etiquetas del menú. El bot la pide como «¿Para qué fue la compra?» y muestra
+ejemplos como «Compra de productos para organizar un culto especial» o «Compra realizada
+para una venta». Viaja a Glória Assistance y es el futuro `description` de
+`RecordPurchase`.
 
 ## Idioma y región
 

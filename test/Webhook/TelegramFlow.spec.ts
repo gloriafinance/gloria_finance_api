@@ -243,6 +243,17 @@ describe("Telegram financial conversation", () => {
     expect(currentStep(f.session!)).toBe("ATTACHMENTS")
   })
 
+  it("explains the purchase description with concrete examples", async () => {
+    const f = fixture({ lang: "es" })
+    await selectCostCenterAndAccount(f)
+
+    const prompt = f.prompts.at(-1)!
+    expect(prompt).toContain("¿Para qué fue la compra?")
+    expect(prompt).toContain("Ejemplos")
+    expect(prompt).toContain("culto especial")
+    expect(prompt).toContain("una venta")
+  })
+
   it("does not accept commands or menu labels as the purchase description", async () => {
     const f = fixture()
     await selectCostCenterAndAccount(f)
