@@ -30,7 +30,10 @@ import {
   MAX_TOTAL_ATTACHMENT_BYTES,
   type TelegramSession,
 } from "../types/TelegramFlow.type"
-import { telegramFlowText } from "../localization/TelegramFlow.localization"
+import {
+  telegramAssistanceResult,
+  telegramFlowText,
+} from "../localization/TelegramFlow.localization"
 import {
   logErrorMessage,
   telegramLogContext,
@@ -159,9 +162,22 @@ export class TelegramAssistanceJob implements IJob {
     // Keep the generated payload temporarily for the future consumer.
     // If Telegram notification fails, retry without invoking Assistance again.
     const key = this.resultKey(session)
-    if (await cache.get(key)) {
+    const cached = await cache.get(key)
+    if (cached) {
       this.logger.info("telegram.assistance.cache_hit", context)
-      await this.notify(session, text.generated)
+      try {
+        const result = JSON.parse(cached) as GloriaAssistanceResponse
+        await this.notify(
+          session,
+          telegramAssistanceResult(session.lang, result)
+        )
+      } catch (error) {
+        this.logger.error("telegram.assistance.cache_invalid", {
+          ...context,
+          error: logErrorMessage(error),
+        })
+        await this.notify(session, text.generated)
+      }
       return
     }
 
@@ -273,6 +289,9 @@ export class TelegramAssistanceJob implements IJob {
     this.logger.info("telegram.assistance.generated", {
       ...context,
       status: result.status,
+      currency: result.purchase?.currency ?? null,
+      total: result.purchase?.total ?? null,
+      items: result.purchase?.items.length ?? 0,
       issues: result.issues.length,
       durationMs,
     })
@@ -281,7 +300,7 @@ export class TelegramAssistanceJob implements IJob {
       ...context,
       status: result.status,
     })
-    await this.notify(session, text.generated)
+    await this.notify(session, telegramAssistanceResult(session.lang, result))
   }
 
   private async selectionsAreActive(

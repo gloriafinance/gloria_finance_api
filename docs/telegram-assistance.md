@@ -182,6 +182,7 @@ Cada actualización y cada job emiten logs estructurados con `requestId`, `servi
 | `telegram.assistance.rejected`                | Validación del job; el motivo está en `reason` | warn  |
 | `telegram.assistance.requesting`              | Se envía la petición a Assistance              | info  |
 | `telegram.assistance.generated`               | Assistance responde (`status`, `durationMs`)   | info  |
+| `gloria_assistance.request_body`              | Campos enviados (sin imágenes ni descripción)  | debug |
 | `telegram.assistance.failed`                  | Error técnico; el job reintenta                | error |
 | `gloria_assistance.request_completed`         | Respuesta HTTP válida del servicio             | info  |
 | `queue.job_started` / `queue.job_completed`   | Ciclo del worker                               | info  |
@@ -197,6 +198,10 @@ Cada actualización y cada job emiten logs estructurados con `requestId`, `servi
   el cuerpo de la respuesta de Assistance.
 - Para seguir una compra: filtrar por `jsonPayload.sessionId="<uuid>"`; el job usa el
   mismo `sessionId` como `jobId`.
+- El mensaje final al usuario incluye el `status` real de la extracción (`VALID`,
+  `INVALID`, `INCOMPLETE`, `REVIEW_REQUIRED`), el total y los ítems cuando `purchase`
+  existe, y hasta tres incidencias. El log `gloria_assistance.request_body` permite
+  comparar los campos enviados con una prueba manual.
 
 Ejemplo de consulta en Cloud Logging:
 

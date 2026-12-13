@@ -4,7 +4,11 @@ import {
   TelegramAssistanceJob,
   type TelegramAssistanceDependencies,
 } from "@/package/chatbot/jobs/TelegramAssistance.job"
-import { telegramFlowText } from "@/package/chatbot/localization/TelegramFlow.localization"
+import {
+  telegramAssistanceResult,
+  telegramFlowText,
+} from "@/package/chatbot/localization/TelegramFlow.localization"
+import type { GloriaAssistanceResponse } from "@/package/chatbot/services/GloriaAssistance.client"
 import type {
   CatalogStep,
   TelegramAttachment,
@@ -13,7 +17,7 @@ import type {
 
 const RESULT_KEY = "telegram:assistance:result:v2:church-1:user-1:session-1"
 
-const assistanceResult = {
+const assistanceResult: GloriaAssistanceResponse = {
   requestId: "session-1",
   operationType: "PURCHASE" as const,
   status: "VALID" as const,
@@ -150,7 +154,32 @@ describe("TelegramAssistanceJob", () => {
       "EX",
       172800
     )
-    expect(f.messages.at(-1)).toBe(telegramFlowText("es").generated)
+    expect(f.messages.at(-1)).toBe(
+      telegramAssistanceResult("es", assistanceResult)
+    )
+  })
+
+  it("reports the extraction status and issues to the user", async () => {
+    const f = fixture()
+    f.generate.mockResolvedValueOnce({
+      ...assistanceResult,
+      status: "REVIEW_REQUIRED",
+      issues: [
+        {
+          code: "TOTAL_MISMATCH",
+          field: "/total",
+          message: "El total no coincide con los ítems",
+        },
+      ],
+    })
+
+    await f.job.handle(session())
+
+    const message = f.messages.at(-1)!
+    expect(message).toContain("REVIEW_REQUIRED")
+    expect(message).toContain("10.00 BRL")
+    expect(message).toContain("Incidencias: 1")
+    expect(message).toContain("El total no coincide con los ítems")
   })
 
   it("keeps the attachment order and sends raw base64 images", async () => {
@@ -193,7 +222,9 @@ describe("TelegramAssistanceJob", () => {
     expect(f.generate).not.toHaveBeenCalled()
     expect(f.downloadFile).not.toHaveBeenCalled()
     expect(f.cache.set).not.toHaveBeenCalled()
-    expect(f.messages.at(-1)).toBe(telegramFlowText("es").generated)
+    expect(f.messages.at(-1)).toBe(
+      telegramAssistanceResult("es", assistanceResult)
+    )
   })
 
   it("rejects the operation when the permission was revoked", async () => {

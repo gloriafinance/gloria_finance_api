@@ -38,6 +38,14 @@ const catalogs = {
       "Por enquanto esta operação só está disponível para igrejas no Brasil e na Venezuela.",
     noConcepts:
       "Não há conceitos financeiros de compra ativos nesta igreja. Configure-os no Glória Finance antes de registrar a compra.",
+    resultValid: "✅ Fatura processada com sucesso",
+    resultInvalid: "❌ A fatura não é válida",
+    resultIncomplete: "⚠️ Faltam dados na fatura",
+    resultReview: "⚠️ A fatura precisa de revisão",
+    resultTotal: "Total:",
+    resultItems: "Itens:",
+    resultIssues: "Ocorrências:",
+    resultNoPurchase: "Não foi possível extrair uma compra.",
   },
   es: {
     welcome: "Selecciona la operación deseada.",
@@ -75,6 +83,14 @@ const catalogs = {
       "Por ahora esta operación solo está disponible para iglesias en Brasil y Venezuela.",
     noConcepts:
       "No hay conceptos financieros de compra activos en esta iglesia. Configúralos en Glória Finance antes de registrar la compra.",
+    resultValid: "✅ Factura procesada correctamente",
+    resultInvalid: "❌ La factura no es válida",
+    resultIncomplete: "⚠️ Faltan datos en la factura",
+    resultReview: "⚠️ La factura requiere revisión",
+    resultTotal: "Total:",
+    resultItems: "Ítems:",
+    resultIssues: "Incidencias:",
+    resultNoPurchase: "No se pudo extraer una compra.",
   },
   en: {
     welcome: "Select an operation.",
@@ -112,6 +128,14 @@ const catalogs = {
       "For now this operation is only available for churches in Brazil and Venezuela.",
     noConcepts:
       "There are no active purchase financial concepts for this church. Configure them in Glória Finance before recording the purchase.",
+    resultValid: "✅ Invoice processed successfully",
+    resultInvalid: "❌ The invoice is not valid",
+    resultIncomplete: "⚠️ The invoice is missing data",
+    resultReview: "⚠️ The invoice needs review",
+    resultTotal: "Total:",
+    resultItems: "Items:",
+    resultIssues: "Issues:",
+    resultNoPurchase: "No purchase could be extracted.",
   },
 }
 export const telegramFlowText = (lang: string) =>
@@ -125,4 +149,49 @@ export function stepPrompt(step: TelegramStep, lang: string): string {
     DESCRIPTION: text.description,
     ATTACHMENTS: text.files,
   }[step]
+}
+
+export type AssistanceResultSummary = {
+  status: "VALID" | "INVALID" | "INCOMPLETE" | "REVIEW_REQUIRED"
+  purchase: {
+    currency: string | null
+    total: string
+    items: unknown[]
+  } | null
+  issues: { code: string; field: string; message: string }[]
+}
+
+export function telegramAssistanceResult(
+  lang: string,
+  result: AssistanceResultSummary
+): string {
+  const text = telegramFlowText(lang)
+  const label = {
+    VALID: text.resultValid,
+    INVALID: text.resultInvalid,
+    INCOMPLETE: text.resultIncomplete,
+    REVIEW_REQUIRED: text.resultReview,
+  }[result.status]
+  const lines = [label + " (" + result.status + ")"]
+
+  if (result.purchase) {
+    lines.push(
+      text.resultTotal +
+        " " +
+        result.purchase.total +
+        (result.purchase.currency ? " " + result.purchase.currency : "")
+    )
+    lines.push(text.resultItems + " " + result.purchase.items.length)
+  } else {
+    lines.push(text.resultNoPurchase)
+  }
+
+  if (result.issues.length) {
+    lines.push(text.resultIssues + " " + result.issues.length)
+    for (const issue of result.issues.slice(0, 3)) {
+      lines.push("- " + issue.message.slice(0, 200))
+    }
+  }
+
+  return lines.join("\n")
 }

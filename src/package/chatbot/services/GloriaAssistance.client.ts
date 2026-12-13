@@ -111,6 +111,18 @@ export class GloriaAssistanceClient {
       financialConcepts: request.financialConcepts.length,
       images: request.images.length,
     })
+    this.logger.debug("gloria_assistance.request_body", {
+      requestId: request.requestId,
+      operationType: request.operationType,
+      provider,
+      model,
+      reasoningEffort,
+      lang: request.lang,
+      country: request.country,
+      descriptionLength: request.description.length,
+      financialConcepts: request.financialConcepts,
+      images: request.images.length,
+    })
 
     let token: string
     try {
