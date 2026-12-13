@@ -2,12 +2,14 @@ import { Worker } from "bullmq"
 import { QueueRegistry } from "./QueueRegistry.ts"
 import { RequestContext } from "bun-platform-kit"
 import { readRedisConnectionOptions } from "@/Shared/helpers/ReadRedisConnectionOptions.helper"
+import { Logger } from "@/Shared/adapter"
 
 export class QueueProcessor {
   private static instance: QueueProcessor
   private initialized: Set<string> = new Set()
   private registry: QueueRegistry
   private workers: Map<string, Worker> = new Map()
+  private readonly logger = Logger(QueueProcessor.name)
 
   private redisConfig = readRedisConnectionOptions()
 
@@ -89,16 +91,38 @@ export class QueueProcessor {
       async (job) => {
         const requestId = job.data?.requestId || `job-${job.id}`
         const host = process.env.HOSTNAME || "unknown-host"
+        const startedAt = Date.now()
 
         return RequestContext.run({ requestId }, async () => {
+          this.logger.info("queue.job_started", {
+            queue: queueName,
+            jobId: job.id,
+            jobName: job.name,
+            requestId,
+          })
           try {
             await job.log(`[${host}] started requestId=${requestId}`)
             await workerInstance.handle(job.data)
             await job.log(`[${host}] completed requestId=${requestId}`)
+            this.logger.info("queue.job_completed", {
+              queue: queueName,
+              jobId: job.id,
+              jobName: job.name,
+              requestId,
+              durationMs: Date.now() - startedAt,
+            })
           } catch (error: any) {
             await job.log(
               `[${host}] failed requestId=${requestId} message=${error?.message || "unknown"}`
             )
+            this.logger.error("queue.job_failed", {
+              queue: queueName,
+              jobId: job.id,
+              jobName: job.name,
+              requestId,
+              durationMs: Date.now() - startedAt,
+              error: error?.message || "unknown",
+            })
             console.error(
               `Error processing job ${job.id} in queue ${queueName}:`,
               error
@@ -129,6 +153,13 @@ export class QueueProcessor {
       const requestId = job?.data?.requestId || `job-${job?.id}`
 
       RequestContext.run({ requestId }, async () => {
+        this.logger.error("queue.job_failed_final", {
+          queue: queueName,
+          jobId: job?.id,
+          attemptsMade: job?.attemptsMade,
+          requestId,
+          error: error?.message || "unknown",
+        })
         console.error(`Job ${job?.id} in queue ${queueName} failed:`, error)
 
         // Evitar ciclos recursivos en notificaciones de error

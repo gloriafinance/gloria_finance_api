@@ -63,9 +63,16 @@ export class TelegramController {
       try {
         await (this.flow ?? getTelegramFlow()).execute(event)
         res.status(HttpStatus.OK).send({ ok: true })
-      } catch {
+      } catch (error) {
         this.logger.error("Telegram flow update failed", {
           updateId: body.update_id,
+          chatId: event.chatId,
+          kind: event.callback
+            ? "callback"
+            : event.attachment
+              ? "attachment"
+              : "text",
+          error: error instanceof Error ? error.message : "unknown",
         })
         res
           .status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -104,9 +111,11 @@ export class TelegramController {
       }
 
       res.status(HttpStatus.OK).send({ ok: true, status: linkResult.status })
-    } catch {
+    } catch (error) {
       this.logger.error("Failed to process Telegram account link", {
         updateId: body.update_id,
+        chatId: event.chatId,
+        error: error instanceof Error ? error.message : "unknown",
       })
       res
         .status(HttpStatus.INTERNAL_SERVER_ERROR)

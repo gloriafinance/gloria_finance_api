@@ -10,10 +10,11 @@ financiero.
 - Permitir las actualizaciones de Telegram `message` y `callback_query`.
 - Redis es obligatorio para las sesiones de conversación, incluso cuando
   `CACHE_DRIVER=memory`.
-- Configurar `GLORIA_ASSISTANCE_URL` (endpoint HTTPS completo).
+- Configurar `GLORIA_ASSISTANCE_URL` (URL base HTTPS; el cliente añade
+  `/v1/extractions`).
 - El token de identidad de Google se obtiene con Application Default Credentials
   (cuenta de servicio en Cloud Run; `gcloud auth application-default login` en local).
-  La audiencia del token es el endpoint configurado en `GLORIA_ASSISTANCE_URL`.
+  La audiencia del token es la URL base configurada en `GLORIA_ASSISTANCE_URL`.
 - Configurar `GLORIA_ASSISTANCE_PROVIDER`, `GLORIA_ASSISTANCE_MODEL` y
   `GLORIA_ASSISTANCE_REASONING_EFFORT`. Glória Finance elige esa combinación por
   petición; no existen valores por defecto silenciosos.
@@ -73,7 +74,7 @@ apropiadas para producción; Redis no es un libro contable.
 
 ## Contrato de Assistance
 
-POST a `GLORIA_ASSISTANCE_URL` (`/v1/extractions`), `Content-Type: application/json`;
+POST a `<GLORIA_ASSISTANCE_URL>/v1/extractions`, `Content-Type: application/json`;
 `Authorization: Bearer <ID token de Google>` e `Idempotency-Key = requestId`. En Cloud
 Run, IAM valida el token antes de llegar al handler Go; el handler no lo verifica. El
 cliente obtiene el token con `GoogleAuth.getIdTokenClient` (Application Default
@@ -160,6 +161,49 @@ red o Assistance no disponible) se reintentan y, al agotarse, avisan del fallo f
 La reconciliación manual de los jobs fallidos y el registro durable del asiento
 financiero quedan fuera de este flujo. No desplegar sin confirmar la retención de datos y
 el comportamiento de extremo a extremo.
+
+## Observabilidad
+
+Cada actualización y cada job emiten logs estructurados con `requestId`, `service`,
+`env` y, cuando existe sesión, `sessionId`, `churchId`, `userId`, `chatId`, `action`,
+`lang` y `country`.
+
+| Evento                                        | Cuándo                                         | Nivel |
+| --------------------------------------------- | ---------------------------------------------- | ----- |
+| `telegram.flow.update`                        | Llega una actualización al webhook             | debug |
+| `telegram.flow.unlinked_user`                 | El chat no está vinculado                      | info  |
+| `telegram.flow.started`                       | Se crea la sesión de compra                    | info  |
+| `telegram.flow.step_completed`                | Se elige un catálogo o una descripción válida  | debug |
+| `telegram.flow.finish_requested`              | El usuario presiona Finalizar                  | info  |
+| `telegram.flow.completed`                     | Se valida y se despacha la sesión              | info  |
+| `telegram.flow.rejected`                      | Permiso, acción o región no válidos            | warn  |
+| `telegram.assistance.queued`                  | BullMQ confirma el job                         | info  |
+| `telegram.assistance.started`                 | El worker toma el job                          | info  |
+| `telegram.assistance.rejected`                | Validación del job; el motivo está en `reason` | warn  |
+| `telegram.assistance.requesting`              | Se envía la petición a Assistance              | info  |
+| `telegram.assistance.generated`               | Assistance responde (`status`, `durationMs`)   | info  |
+| `telegram.assistance.failed`                  | Error técnico; el job reintenta                | error |
+| `gloria_assistance.request_completed`         | Respuesta HTTP válida del servicio             | info  |
+| `queue.job_started` / `queue.job_completed`   | Ciclo del worker                               | info  |
+| `queue.job_failed` / `queue.job_failed_final` | Fallo del job                                  | error |
+
+- `LOG_LEVEL` controla el nivel mínimo (`debug` por defecto; `info` en producción para
+  reducir volumen).
+- `LOGGER_TRANSPORT` elige `stdout`, `gcp` o `axiom` y se respeta en cualquier entorno;
+  `gcp`/`axiom` también escriben a stdout. En Cloud Run, stdout se captura igualmente.
+  Si `gcp` no recibe entradas, revisa credenciales y `GCP_PROJECT_ID`; los fallos del
+  transporte se reportan por `console.error` y stdout sigue funcionando.
+- Nunca se registra el texto de la descripción, los bytes de las imágenes, el token ni
+  el cuerpo de la respuesta de Assistance.
+- Para seguir una compra: filtrar por `jsonPayload.sessionId="<uuid>"`; el job usa el
+  mismo `sessionId` como `jobId`.
+
+Ejemplo de consulta en Cloud Logging:
+
+```text
+jsonPayload.message:"telegram.assistance"
+jsonPayload.sessionId="<uuid>"
+```
 
 ## Tests
 

@@ -14,6 +14,7 @@ import {
   FinancialConceptMongoRepository,
 } from "@/FinanceConfig/infrastructure/presistence"
 import { QueueRegistry } from "@/package/queue/infrastructure/QueueRegistry"
+import { Logger } from "@/Shared/adapter"
 import { TelegramChatBotService } from "./ChatBot.service"
 import { TelegramSessionService } from "./TelegramSession.service"
 import { TelegramAccessService } from "./TelegramAccess.service"
@@ -23,6 +24,7 @@ import { TelegramFlowService } from "./TelegramFlow.service"
 import type { TelegramSession } from "../types/TelegramFlow.type"
 
 export const TELEGRAM_ASSISTANCE_JOB = "TelegramAssistanceJob"
+const logger = Logger("TelegramAssistanceDispatch")
 
 export const buildTelegramAccess = () =>
   new TelegramAccessService(
@@ -52,7 +54,12 @@ export async function dispatchTelegramAssistance(
   session: TelegramSession
 ): Promise<void> {
   const queue = QueueRegistry.getInstance().getQueue(TELEGRAM_ASSISTANCE_JOB)
-  if (!queue) throw new Error("Telegram Assistance queue unavailable")
+  if (!queue) {
+    logger.error("telegram.assistance.queue_unavailable", {
+      sessionId: session.sessionId,
+    })
+    throw new Error("Telegram Assistance queue unavailable")
+  }
   // Await Redis acknowledgement, unlike QueueService.dispatch's fire-and-forget contract.
   await queue.add(TELEGRAM_ASSISTANCE_JOB, session, {
     jobId: session.sessionId,
@@ -60,6 +67,13 @@ export async function dispatchTelegramAssistance(
     backoff: { type: "exponential", delay: 5000 },
     removeOnComplete: { age: 172800 },
     removeOnFail: { age: 604800 },
+  })
+  logger.info("telegram.assistance.queued", {
+    sessionId: session.sessionId,
+    jobId: session.sessionId,
+    churchId: session.churchId,
+    userId: session.userId,
+    action: session.action,
   })
 }
 

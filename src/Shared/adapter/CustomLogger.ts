@@ -7,7 +7,7 @@ class CustomLogger {
 
   constructor(private name: string) {
     const pinoOptions = {
-      level: "debug", // Configura el nivel mínimo de log
+      level: process.env.LOG_LEVEL || "debug", // Configura el nivel mínimo de log
       formatters: {
         level(label: string) {
           return { level: label.toUpperCase() }
@@ -25,15 +25,16 @@ class CustomLogger {
       },
     }
 
-    if (process.env.NODE_ENV === "production") {
-      const transport = LoggerProviderService.getInstance()
-      if (transport) {
-        this.logger = pino(
-          pinoOptions,
-          pino.multistream([{ stream: transport }, { stream: process.stdout }])
-        )
-        return
-      }
+    const transport =
+      process.env.NODE_ENV === "test"
+        ? undefined
+        : LoggerProviderService.getInstance()
+    if (transport) {
+      this.logger = pino(
+        pinoOptions,
+        pino.multistream([{ stream: transport }, { stream: process.stdout }])
+      )
+      return
     }
 
     this.logger = pino(pinoOptions)
@@ -41,6 +42,10 @@ class CustomLogger {
 
   info(message: string, context?: object): void {
     this.logger.info(this.createLogMessage(message, context))
+  }
+
+  warn(message: string, context?: object): void {
+    this.logger.warn(this.createLogMessage(message, context))
   }
 
   error(message: string, context?: object): void {

@@ -1,5 +1,7 @@
+import { Logger } from "@/Shared/adapter"
 import { GCPAuthService } from "@/package/gcp/infrastructure/GCPAuth.service"
 import type { AssistanceCountry, AssistanceLocale } from "./AssistanceContract"
+import { logErrorMessage } from "./TelegramLogContext"
 
 export type GloriaAssistanceFinancialConcept = {
   financialConceptId: string
@@ -63,6 +65,7 @@ const STATUSES: readonly GloriaAssistanceStatus[] = [
 ]
 
 export class GloriaAssistanceClient {
+  private readonly logger = Logger(GloriaAssistanceClient.name)
   private readonly endpoint?: string
   private readonly provider?: string
   private readonly model?: string
@@ -86,18 +89,46 @@ export class GloriaAssistanceClient {
         "Gloria Assistance provider/model/reasoning effort is not configured"
       )
 
+    const base = endpoint.trim().replace(/\/+$/, "")
     let url: URL
     try {
-      url = new URL(endpoint)
+      url = new URL(base + "/v1/extractions")
     } catch {
       throw new Error("Gloria Assistance requires a valid HTTPS endpoint")
     }
     if (url.protocol !== "https:" || url.username || url.password)
       throw new Error("Gloria Assistance requires a valid HTTPS endpoint")
 
-    const token = await GCPAuthService.getInstance(endpoint.trim()).getToken()
-    if (!token)
+    const startedAt = Date.now()
+    this.logger.debug("gloria_assistance.request_started", {
+      requestId: request.requestId,
+      endpoint: base,
+      provider,
+      model,
+      reasoningEffort,
+      lang: request.lang,
+      country: request.country,
+      financialConcepts: request.financialConcepts.length,
+      images: request.images.length,
+    })
+
+    let token: string
+    try {
+      token = await GCPAuthService.getInstance(base).getToken()
+    } catch (error) {
+      this.logger.error("gloria_assistance.auth_failed", {
+        requestId: request.requestId,
+        error: logErrorMessage(error),
+      })
+      throw error
+    }
+    if (!token) {
+      this.logger.error("gloria_assistance.auth_failed", {
+        requestId: request.requestId,
+        error: "empty identity token",
+      })
       throw new Error("Gloria Assistance identity token is not available")
+    }
 
     let response: Response
     try {
@@ -121,13 +152,44 @@ export class GloriaAssistanceClient {
         }),
         signal: AbortSignal.timeout(60_000),
       })
-    } catch {
+    } catch (error) {
+      this.logger.error("gloria_assistance.request_failed", {
+        requestId: request.requestId,
+        reason: "network",
+        durationMs: Date.now() - startedAt,
+        error: logErrorMessage(error),
+      })
       throw new Error("Gloria Assistance request failed")
     }
 
-    if (!response.ok)
+    if (!response.ok) {
+      this.logger.error("gloria_assistance.request_failed", {
+        requestId: request.requestId,
+        httpStatus: response.status,
+        durationMs: Date.now() - startedAt,
+      })
       throw new Error("Gloria Assistance HTTP " + response.status)
-    return this.parseResponse(response)
+    }
+
+    try {
+      const data = await this.parseResponse(response)
+      this.logger.info("gloria_assistance.request_completed", {
+        requestId: request.requestId,
+        httpStatus: response.status,
+        status: data.status,
+        issues: data.issues.length,
+        durationMs: Date.now() - startedAt,
+      })
+      return data
+    } catch (error) {
+      this.logger.error("gloria_assistance.invalid_response", {
+        requestId: request.requestId,
+        httpStatus: response.status,
+        durationMs: Date.now() - startedAt,
+        error: logErrorMessage(error),
+      })
+      throw error
+    }
   }
 
   private async parseResponse(

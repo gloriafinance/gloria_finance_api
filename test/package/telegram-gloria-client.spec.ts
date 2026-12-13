@@ -29,7 +29,7 @@ const responseBody = {
 const options = (
   overrides: Partial<GloriaAssistanceClientOptions> = {}
 ): GloriaAssistanceClientOptions => ({
-  endpoint: "https://assistance.test/v1/extractions",
+  endpoint: "https://assistance.test",
   provider: "deepseek",
   model: "deepseek-flash",
   reasoningEffort: "high",
@@ -84,14 +84,12 @@ describe("GloriaAssistanceClient", () => {
   it("requests the identity token for the configured endpoint", async () => {
     await new GloriaAssistanceClient(options()).generate(request)
 
-    expect(getInstance).toHaveBeenCalledWith(
-      "https://assistance.test/v1/extractions"
-    )
+    expect(getInstance).toHaveBeenCalledWith("https://assistance.test")
   })
 
   it("rejects a non-HTTPS endpoint without calling GCP or the network", async () => {
     const client = new GloriaAssistanceClient(
-      options({ endpoint: "http://assistance.test/v1/extractions" })
+      options({ endpoint: "http://assistance.test" })
     )
 
     await expect(client.generate(request)).rejects.toThrow("HTTPS")

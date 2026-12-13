@@ -17,11 +17,13 @@ export class LoggerProviderService {
 
     if (transport === "axiom") {
       this.instance = this.createAxiomTransport()
+      console.info("Logger transport: axiom")
       return this.instance
     }
 
     if (transport === "gcp") {
       this.instance = GoogleCloudLoggerTransportService.getInstance()
+      console.info("Logger transport: gcp")
       return this.instance
     }
 
