@@ -22,7 +22,11 @@ export type TelegramAttachment = {
   messageId: number
 }
 
-export type TelegramOption = { id: string; label: string }
+export type TelegramOption = {
+  id: string
+  label: string
+  description?: string
+}
 
 export type TelegramActor = {
   churchId: string

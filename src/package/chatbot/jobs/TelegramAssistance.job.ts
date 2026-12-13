@@ -159,28 +159,6 @@ export class TelegramAssistanceJob implements IJob {
       return
     }
 
-    // Keep the generated payload temporarily for the future consumer.
-    // If Telegram notification fails, retry without invoking Assistance again.
-    const key = this.resultKey(session)
-    const cached = await cache.get(key)
-    if (cached) {
-      this.logger.info("telegram.assistance.cache_hit", context)
-      try {
-        const result = JSON.parse(cached) as GloriaAssistanceResponse
-        await this.notify(
-          session,
-          telegramAssistanceResult(session.lang, result)
-        )
-      } catch (error) {
-        this.logger.error("telegram.assistance.cache_invalid", {
-          ...context,
-          error: logErrorMessage(error),
-        })
-        await this.notify(session, text.generated)
-      }
-      return
-    }
-
     const lang = toAssistanceLocale(session.lang, session.country)
     const country = toAssistanceCountry(session.country)
     if (!lang || !country) {
@@ -197,6 +175,7 @@ export class TelegramAssistanceJob implements IJob {
     ).map((concept) => ({
       financialConceptId: concept.id,
       name: concept.label,
+      ...(concept.description ? { description: concept.description } : {}),
     }))
     if (!financialConcepts.length) {
       this.logger.warn("telegram.assistance.rejected", {
@@ -213,6 +192,28 @@ export class TelegramAssistanceJob implements IJob {
         count: financialConcepts.length,
       })
       await this.notify(session, text.rejected)
+      return
+    }
+
+    // Keep the generated payload temporarily for the future consumer.
+    // If Telegram notification fails, retry without invoking Assistance again.
+    const key = this.resultKey(session)
+    const cached = await cache.get(key)
+    if (cached) {
+      this.logger.info("telegram.assistance.cache_hit", context)
+      try {
+        const result = JSON.parse(cached) as GloriaAssistanceResponse
+        await this.notify(
+          session,
+          this.resultMessage(session, result, financialConcepts)
+        )
+      } catch (error) {
+        this.logger.error("telegram.assistance.cache_invalid", {
+          ...context,
+          error: logErrorMessage(error),
+        })
+        await this.notify(session, text.generated)
+      }
       return
     }
 
@@ -293,6 +294,9 @@ export class TelegramAssistanceJob implements IJob {
       total: result.purchase?.total ?? null,
       items: result.purchase?.items.length ?? 0,
       issues: result.issues.length,
+      financialConceptStatus:
+        result.financialConcept?.status ?? "NOT_EVALUATED",
+      financialConceptId: result.financialConcept?.financialConceptId ?? null,
       durationMs,
     })
     await cache.set(key, JSON.stringify(result), "EX", RESULT_TTL_SECONDS)
@@ -300,7 +304,31 @@ export class TelegramAssistanceJob implements IJob {
       ...context,
       status: result.status,
     })
-    await this.notify(session, telegramAssistanceResult(session.lang, result))
+    await this.notify(
+      session,
+      this.resultMessage(session, result, financialConcepts)
+    )
+  }
+
+  private resultMessage(
+    session: TelegramSession,
+    result: GloriaAssistanceResponse,
+    financialConcepts: {
+      financialConceptId: string
+      name: string
+      description?: string
+    }[]
+  ): string {
+    const concept = result.financialConcept
+    const name = concept?.financialConceptId
+      ? financialConcepts.find(
+          (item) => item.financialConceptId === concept.financialConceptId
+        )?.name
+      : undefined
+    return telegramAssistanceResult(session.lang, {
+      ...result,
+      financialConcept: concept ? { ...concept, name } : undefined,
+    })
   }
 
   private async selectionsAreActive(

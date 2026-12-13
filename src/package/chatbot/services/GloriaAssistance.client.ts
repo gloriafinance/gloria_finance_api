@@ -6,6 +6,12 @@ import { logErrorMessage } from "./TelegramLogContext"
 export type GloriaAssistanceFinancialConcept = {
   financialConceptId: string
   name: string
+  description?: string
+}
+
+export type GloriaAssistanceFinancialConceptResult = {
+  financialConceptId: string | null
+  status: "MATCHED" | "UNDEFINED" | "ERROR" | "NOT_EVALUATED"
 }
 
 export type GloriaAssistanceRequest = {
@@ -48,6 +54,7 @@ export type GloriaAssistanceResponse = {
   status: GloriaAssistanceStatus
   purchase: GloriaAssistancePurchase | null
   issues: GloriaAssistanceIssue[]
+  financialConcept?: GloriaAssistanceFinancialConceptResult
 }
 
 export type GloriaAssistanceClientOptions = {
@@ -100,29 +107,6 @@ export class GloriaAssistanceClient {
       throw new Error("Gloria Assistance requires a valid HTTPS endpoint")
 
     const startedAt = Date.now()
-    this.logger.debug("gloria_assistance.request_started", {
-      requestId: request.requestId,
-      endpoint: base,
-      provider,
-      model,
-      reasoningEffort,
-      lang: request.lang,
-      country: request.country,
-      financialConcepts: request.financialConcepts.length,
-      images: request.images.length,
-    })
-    this.logger.debug("gloria_assistance.request_body", {
-      requestId: request.requestId,
-      operationType: request.operationType,
-      provider,
-      model,
-      reasoningEffort,
-      lang: request.lang,
-      country: request.country,
-      descriptionLength: request.description.length,
-      financialConcepts: request.financialConcepts,
-      images: request.images.length,
-    })
 
     let token: string
     try {
@@ -142,6 +126,20 @@ export class GloriaAssistanceClient {
       throw new Error("Gloria Assistance identity token is not available")
     }
 
+    const payload = {
+      operationType: request.operationType,
+      provider,
+      model,
+      reasoningEffort,
+      lang: request.lang,
+      country: request.country,
+      description: request.description,
+      financialConcepts: request.financialConcepts,
+      images: request.images,
+    }
+
+    this.logger.info("gloria_assistance.request_body", payload)
+
     let response: Response
     try {
       response = await fetch(url, {
@@ -151,17 +149,7 @@ export class GloriaAssistanceClient {
           Authorization: "Bearer " + token,
           "Idempotency-Key": request.requestId,
         },
-        body: JSON.stringify({
-          operationType: request.operationType,
-          provider,
-          model,
-          reasoningEffort,
-          lang: request.lang,
-          country: request.country,
-          description: request.description,
-          financialConcepts: request.financialConcepts,
-          images: request.images,
-        }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(60_000),
       })
     } catch (error) {

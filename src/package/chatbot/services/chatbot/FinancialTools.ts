@@ -60,6 +60,7 @@ export class FinancialTools implements TelegramFinancialCatalogs {
         ).map((concept) => ({
           id: concept.getFinancialConceptId(),
           label: concept.getName(),
+          description: concept.getDescription(),
         }))
       }
     }

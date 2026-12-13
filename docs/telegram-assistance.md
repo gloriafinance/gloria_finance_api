@@ -105,9 +105,11 @@ Cuerpo JSON:
 - `financialConcepts` son los conceptos activos de tipo `PURCHASE` de la iglesia,
   cargados por el job inmediatamente antes de llamar a Assistance. El máximo acordado es
   200; una lista vacía se rechaza con un mensaje al usuario y sin llamar al servicio.
+  Cada concepto puede incluir `description` (máx. 500); el job la envía cuando existe.
 - `images[i]` es Base64 estándar con padding, **sin** prefijo `data:`; entre 1 y 10
   imágenes JPEG/PNG de 5 MiB cada una y 20 MiB acumulados.
-- El endpoint debe ser HTTPS completo, sin credenciales embebidas.
+- La URL base debe ser HTTPS, sin credenciales embebidas; el cliente añade
+  `/v1/extractions`.
 
 Respuesta JSON v2:
 
@@ -125,12 +127,21 @@ Respuesta JSON v2:
       { "name": "Toner", "quantity": "1", "price": "10.00", "total": "10.00" }
     ]
   },
-  "issues": []
+  "issues": [],
+  "financialConcept": {
+    "financialConceptId": "financialConcept-abc",
+    "status": "MATCHED"
+  }
 }
 ```
 
-`purchase` es `null` cuando no existe una compra compatible. El job acepta la
-respuesta y la almacena durante 48 horas en
+`purchase` es `null` cuando no existe una compra compatible. `financialConcept` es
+opcional: `MATCHED` incluye el `financialConceptId` elegido por Assistance; `UNDEFINED`
+indica que no se pudo determinar un concepto; `ERROR` que la clasificación falló;
+`NOT_EVALUATED` que la extracción no está `VALID`. El mensaje final de Telegram muestra
+este estado y, si hay match, el nombre del concepto.
+
+El job acepta la respuesta y la almacena durante 48 horas en
 `telegram:assistance:result:v2:<encoded churchId>:<encoded userId>:<sessionId>`.
 No confía ni ejecuta la extracción. Un consumidor futuro debe validar el DTO real de
 compra/registro financiero, resolver el `financialConceptId` de la compra dentro de la

@@ -4,10 +4,7 @@ import {
   TelegramAssistanceJob,
   type TelegramAssistanceDependencies,
 } from "@/package/chatbot/jobs/TelegramAssistance.job"
-import {
-  telegramAssistanceResult,
-  telegramFlowText,
-} from "@/package/chatbot/localization/TelegramFlow.localization"
+import { telegramFlowText } from "@/package/chatbot/localization/TelegramFlow.localization"
 import type { GloriaAssistanceResponse } from "@/package/chatbot/services/GloriaAssistance.client"
 import type {
   CatalogStep,
@@ -36,6 +33,10 @@ const assistanceResult: GloriaAssistanceResponse = {
     ],
   },
   issues: [],
+  financialConcept: {
+    financialConceptId: "concept-1",
+    status: "MATCHED",
+  },
 }
 
 const session = (
@@ -154,9 +155,10 @@ describe("TelegramAssistanceJob", () => {
       "EX",
       172800
     )
-    expect(f.messages.at(-1)).toBe(
-      telegramAssistanceResult("es", assistanceResult)
-    )
+    const message = f.messages.at(-1)!
+    expect(message).toContain("VALID")
+    expect(message).toContain("10.00 BRL")
+    expect(message).toContain("Compra operativa (MATCHED)")
   })
 
   it("reports the extraction status and issues to the user", async () => {
@@ -164,6 +166,10 @@ describe("TelegramAssistanceJob", () => {
     f.generate.mockResolvedValueOnce({
       ...assistanceResult,
       status: "REVIEW_REQUIRED",
+      financialConcept: {
+        financialConceptId: null,
+        status: "NOT_EVALUATED",
+      },
       issues: [
         {
           code: "TOTAL_MISMATCH",
@@ -178,8 +184,24 @@ describe("TelegramAssistanceJob", () => {
     const message = f.messages.at(-1)!
     expect(message).toContain("REVIEW_REQUIRED")
     expect(message).toContain("10.00 BRL")
+    expect(message).toContain("no evaluado (NOT_EVALUATED)")
     expect(message).toContain("Incidencias: 1")
     expect(message).toContain("El total no coincide con los ítems")
+  })
+
+  it("reports a financial concept that could not be mapped", async () => {
+    const f = fixture()
+    f.generate.mockResolvedValueOnce({
+      ...assistanceResult,
+      financialConcept: {
+        financialConceptId: null,
+        status: "UNDEFINED",
+      },
+    })
+
+    await f.job.handle(session())
+
+    expect(f.messages.at(-1)).toContain("no identificado (UNDEFINED)")
   })
 
   it("keeps the attachment order and sends raw base64 images", async () => {
@@ -222,9 +244,9 @@ describe("TelegramAssistanceJob", () => {
     expect(f.generate).not.toHaveBeenCalled()
     expect(f.downloadFile).not.toHaveBeenCalled()
     expect(f.cache.set).not.toHaveBeenCalled()
-    expect(f.messages.at(-1)).toBe(
-      telegramAssistanceResult("es", assistanceResult)
-    )
+    const message = f.messages.at(-1)!
+    expect(message).toContain("VALID")
+    expect(message).toContain("Compra operativa (MATCHED)")
   })
 
   it("rejects the operation when the permission was revoked", async () => {

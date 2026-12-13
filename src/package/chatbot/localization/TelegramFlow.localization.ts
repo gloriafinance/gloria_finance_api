@@ -21,7 +21,7 @@ const catalogs = {
     count: "Arquivos recebidos:",
     invalid:
       "Arquivo não aceito ou já recebido. Envie JPEG ou PNG, até 5 MB por arquivo.",
-    finish: "✅ Finalizar",
+    finish: "✅ Processar",
     cancel: "❌ Cancelar",
     previous: "‹ Anterior",
     next: "Próximo ›",
@@ -46,6 +46,10 @@ const catalogs = {
     resultItems: "Itens:",
     resultIssues: "Ocorrências:",
     resultNoPurchase: "Não foi possível extrair uma compra.",
+    resultConcept: "Conceito:",
+    resultConceptUndefined: "não identificado",
+    resultConceptError: "erro na classificação",
+    resultConceptNotEvaluated: "não avaliado",
   },
   es: {
     welcome: "Selecciona la operación deseada.",
@@ -66,7 +70,7 @@ const catalogs = {
     count: "Archivos recibidos:",
     invalid:
       "Archivo no admitido o ya recibido. Envía JPEG o PNG, hasta 5 MB por archivo.",
-    finish: "✅ Finalizar",
+    finish: "✅ Process",
     cancel: "❌ Cancelar",
     previous: "‹ Anterior",
     next: "Siguiente ›",
@@ -91,6 +95,10 @@ const catalogs = {
     resultItems: "Ítems:",
     resultIssues: "Incidencias:",
     resultNoPurchase: "No se pudo extraer una compra.",
+    resultConcept: "Concepto:",
+    resultConceptUndefined: "no identificado",
+    resultConceptError: "error de clasificación",
+    resultConceptNotEvaluated: "no evaluado",
   },
   en: {
     welcome: "Select an operation.",
@@ -136,6 +144,10 @@ const catalogs = {
     resultItems: "Items:",
     resultIssues: "Issues:",
     resultNoPurchase: "No purchase could be extracted.",
+    resultConcept: "Concept:",
+    resultConceptUndefined: "not identified",
+    resultConceptError: "classification error",
+    resultConceptNotEvaluated: "not evaluated",
   },
 }
 export const telegramFlowText = (lang: string) =>
@@ -159,6 +171,11 @@ export type AssistanceResultSummary = {
     items: unknown[]
   } | null
   issues: { code: string; field: string; message: string }[]
+  financialConcept?: {
+    financialConceptId: string | null
+    status: "MATCHED" | "UNDEFINED" | "ERROR" | "NOT_EVALUATED"
+    name?: string
+  }
 }
 
 export function telegramAssistanceResult(
@@ -185,6 +202,22 @@ export function telegramAssistanceResult(
   } else {
     lines.push(text.resultNoPurchase)
   }
+
+  const concept = result.financialConcept
+  const conceptStatus = concept?.status ?? "NOT_EVALUATED"
+  const conceptLabel =
+    conceptStatus === "MATCHED"
+      ? (concept?.name ??
+        concept?.financialConceptId ??
+        text.resultConceptUndefined)
+      : conceptStatus === "UNDEFINED"
+        ? text.resultConceptUndefined
+        : conceptStatus === "ERROR"
+          ? text.resultConceptError
+          : text.resultConceptNotEvaluated
+  lines.push(
+    text.resultConcept + " " + conceptLabel + " (" + conceptStatus + ")"
+  )
 
   if (result.issues.length) {
     lines.push(text.resultIssues + " " + result.issues.length)
