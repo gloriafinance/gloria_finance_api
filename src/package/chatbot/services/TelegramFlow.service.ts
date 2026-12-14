@@ -4,7 +4,10 @@ import {
   getTelegramReplyCatalog,
   resolveTelegramMenuAction,
 } from "../localization/TelegramLinkReply.localization"
-import { telegramFlowText } from "../localization/TelegramFlow.localization"
+import {
+  telegramFlowText,
+  telegramManualConceptSelectionMessage,
+} from "../localization/TelegramFlow.localization"
 import {
   appendAttachment,
   currentStepDefinition,
@@ -23,7 +26,7 @@ import {
   type TelegramSession,
 } from "../types/TelegramFlow.type"
 import { toAssistanceCountry } from "./AssistanceContract"
-import type { TelegramChatBotService } from "./ChatBot.service"
+import type { TelegramChatBotService, InlineKeyboard } from "./ChatBot.service"
 import { logErrorMessage, telegramLogContext } from "./TelegramLogContext"
 import { TelegramFlowRenderer } from "./TelegramFlowRenderer"
 import type { TelegramAccess } from "./TelegramAccess.service"
@@ -33,11 +36,25 @@ import type {
   TelegramSessionTransaction,
 } from "./TelegramSession.service"
 import type { TelegramFinancialCatalogs } from "./chatbot/FinancialTools"
+import {
+  TelegramPendingOperationService,
+  type TelegramPendingOperationStore,
+  buildPendingConceptKeyboard,
+  classifyPendingConceptCallback,
+  getPendingOperationSessionId,
+} from "./TelegramPendingOperation.service"
+import type { TelegramPendingOperation } from "../types/TelegramPendingOperation.type"
 
 export type TelegramFlowBot = Pick<
   TelegramChatBotService,
   "sendMainMenu" | "sendTelegramMessage" | "sendOptions" | "answerCallbackQuery"
->
+> & {
+  editMessageReplyMarkup?: (
+    chatId: string,
+    messageId: number,
+    keyboard?: InlineKeyboard
+  ) => Promise<void>
+}
 
 type FlowText = ReturnType<typeof telegramFlowText>
 
@@ -51,7 +68,8 @@ export class TelegramFlowService {
     private readonly language: TelegramLanguage,
     private readonly catalogs: TelegramFinancialCatalogs,
     private readonly bot: TelegramFlowBot,
-    private readonly dispatch: (session: TelegramSession) => Promise<void>
+    private readonly dispatch: (session: TelegramSession) => Promise<void>,
+    private readonly pendingOperations: TelegramPendingOperationStore = TelegramPendingOperationService.getInstance()
   ) {
     this.renderer = new TelegramFlowRenderer(bot)
   }
@@ -84,6 +102,21 @@ export class TelegramFlowService {
       await this.bot.sendTelegramMessage(
         event.chatId,
         getTelegramReplyCatalog(event.lang).missingToken
+      )
+      return
+    }
+
+    const pendingSessionId = getPendingOperationSessionId(event.callback?.data)
+    if (pendingSessionId) {
+      const { lang } = (await this.language.resolve({
+        churchId: actor.churchId,
+        memberId: actor.memberId,
+      })) ?? { lang: event.lang }
+      await this.handlePendingConceptCallback(
+        actor,
+        event,
+        pendingSessionId,
+        lang
       )
       return
     }
@@ -528,5 +561,290 @@ export class TelegramFlowService {
       lang: session.lang,
       message: telegramFlowText(session.lang).queued,
     })
+  }
+
+  private async handlePendingConceptCallback(
+    actor: TelegramActor,
+    event: TelegramEvent,
+    sessionId: string,
+    lang: string
+  ): Promise<void> {
+    const text = telegramFlowText(lang)
+    try {
+      await this.pendingOperations.run(sessionId, async (pending, save) => {
+        if (!pending) {
+          this.logger.info("telegram.pending_operation.not_found_or_expired", {
+            sessionId,
+            chatId: actor.chatId,
+          })
+          await this.bot.sendTelegramMessage(actor.chatId, text.expired)
+          return
+        }
+
+        // 2. Verificar que pertenece a la iglesia, usuario y chat correspondientes
+        if (
+          pending.churchId !== actor.churchId ||
+          pending.userId !== actor.userId ||
+          pending.chatId !== actor.chatId
+        ) {
+          this.logger.warn("telegram.pending_operation.actor_mismatch", {
+            sessionId,
+            actorChurchId: actor.churchId,
+            actorUserId: actor.userId,
+            actorChatId: actor.chatId,
+            operationChurchId: pending.churchId,
+            operationUserId: pending.userId,
+            operationChatId: pending.chatId,
+          })
+          return
+        }
+
+        // 3. Verificar que la operación continúa vigente
+        if (pending.expiresAt && Date.now() > pending.expiresAt) {
+          this.logger.info("telegram.pending_operation.expired", {
+            sessionId,
+          })
+          await this.bot.sendTelegramMessage(actor.chatId, text.expired)
+          return
+        }
+
+        // 4. Revalidar los permisos del usuario
+        if (!(await this.access.can(actor, pending.operationType))) {
+          this.logger.warn("telegram.pending_operation.permission_revoked", {
+            sessionId,
+            userId: actor.userId,
+            action: pending.operationType,
+          })
+          await this.bot.sendTelegramMessage(actor.chatId, text.forbidden)
+          return
+        }
+
+        if (!isActionAvailable(pending.operationType)) {
+          this.logger.warn("telegram.pending_operation.action_unavailable", {
+            sessionId,
+            action: pending.operationType,
+          })
+          await this.bot.sendTelegramMessage(actor.chatId, text.notAvailable)
+          return
+        }
+
+        const callback = classifyPendingConceptCallback(
+          pending,
+          event.callback?.data
+        )
+        if (callback.kind === "invalid") {
+          this.logger.debug("telegram.pending_operation.callback_invalid", {
+            sessionId,
+            revision: pending.revision,
+          })
+          return
+        }
+
+        // Permitir recuperar la confirmación de una operación RESOLVED o CANCELLED sin repetir la transición
+        if (pending.status === "RESOLVED") {
+          this.logger.debug("telegram.pending_operation.already_resolved", {
+            sessionId,
+          })
+          if (this.bot.editMessageReplyMarkup) {
+            await this.bot
+              .editMessageReplyMarkup(actor.chatId, event.messageId, [])
+              .catch(() => undefined)
+          }
+          await this.bot.sendTelegramMessage(
+            actor.chatId,
+            text.conceptSelected(pending.selectedFinancialConcept?.name ?? "")
+          )
+          return
+        }
+
+        if (pending.status === "CANCELLED") {
+          this.logger.debug("telegram.pending_operation.already_cancelled", {
+            sessionId,
+          })
+          if (this.bot.editMessageReplyMarkup) {
+            await this.bot
+              .editMessageReplyMarkup(actor.chatId, event.messageId, [])
+              .catch(() => undefined)
+          }
+          await this.bot.sendTelegramMessage(actor.chatId, text.cancelled)
+          return
+        }
+
+        if (callback.kind === "stale") {
+          // Recuperación ante callback obsoleto: renderizar el teclado del estado persistido actual sin ejecutar la acción obsoleta
+          this.logger.info(
+            "telegram.pending_operation.callback_stale_recovering",
+            {
+              sessionId,
+              callbackRevision: callback.revision,
+              revision: pending.revision,
+            }
+          )
+          await this.deliverPendingKeyboard(
+            actor,
+            event.messageId,
+            lang,
+            pending,
+            text
+          )
+          return
+        }
+
+        const value = callback.value
+
+        // Handle Cancel
+        if (value === "cancel") {
+          this.logger.info("telegram.pending_operation.cancelled", {
+            sessionId,
+            chatId: actor.chatId,
+          })
+          pending.status = "CANCELLED"
+          pending.updatedAt = Date.now()
+          await save(pending)
+          if (this.bot.editMessageReplyMarkup) {
+            await this.bot
+              .editMessageReplyMarkup(actor.chatId, event.messageId, [])
+              .catch(() => undefined)
+          }
+          await this.bot.sendTelegramMessage(actor.chatId, text.cancelled)
+          return
+        }
+
+        // 5. Consultar nuevamente el catálogo financiero
+        const activeConcepts = await this.catalogs.list(
+          pending.churchId,
+          pending.operationType,
+          "FINANCIAL_CONCEPT"
+        )
+
+        // Handle Pagination: next / previous
+        if (value === "next" || value === "previous") {
+          const delta = value === "next" ? 1 : -1
+          const targetPage = pending.page + delta
+          const validPage =
+            targetPage >= 0 && targetPage * PAGE_SIZE < activeConcepts.length
+              ? targetPage
+              : 0
+          pending.page = validPage
+          pending.revision++
+          pending.options = activeConcepts
+          pending.updatedAt = Date.now()
+          await save(pending)
+          await this.deliverPendingKeyboard(
+            actor,
+            event.messageId,
+            lang,
+            pending,
+            text
+          )
+          return
+        }
+
+        // Handle Selection: index
+        const index = Number(value)
+        const onPage =
+          index >= pending.page * PAGE_SIZE &&
+          index < (pending.page + 1) * PAGE_SIZE
+        const option = pending.options[index]
+
+        if (!option || !onPage) {
+          this.logger.debug("telegram.pending_operation.option_not_on_page", {
+            sessionId,
+            index,
+            page: pending.page,
+          })
+          await this.deliverPendingKeyboard(
+            actor,
+            event.messageId,
+            lang,
+            pending,
+            text
+          )
+          return
+        }
+
+        // 6. Verificar que el concepto seleccionado continúa activo y corresponde al tipo de operación
+        const matchedActive = activeConcepts.find((c) => c.id === option.id)
+        if (!matchedActive) {
+          this.logger.warn("telegram.pending_operation.concept_inactive", {
+            sessionId,
+            conceptId: option.id,
+          })
+          pending.options = activeConcepts
+          pending.page = 0
+          pending.revision++
+          pending.updatedAt = Date.now()
+          await save(pending)
+          await this.deliverPendingKeyboard(
+            actor,
+            event.messageId,
+            lang,
+            pending,
+            text
+          )
+          return
+        }
+
+        // 7. Persistir atómicamente la selección manual
+        pending.selectedFinancialConcept = {
+          id: matchedActive.id,
+          name: matchedActive.label,
+        }
+        pending.status = "RESOLVED"
+        pending.updatedAt = Date.now()
+        await save(pending)
+
+        this.logger.info("telegram.pending_operation.resolved", {
+          sessionId,
+          conceptId: matchedActive.id,
+          conceptName: matchedActive.label,
+        })
+
+        // 8. Invalidar los botones anteriores
+        if (this.bot.editMessageReplyMarkup) {
+          await this.bot
+            .editMessageReplyMarkup(actor.chatId, event.messageId, [])
+            .catch(() => undefined)
+        }
+
+        // 9. Notificar que la compra está preparada para su registro
+        await this.bot.sendTelegramMessage(
+          actor.chatId,
+          text.conceptSelected(matchedActive.label)
+        )
+      })
+    } catch (error) {
+      this.logger.error("telegram.pending_operation.error", {
+        sessionId,
+        error: logErrorMessage(error),
+      })
+      throw error
+    }
+  }
+
+  private async deliverPendingKeyboard(
+    actor: TelegramActor,
+    messageId: number,
+    lang: string,
+    pending: TelegramPendingOperation,
+    text: FlowText
+  ): Promise<void> {
+    const keyboard = buildPendingConceptKeyboard(pending, text)
+    let promptMessage = telegramManualConceptSelectionMessage(
+      lang,
+      pending.assistanceResponse
+    )
+    if (!pending.options.length) {
+      promptMessage += "\n" + text.empty
+    }
+    if (this.bot.editMessageReplyMarkup) {
+      try {
+        await this.bot.editMessageReplyMarkup(actor.chatId, messageId, keyboard)
+        return
+      } catch {
+        // Fall back to sending a new message with the persisted keyboard.
+      }
+    }
+    await this.bot.sendOptions(actor.chatId, promptMessage, keyboard)
   }
 }

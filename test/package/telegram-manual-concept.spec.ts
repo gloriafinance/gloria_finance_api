@@ -1,0 +1,1258 @@
+import { describe, expect, it, jest } from "bun:test"
+import type Redis from "ioredis"
+import { TelegramAssistanceJob } from "@/package/chatbot/jobs/TelegramAssistance.job"
+import {
+  TelegramFlowService,
+  type TelegramFlowBot,
+} from "@/package/chatbot/services/TelegramFlow.service"
+import type { TelegramSessionStore } from "@/package/chatbot/services/TelegramSession.service"
+import {
+  TelegramPendingOperationService,
+  pendingOperationCallbackData,
+} from "@/package/chatbot/services/TelegramPendingOperation.service"
+import type { TelegramPendingOperation } from "@/package/chatbot/types/TelegramPendingOperation.type"
+import type {
+  TelegramActor,
+  TelegramEvent,
+  TelegramOption,
+  TelegramSession,
+} from "@/package/chatbot/types/TelegramFlow.type"
+import type { GloriaAssistanceResponse } from "@/package/chatbot/services/GloriaAssistance.client"
+
+class FakeRedis {
+  readonly values = new Map<string, string>()
+  readonly ttls = new Map<string, number>()
+
+  async set(
+    key: string,
+    value: string,
+    mode?: string,
+    ttl?: number,
+    option?: string
+  ) {
+    if (option === "NX" && this.values.has(key)) return null
+    this.values.set(key, value)
+    if (mode && ttl !== undefined) {
+      this.ttls.set(key, ttl)
+    }
+    return "OK"
+  }
+
+  async get(key: string) {
+    return this.values.get(key) ?? null
+  }
+
+  async eval(script: string, _numKeys: number, ...args: string[]) {
+    // MUTATE script: checks lock ownership AND key existence before writing
+    if (script.includes("KEYS[2]")) {
+      const [lock, target, token, value, ttl] = args
+      if (this.values.get(lock!) !== token) return 0
+      if (!this.values.has(target!)) return -1
+      this.values.set(target!, value!)
+      if (ttl) this.ttls.set(target!, Number(ttl))
+      return 1
+    }
+
+    // CREATE_INITIAL script: atomic create-if-absent
+    if (script.includes("'EXISTS'")) {
+      const [key, value, ttl] = args
+      if (this.values.has(key!)) return 0
+      this.values.set(key!, value!)
+      if (ttl) this.ttls.set(key!, Number(ttl))
+      return 1
+    }
+
+    // RELEASE script: delete lock only if token matches
+    const [lock, token] = args
+    if (this.values.get(lock!) !== token) return 0
+    this.values.delete(lock!)
+    return 1
+  }
+}
+
+const actor: TelegramActor = {
+  churchId: "church-1",
+  userId: "user-1",
+  chatId: "100",
+  telegramUserId: "100",
+  memberId: "member-1",
+}
+
+const pendingKey = (sessionId: string) =>
+  `telegram:pending_operation:${sessionId}`
+const pendingLockKey = (sessionId: string) => `${pendingKey(sessionId)}:lock`
+
+const createSession = (
+  overrides: Partial<TelegramSession> = {}
+): TelegramSession => ({
+  churchId: actor.churchId,
+  userId: actor.userId,
+  chatId: actor.chatId,
+  telegramUserId: actor.telegramUserId,
+  sessionId: "session-1",
+  action: "PURCHASE",
+  lang: "es",
+  country: "BR",
+  stepIndex: 3,
+  revision: 3,
+  page: 0,
+  options: [],
+  ready: true,
+  data: {
+    costCenterId: "cost-1",
+    availabilityAccountId: "account-1",
+    description: "Compra de útiles",
+    attachments: [{ fileId: "file-1", mimeType: "image/jpeg", messageId: 10 }],
+  },
+  ...overrides,
+})
+
+const validPurchaseResponse = (
+  conceptStatus:
+    "MATCHED" | "UNDEFINED" | "ERROR" | "NOT_EVALUATED" = "MATCHED",
+  conceptId: string | null = "concept-1"
+): GloriaAssistanceResponse => ({
+  requestId: "session-1",
+  operationType: "PURCHASE",
+  status: "VALID",
+  purchase: {
+    purchaseDate: "2026-10-03",
+    currency: "BRL",
+    total: "160,31",
+    tax: "0.00",
+    items: [
+      { name: "Item 1", quantity: "1", price: "20.00", total: "20.00" },
+      { name: "Item 2", quantity: "1", price: "20.00", total: "20.00" },
+      { name: "Item 3", quantity: "1", price: "20.00", total: "20.00" },
+      { name: "Item 4", quantity: "1", price: "20.00", total: "20.00" },
+      { name: "Item 5", quantity: "1", price: "20.00", total: "20.00" },
+      { name: "Item 6", quantity: "1", price: "60.31", total: "60.31" },
+    ],
+  },
+  issues: [],
+  financialConcept: {
+    financialConceptId: conceptId,
+    status: conceptStatus,
+  },
+})
+
+const createInitialPendingOperation = (
+  sessionId = "session-1",
+  overrides: Partial<TelegramPendingOperation> = {}
+): TelegramPendingOperation => ({
+  sessionId,
+  requestId: sessionId,
+  operationType: "PURCHASE",
+  churchId: actor.churchId,
+  userId: actor.userId,
+  chatId: actor.chatId,
+  telegramUserId: actor.telegramUserId,
+  costCenterId: "cost-1",
+  availabilityAccountId: "account-1",
+  description: "Compra",
+  attachments: [{ fileId: "f-1", mimeType: "image/jpeg", messageId: 1 }],
+  assistanceResponse: validPurchaseResponse("UNDEFINED", null),
+  options: [
+    { id: "c-1", label: "Concept 1" },
+    { id: "c-2", label: "Concept 2" },
+    { id: "c-3", label: "Concept 3" },
+    { id: "c-4", label: "Concept 4" },
+    { id: "c-5", label: "Concept 5" },
+    { id: "c-6", label: "Concept 6" },
+    { id: "c-7", label: "Concept 7" },
+    { id: "c-8", label: "Concept 8" },
+    { id: "c-9", label: "Concept 9" },
+    { id: "c-10", label: "Concept 10" },
+  ],
+  status: "PENDING",
+  revision: 0,
+  page: 0,
+  createdAt: Date.now(),
+  expiresAt: Date.now() + 172800 * 1000,
+  ...overrides,
+})
+
+describe("Telegram Manual Financial Concept Selection", () => {
+  describe("TelegramPendingOperationService atomic locking, ownership, and expiry", () => {
+    const buildStore = () => {
+      const redis = new FakeRedis()
+      const service = new TelegramPendingOperationService(
+        redis as unknown as Redis
+      )
+      return { redis, service }
+    }
+
+    it("prevents overwriting an existing operation during concurrent initial creation", async () => {
+      const { service } = buildStore()
+      const op1 = createInitialPendingOperation("session-1", {
+        description: "Primera creación",
+      })
+      const op2 = createInitialPendingOperation("session-1", {
+        description: "Sobrescritura concurrente",
+      })
+
+      const [first, second] = await Promise.all([
+        service.create(op1),
+        service.create(op2),
+      ])
+
+      expect([first, second].filter(Boolean).length).toBe(1)
+      const stored = await service.get("session-1")
+      expect(stored?.description).toBe(
+        first ? "Primera creación" : "Sobrescritura concurrente"
+      )
+    })
+
+    it("aborts write when lock ownership is lost during slow processing", async () => {
+      const { redis, service } = buildStore()
+      await service.create(createInitialPendingOperation())
+
+      await expect(
+        service.run("session-1", async (pending, save) => {
+          expect(pending?.sessionId).toBe("session-1")
+          // Lock expired and another worker acquired it
+          redis.values.set(pendingLockKey("session-1"), "another-token")
+          await save({ ...pending!, revision: 1 })
+        })
+      ).rejects.toThrow("Telegram pending operation lock expired")
+
+      const stored = await service.get("session-1")
+      expect(stored?.revision).toBe(0)
+      // Must not delete the other worker's lock on finally
+      expect(redis.values.get(pendingLockKey("session-1"))).toBe(
+        "another-token"
+      )
+    })
+
+    it("prevents overwriting a subsequent winner selection after losing lock ownership", async () => {
+      const { redis, service } = buildStore()
+      const initial = createInitialPendingOperation()
+      await service.create(initial)
+
+      await expect(
+        service.run("session-1", async (pendingA, saveA) => {
+          // Process B wins lock and resolves operation
+          redis.values.set(pendingLockKey("session-1"), "token-b")
+          redis.values.set(
+            pendingKey("session-1"),
+            JSON.stringify({
+              ...initial,
+              status: "RESOLVED",
+              selectedFinancialConcept: {
+                id: "winner",
+                name: "Winner Concept",
+              },
+            })
+          )
+
+          // Process A wakes up and tries to overwrite with CANCELLED
+          await saveA({ ...pendingA!, status: "CANCELLED" })
+        })
+      ).rejects.toThrow("Telegram pending operation lock expired")
+
+      const stored = await service.get("session-1")
+      expect(stored?.status).toBe("RESOLVED")
+      expect(stored?.selectedFinancialConcept?.id).toBe("winner")
+    })
+
+    it("enforces mutual exclusion on concurrent selection vs cancellation", async () => {
+      const { service } = buildStore()
+      await service.create(createInitialPendingOperation())
+
+      let markFirstStarted!: () => void
+      const firstStarted = new Promise<void>((resolve) => {
+        markFirstStarted = resolve
+      })
+      let allowFirstFinish!: () => void
+      const holdFirst = new Promise<void>((resolve) => {
+        allowFirstFinish = resolve
+      })
+
+      const selectionRun = service.run("session-1", async (op, save) => {
+        markFirstStarted()
+        await holdFirst
+        op!.status = "RESOLVED"
+        op!.selectedFinancialConcept = { id: "c-1", name: "Concept 1" }
+        await save(op!)
+      })
+
+      await firstStarted
+
+      const cancelRun = service.run("session-1", async (op, save) => {
+        op!.status = "CANCELLED"
+        await save(op!)
+      })
+
+      await expect(cancelRun).rejects.toThrow(
+        "Telegram pending operation is busy"
+      )
+
+      allowFirstFinish()
+      await selectionRun
+
+      const stored = await service.get("session-1")
+      expect(stored?.status).toBe("RESOLVED")
+      expect(stored?.selectedFinancialConcept?.id).toBe("c-1")
+    })
+
+    it("refuses to save when operation expires by timestamp during processing", async () => {
+      const { service } = buildStore()
+      await service.create(createInitialPendingOperation())
+
+      await expect(
+        service.run("session-1", async (pending, save) => {
+          await save({ ...pending!, expiresAt: Date.now() - 1000 })
+        })
+      ).rejects.toThrow("Telegram pending operation expired")
+    })
+
+    it("refuses to resurrect an operation whose Redis key expired during processing", async () => {
+      const { redis, service } = buildStore()
+      await service.create(createInitialPendingOperation())
+
+      await expect(
+        service.run("session-1", async (pending, save) => {
+          // Simulate Redis TTL expiring the pending operation key mid-flight
+          redis.values.delete(pendingKey("session-1"))
+          await save({
+            ...pending!,
+            status: "RESOLVED",
+            selectedFinancialConcept: { id: "c-1", name: "Concept 1" },
+          })
+        })
+      ).rejects.toThrow("Telegram pending operation expired")
+
+      expect(await service.get("session-1")).toBeUndefined()
+    })
+  })
+
+  describe("TelegramAssistanceJob classification and recovery behavior", () => {
+    function createJobFixture(
+      options: {
+        assistanceResponse?: GloriaAssistanceResponse
+        activeConcepts?: TelegramOption[]
+        cached?: string | null
+        pendingOperation?: TelegramPendingOperation
+        sendOptionsError?: Error
+        createError?: Error
+      } = {}
+    ) {
+      const redis = new FakeRedis()
+      const pendingOperations = new TelegramPendingOperationService(
+        redis as unknown as Redis
+      )
+      if (options.pendingOperation) {
+        redis.values.set(
+          pendingKey(options.pendingOperation.sessionId),
+          JSON.stringify(options.pendingOperation)
+        )
+      }
+      if (options.createError) {
+        jest
+          .spyOn(pendingOperations, "create")
+          .mockRejectedValueOnce(options.createError)
+      }
+
+      const messages: string[] = []
+      const sentOptions: Array<{ text: string; keyboard: unknown }> = []
+      const generate = jest.fn(
+        async () => options.assistanceResponse ?? validPurchaseResponse()
+      )
+      const downloadFile = jest.fn(async () => ({
+        mimeType: "image/jpeg",
+        data: "BASE64_DATA",
+      }))
+      const concepts = options.activeConcepts ?? [
+        { id: "concept-1", label: "Compra operativa" },
+        { id: "concept-2", label: "Material de oficina" },
+      ]
+
+      const cache = {
+        get: jest.fn(async () => options.cached ?? null),
+        set: jest.fn(async () => "OK"),
+      }
+
+      const bot = {
+        sendTelegramMessage: jest.fn(
+          async (_chatId: string, message: string) => {
+            messages.push(message)
+          }
+        ),
+        sendOptions: jest.fn(
+          async (_chatId: string, text: string, keyboard: unknown) => {
+            if (options.sendOptionsError) {
+              throw options.sendOptionsError
+            }
+            sentOptions.push({ text, keyboard })
+            messages.push(text)
+          }
+        ),
+        downloadFile,
+      }
+
+      const job = new TelegramAssistanceJob({
+        bot,
+        access: {
+          resolve: jest.fn(async () => actor),
+          can: jest.fn(async () => true),
+        },
+        catalogs: {
+          list: jest.fn(async (_churchId, _action, step) => {
+            if (step === "FINANCIAL_CONCEPT") return concepts
+            if (step === "COST_CENTER")
+              return [{ id: "cost-1", label: "Cost Center" }]
+            if (step === "AVAILABILITY_ACCOUNT")
+              return [{ id: "account-1", label: "Account" }]
+            return [{ id: step + "-1", label: step }]
+          }),
+        },
+        assistance: { generate },
+        cache: cache as unknown as Pick<Redis, "get" | "set">,
+        isFinalAttempt: jest.fn(async () => false),
+        pendingOperations,
+      })
+
+      return {
+        job,
+        redis,
+        messages,
+        sentOptions,
+        generate,
+        downloadFile,
+        pendingOperations,
+        cache,
+        bot,
+      }
+    }
+
+    it("1. VALID + UNDEFINED requests manual selection and persists pending operation", async () => {
+      const f = createJobFixture({
+        assistanceResponse: validPurchaseResponse("UNDEFINED", null),
+      })
+
+      await f.job.handle(createSession())
+
+      const op = await f.pendingOperations.get("session-1")
+      expect(op).toBeDefined()
+      expect(op!.status).toBe("PENDING")
+      expect(op!.operationType).toBe("PURCHASE")
+      expect(op!.churchId).toBe(actor.churchId)
+      expect(op!.userId).toBe(actor.userId)
+      expect(op!.costCenterId).toBe("cost-1")
+      expect(op!.availabilityAccountId).toBe("account-1")
+      expect(op!.description).toBe("Compra de útiles")
+      expect(op!.assistanceResponse.financialConcept?.status).toBe("UNDEFINED")
+      expect(op!.selectedFinancialConcept).toBeUndefined()
+
+      expect(f.sentOptions.length).toBe(1)
+      const prompt = f.sentOptions[0]!.text
+      expect(prompt).toContain("Compra procesada correctamente")
+      expect(prompt).toContain("Fecha: 03/10/2026")
+      expect(prompt).toContain("Total: R$ 160,31")
+      expect(prompt).toContain("Productos: 6")
+      expect(prompt).toContain(
+        "No pude identificar automáticamente el concepto financiero. Selecciona el concepto correspondiente."
+      )
+
+      const keyboard = f.sentOptions[0]!.keyboard as any[]
+      expect(keyboard.some((row) => row[0].text === "Compra operativa")).toBe(
+        true
+      )
+      expect(
+        keyboard.some((row) => row[0].text === "Material de oficina")
+      ).toBe(true)
+      expect(keyboard.some((row) => row[0].text === "❌ Cancelar")).toBe(true)
+    })
+
+    it("2. VALID + ERROR requests manual selection and persists pending operation", async () => {
+      const f = createJobFixture({
+        assistanceResponse: validPurchaseResponse("ERROR", null),
+      })
+
+      await f.job.handle(createSession())
+
+      const op = await f.pendingOperations.get("session-1")
+      expect(op).toBeDefined()
+      expect(op!.status).toBe("PENDING")
+      expect(op!.assistanceResponse.financialConcept?.status).toBe("ERROR")
+      expect(f.sentOptions.length).toBe(1)
+      expect(f.sentOptions[0]!.text).toContain(
+        "No pude identificar automáticamente el concepto financiero"
+      )
+    })
+
+    it("3. VALID + MATCHED maintains current behavior without regressions", async () => {
+      const f = createJobFixture({
+        assistanceResponse: validPurchaseResponse("MATCHED", "concept-1"),
+      })
+
+      await f.job.handle(createSession())
+
+      expect(await f.pendingOperations.get("session-1")).toBeUndefined()
+      expect(f.sentOptions.length).toBe(0)
+      expect(f.messages.length).toBe(1)
+      expect(f.messages[0]).toContain("VALID")
+      expect(f.messages[0]).toContain("Compra operativa (MATCHED)")
+    })
+
+    it("4. Invalid extractions maintain current behavior without manual prompt", async () => {
+      for (const status of [
+        "INVALID",
+        "INCOMPLETE",
+        "REVIEW_REQUIRED",
+      ] as const) {
+        const f = createJobFixture({
+          assistanceResponse: {
+            requestId: "session-1",
+            operationType: "PURCHASE",
+            status,
+            purchase: null,
+            issues: [
+              { code: "CODE", field: "field", message: "Error message" },
+            ],
+            financialConcept: {
+              financialConceptId: null,
+              status: "NOT_EVALUATED",
+            },
+          },
+        })
+
+        await f.job.handle(createSession())
+
+        expect(await f.pendingOperations.get("session-1")).toBeUndefined()
+        expect(f.sentOptions.length).toBe(0)
+        expect(f.messages.at(-1)).toContain(status)
+        expect(f.messages.at(-1)).toContain("NOT_EVALUATED")
+      }
+    })
+
+    it("5. Catálogo sin conceptos disponibles before Assistance call notifies noConcepts", async () => {
+      const f = createJobFixture({
+        activeConcepts: [],
+      })
+
+      await f.job.handle(createSession())
+
+      expect(await f.pendingOperations.get("session-1")).toBeUndefined()
+      expect(f.sentOptions.length).toBe(0)
+      expect(f.messages.at(-1)).toBe(
+        "No hay conceptos financieros de compra activos en esta iglesia. Configúralos en Glória Finance antes de registrar la compra."
+      )
+    })
+
+    it("6. PENDING sin caché de extracción recupera teclado vigente sin descargar archivos ni invocar Assistance", async () => {
+      const existingPending = createInitialPendingOperation("session-1", {
+        page: 1,
+        revision: 2,
+      })
+      const f = createJobFixture({
+        cached: null,
+        pendingOperation: existingPending,
+      })
+
+      await f.job.handle(createSession())
+
+      expect(f.generate).not.toHaveBeenCalled()
+      expect(f.downloadFile).not.toHaveBeenCalled()
+      expect(f.sentOptions.length).toBe(1)
+      expect(f.sentOptions[0]!.text).toContain("Compra procesada correctamente")
+      // Preserves persisted options, page and revision on the recovered keyboard
+      const keyboard = f.sentOptions[0]!.keyboard as any[]
+      expect(keyboard[0][0].text).toBe("Concept 9")
+      expect(keyboard[0][0].callback_data).toBe("c:session-1:2:8")
+
+      const persisted = (await f.pendingOperations.get("session-1"))!
+      expect(persisted.revision).toBe(2)
+      expect(persisted.page).toBe(1)
+      expect(persisted.options[8]!.label).toBe("Concept 9")
+    })
+
+    it("6b. Regresión: reintento con catálogo reordenado conserva el mapeo índice→concepto persistido", async () => {
+      const persistedOptions = [
+        { id: "infra", label: "Infraestructura" },
+        { id: "food", label: "Alimentación" },
+      ]
+      const existingPending = createInitialPendingOperation("session-1", {
+        revision: 1,
+        page: 0,
+        options: persistedOptions,
+      })
+      // Simulate the church catalog changing order between the original prompt and the retry
+      const f = createJobFixture({
+        cached: null,
+        pendingOperation: existingPending,
+        activeConcepts: [
+          { id: "food", label: "Alimentación" },
+          { id: "infra", label: "Infraestructura" },
+        ],
+      })
+
+      await f.job.handle(createSession())
+
+      expect(f.generate).not.toHaveBeenCalled()
+      expect(f.sentOptions.length).toBe(1)
+      const keyboard = f.sentOptions[0]!.keyboard as any[]
+      const firstButton = keyboard[0][0]
+      expect(firstButton.text).toBe("Infraestructura")
+      expect(firstButton.callback_data).toBe("c:session-1:1:0")
+
+      // Persisted mapping remains the source of truth and was not rewritten
+      const persisted = (await f.pendingOperations.get("session-1"))!
+      expect(persisted.revision).toBe(1)
+      expect(persisted.options).toEqual(persistedOptions)
+      expect(persisted.options[0]!.label).toBe(firstButton.text)
+    })
+
+    it("7. RESOLVED sin caché de extracción conserva selección sin invocar Assistance", async () => {
+      const existingResolved = createInitialPendingOperation("session-1", {
+        status: "RESOLVED",
+        revision: 1,
+        selectedFinancialConcept: {
+          id: "concept-1",
+          name: "Compra operativa",
+        },
+      })
+      const f = createJobFixture({
+        cached: null,
+        pendingOperation: existingResolved,
+      })
+
+      await f.job.handle(createSession())
+
+      expect(f.generate).not.toHaveBeenCalled()
+      expect(f.downloadFile).not.toHaveBeenCalled()
+      expect(f.sentOptions.length).toBe(0)
+      const op = await f.pendingOperations.get("session-1")
+      expect(op?.status).toBe("RESOLVED")
+      expect(op?.selectedFinancialConcept?.id).toBe("concept-1")
+    })
+
+    it("8. CANCELLED sin caché de extracción finaliza sin reactivar ni invocar Assistance", async () => {
+      const existingCancelled = createInitialPendingOperation("session-1", {
+        status: "CANCELLED",
+        revision: 1,
+      })
+      const f = createJobFixture({
+        cached: null,
+        pendingOperation: existingCancelled,
+      })
+
+      await f.job.handle(createSession())
+
+      expect(f.generate).not.toHaveBeenCalled()
+      expect(f.downloadFile).not.toHaveBeenCalled()
+      expect(f.sentOptions.length).toBe(0)
+      const op = await f.pendingOperations.get("session-1")
+      expect(op?.status).toBe("CANCELLED")
+    })
+
+    it("9. Propaga fallo de Telegram durante reintento con caché sin sustituir por notificación genérica", async () => {
+      const cachedResult = validPurchaseResponse("UNDEFINED", null)
+      const f = createJobFixture({
+        cached: JSON.stringify(cachedResult),
+        sendOptionsError: new Error("Telegram delivery timeout"),
+      })
+
+      await expect(f.job.handle(createSession())).rejects.toThrow(
+        "Telegram delivery timeout"
+      )
+      expect(f.generate).not.toHaveBeenCalled()
+      expect(f.bot.sendTelegramMessage).not.toHaveBeenCalled()
+    })
+
+    it("10. Propaga fallo de Redis durante reintento con caché sin sustituir por notificación genérica", async () => {
+      const cachedResult = validPurchaseResponse("UNDEFINED", null)
+      const f = createJobFixture({
+        cached: JSON.stringify(cachedResult),
+        createError: new Error("Redis write timeout"),
+      })
+
+      await expect(f.job.handle(createSession())).rejects.toThrow(
+        "Redis write timeout"
+      )
+      expect(f.generate).not.toHaveBeenCalled()
+      expect(f.bot.sendTelegramMessage).not.toHaveBeenCalled()
+    })
+
+    it("11. JSON corrupto en caché sigue notificando fallback genérico sin reintentar Assistance", async () => {
+      const f = createJobFixture({
+        cached: "{invalid-json",
+      })
+
+      await f.job.handle(createSession())
+
+      expect(f.generate).not.toHaveBeenCalled()
+      expect(f.messages.at(-1)).toContain("Glória Assistance preparó los datos")
+    })
+  })
+
+  describe("TelegramFlowService manual concept selection, recovery, and concurrency", () => {
+    function createFlowFixture(
+      options: {
+        allowed?: boolean
+        activeConcepts?: TelegramOption[]
+        pendingOperation?: TelegramPendingOperation
+        onCatalogList?: () => Promise<void>
+      } = {}
+    ) {
+      let allowed = options.allowed ?? true
+      let activeConcepts = options.activeConcepts ?? [
+        { id: "c-1", label: "Concept 1" },
+        { id: "c-2", label: "Concept 2" },
+        { id: "c-3", label: "Concept 3" },
+        { id: "c-4", label: "Concept 4" },
+        { id: "c-5", label: "Concept 5" },
+        { id: "c-6", label: "Concept 6" },
+        { id: "c-7", label: "Concept 7" },
+        { id: "c-8", label: "Concept 8" },
+        { id: "c-9", label: "Concept 9" },
+        { id: "c-10", label: "Concept 10" },
+      ]
+
+      const redis = new FakeRedis()
+      const pendingStore = new TelegramPendingOperationService(
+        redis as unknown as Redis
+      )
+      if (options.pendingOperation) {
+        redis.values.set(
+          pendingKey(options.pendingOperation.sessionId),
+          JSON.stringify(options.pendingOperation)
+        )
+      }
+
+      const activeSession: { value?: TelegramSession } = { value: undefined }
+      const messages: string[] = []
+      const sentOptions: Array<{ text: string; keyboard: unknown }> = []
+      const editedMarkups: Array<{ messageId: number; keyboard: unknown }> = []
+      const answeredCallbacks: string[] = []
+
+      const sessionStore: TelegramSessionStore = {
+        async run(_actor, _id, handler) {
+          await handler({
+            read: async () =>
+              activeSession.value && structuredClone(activeSession.value),
+            save: async (next) => {
+              activeSession.value = structuredClone(next)
+            },
+            clear: async () => {
+              activeSession.value = undefined
+            },
+          })
+        },
+      }
+
+      const bot: TelegramFlowBot = {
+        sendMainMenu: jest.fn(async (input) => {
+          messages.push(input.message)
+        }),
+        sendTelegramMessage: jest.fn(async (_chatId, msg) => {
+          messages.push(msg)
+        }),
+        sendOptions: jest.fn(async (_chatId, msg, keyboard) => {
+          sentOptions.push({ text: msg, keyboard })
+          messages.push(msg)
+        }),
+        answerCallbackQuery: jest.fn(async (id) => {
+          answeredCallbacks.push(id)
+        }),
+        editMessageReplyMarkup: jest.fn(
+          async (_chatId, messageId, keyboard) => {
+            editedMarkups.push({ messageId, keyboard })
+          }
+        ),
+      }
+
+      const service = new TelegramFlowService(
+        sessionStore,
+        {
+          resolve: async () => actor,
+          can: async () => allowed,
+        },
+        {
+          resolve: async () => ({ lang: "es", country: "BR" }),
+        },
+        {
+          list: async (_churchId, _action, step) => {
+            if (options.onCatalogList) await options.onCatalogList()
+            if (step === "FINANCIAL_CONCEPT") return activeConcepts
+            return [{ id: step + "-1", label: step }]
+          },
+        },
+        bot,
+        async () => {},
+        pendingStore
+      )
+
+      let updateCount = 0
+      const sendCallback = (
+        data: string,
+        overrides: Partial<TelegramEvent> = {}
+      ) => {
+        updateCount++
+        return service.execute({
+          chatId: actor.chatId,
+          telegramUserId: actor.telegramUserId,
+          lang: "es",
+          updateId: updateCount,
+          messageId: 100 + updateCount,
+          callback: { id: "cb-" + updateCount, data },
+          ...overrides,
+        })
+      }
+
+      return {
+        service,
+        redis,
+        pendingStore,
+        activeSession,
+        messages,
+        sentOptions,
+        editedMarkups,
+        answeredCallbacks,
+        sendCallback,
+        bot,
+        setAllowed(value: boolean) {
+          allowed = value
+        },
+        setActiveConcepts(concepts: TelegramOption[]) {
+          activeConcepts = concepts
+        },
+      }
+    }
+
+    it("12. Selección exitosa resolves operation, invalidates buttons, and retains original response", async () => {
+      const pending = createInitialPendingOperation()
+      const f = createFlowFixture({ pendingOperation: pending })
+
+      await f.sendCallback(pendingOperationCallbackData(pending, "0"))
+
+      const op = (await f.pendingStore.get("session-1"))!
+      expect(op.status).toBe("RESOLVED")
+      expect(op.selectedFinancialConcept).toEqual({
+        id: "c-1",
+        name: "Concept 1",
+      })
+      expect(op.assistanceResponse.financialConcept?.status).toBe("UNDEFINED")
+      expect(f.editedMarkups.length).toBe(1)
+      expect(f.editedMarkups[0]!.keyboard).toEqual([])
+      expect(f.messages.at(-1)).toContain(
+        "Concepto financiero seleccionado: Concept 1"
+      )
+      expect(f.messages.at(-1)).toContain(
+        "La compra está preparada para su registro"
+      )
+    })
+
+    it("12b. Regresión: catálogo reordenado durante la selección resuelve exactamente el concepto mostrado", async () => {
+      const persistedOptions = [
+        { id: "infra", label: "Infraestructura" },
+        { id: "food", label: "Alimentación" },
+      ]
+      const pending = createInitialPendingOperation("session-1", {
+        revision: 1,
+        page: 0,
+        options: persistedOptions,
+      })
+      const f = createFlowFixture({
+        pendingOperation: pending,
+        // Catalog order flipped since the keyboard was rendered
+        activeConcepts: [
+          { id: "food", label: "Alimentación" },
+          { id: "infra", label: "Infraestructura" },
+        ],
+      })
+
+      // Index 0 button shown to the user is "Infraestructura"
+      await f.sendCallback(pendingOperationCallbackData(pending, "0"))
+
+      const op = (await f.pendingStore.get("session-1"))!
+      expect(op.status).toBe("RESOLVED")
+      expect(op.selectedFinancialConcept).toEqual({
+        id: "infra",
+        name: "Infraestructura",
+      })
+      expect(f.messages.at(-1)).toContain(
+        "Concepto financiero seleccionado: Infraestructura"
+      )
+    })
+
+    it("13. Paginación navigates forward and backward correctly", async () => {
+      const pending = createInitialPendingOperation()
+      const f = createFlowFixture({ pendingOperation: pending })
+
+      await f.sendCallback(pendingOperationCallbackData(pending, "next"))
+
+      let op = (await f.pendingStore.get("session-1"))!
+      expect(op.page).toBe(1)
+      expect(op.revision).toBe(1)
+      expect(f.editedMarkups.length).toBe(1)
+      const nextKeyboard = f.editedMarkups[0]!.keyboard as any[]
+      expect(nextKeyboard.some((row) => row[0].text === "Concept 9")).toBe(true)
+      expect(nextKeyboard.some((row) => row[0].text === "Concept 10")).toBe(
+        true
+      )
+
+      await f.sendCallback(pendingOperationCallbackData(op, "previous"))
+
+      op = (await f.pendingStore.get("session-1"))!
+      expect(op.page).toBe(0)
+      expect(op.revision).toBe(2)
+      const prevKeyboard = f.editedMarkups[1]!.keyboard as any[]
+      expect(prevKeyboard.some((row) => row[0].text === "Concept 1")).toBe(true)
+    })
+
+    it("14. Fallo simultáneo de editMessageReplyMarkup y sendOptions en paginación se recupera mediante callback obsoleto", async () => {
+      const pending = createInitialPendingOperation()
+      const f = createFlowFixture({ pendingOperation: pending })
+
+      ;(
+        f.bot.editMessageReplyMarkup as unknown as jest.Mock<any>
+      ).mockRejectedValueOnce(new Error("Telegram editMessage failed"))
+      ;(f.bot.sendOptions as unknown as jest.Mock<any>).mockRejectedValueOnce(
+        new Error("Telegram sendOptions failed")
+      )
+
+      // Pagination saves revision 1 / page 1, then both Telegram delivery calls fail
+      await expect(
+        f.sendCallback(pendingOperationCallbackData(pending, "next"))
+      ).rejects.toThrow("Telegram sendOptions failed")
+
+      let op = (await f.pendingStore.get("session-1"))!
+      expect(op.page).toBe(1)
+      expect(op.revision).toBe(1)
+
+      // Telegram recovers: user clicks an old button (rev 0, cancel) from the stale keyboard
+      await f.sendCallback(pendingOperationCallbackData(pending, "cancel"))
+
+      // Obsolete action "cancel" must NOT be executed; persisted state remains PENDING page 1 rev 1
+      op = (await f.pendingStore.get("session-1"))!
+      expect(op.status).toBe("PENDING")
+      expect(op.page).toBe(1)
+      expect(op.revision).toBe(1)
+
+      // Persisted keyboard (page 1, rev 1) was delivered for recovery
+      expect(f.editedMarkups.length).toBe(1)
+      const recoveredKeyboard = f.editedMarkups[0]!.keyboard as any[]
+      expect(recoveredKeyboard.some((r) => r[0].text === "Concept 9")).toBe(
+        true
+      )
+      expect(recoveredKeyboard[0][0].callback_data).toBe("c:session-1:1:8")
+    })
+
+    it("15. Fallo simultáneo de editMessageReplyMarkup y sendOptions al refrescar catálogo inactivo se recupera con callback obsoleto", async () => {
+      const pending = createInitialPendingOperation()
+      const f = createFlowFixture({ pendingOperation: pending })
+      f.setActiveConcepts([
+        { id: "c-2", label: "Concept 2" },
+        { id: "c-3", label: "Concept 3" },
+      ])
+
+      ;(
+        f.bot.editMessageReplyMarkup as unknown as jest.Mock<any>
+      ).mockRejectedValueOnce(new Error("Telegram edit failed"))
+      ;(f.bot.sendOptions as unknown as jest.Mock<any>).mockRejectedValueOnce(
+        new Error("Telegram sendOptions failed")
+      )
+
+      // Selecting deactivated c-1 updates options to [c-2, c-3] and increments revision to 1, then delivery fails
+      await expect(
+        f.sendCallback(pendingOperationCallbackData(pending, "0"))
+      ).rejects.toThrow("Telegram sendOptions failed")
+
+      let op = (await f.pendingStore.get("session-1"))!
+      expect(op.status).toBe("PENDING")
+      expect(op.revision).toBe(1)
+      expect(op.options.map((c) => c.id)).toEqual(["c-2", "c-3"])
+
+      // User clicks old button rev 0 index 0 -> must NOT select c-2, must deliver updated keyboard (rev 1)
+      await f.sendCallback(pendingOperationCallbackData(pending, "0"))
+
+      op = (await f.pendingStore.get("session-1"))!
+      expect(op.status).toBe("PENDING")
+      expect(op.selectedFinancialConcept).toBeUndefined()
+      expect(f.editedMarkups.length).toBe(1)
+      const recoveredKeyboard = f.editedMarkups[0]!.keyboard as any[]
+      expect(recoveredKeyboard[0][0].text).toBe("Concept 2")
+      expect(recoveredKeyboard[0][0].callback_data).toBe("c:session-1:1:0")
+    })
+
+    it("16. Callback obsoleto revalida permisos y rechaza si fueron revocados", async () => {
+      const pending = createInitialPendingOperation("session-1", {
+        page: 1,
+        revision: 2,
+      })
+      const f = createFlowFixture({ pendingOperation: pending, allowed: false })
+
+      await f.sendCallback(`c:${pending.sessionId}:0:0`)
+
+      expect(f.editedMarkups.length).toBe(0)
+      expect(f.messages.at(-1)).toBe(
+        "No tienes permiso para realizar esta operación."
+      )
+    })
+
+    it("17. Recuperación de confirmación en operación RESOLVED cuando falló la notificación original sin repetir transición", async () => {
+      const pending = createInitialPendingOperation()
+      const f = createFlowFixture({ pendingOperation: pending })
+
+      ;(
+        f.bot.sendTelegramMessage as unknown as jest.Mock<any>
+      ).mockRejectedValueOnce(new Error("Telegram network failure"))
+
+      await expect(
+        f.sendCallback(pendingOperationCallbackData(pending, "0"))
+      ).rejects.toThrow("Telegram network failure")
+
+      const persistedBefore = (await f.pendingStore.get("session-1"))!
+      expect(persistedBefore.status).toBe("RESOLVED")
+      expect(persistedBefore.selectedFinancialConcept?.id).toBe("c-1")
+
+      // User clicks again (even a different button "1") -> recovers confirmation without mutating selection
+      await f.sendCallback(pendingOperationCallbackData(pending, "1"))
+
+      const persistedAfter = (await f.pendingStore.get("session-1"))!
+      expect(persistedAfter.status).toBe("RESOLVED")
+      expect(persistedAfter.selectedFinancialConcept?.id).toBe("c-1")
+      expect(persistedAfter.updatedAt).toBe(persistedBefore.updatedAt)
+      expect(f.messages.at(-1)).toContain(
+        "Concepto financiero seleccionado: Concept 1"
+      )
+    })
+
+    it("18. Recuperación de confirmación en operación CANCELLED cuando falló la notificación original sin repetir transición", async () => {
+      const pending = createInitialPendingOperation()
+      const f = createFlowFixture({ pendingOperation: pending })
+
+      ;(
+        f.bot.sendTelegramMessage as unknown as jest.Mock<any>
+      ).mockRejectedValueOnce(new Error("Telegram network failure"))
+
+      await expect(
+        f.sendCallback(pendingOperationCallbackData(pending, "cancel"))
+      ).rejects.toThrow("Telegram network failure")
+
+      const persistedBefore = (await f.pendingStore.get("session-1"))!
+      expect(persistedBefore.status).toBe("CANCELLED")
+
+      // User clicks option "0" on old keyboard -> recovers cancellation confirmation without resolving
+      await f.sendCallback(pendingOperationCallbackData(pending, "0"))
+
+      const persistedAfter = (await f.pendingStore.get("session-1"))!
+      expect(persistedAfter.status).toBe("CANCELLED")
+      expect(persistedAfter.selectedFinancialConcept).toBeUndefined()
+      expect(persistedAfter.updatedAt).toBe(persistedBefore.updatedAt)
+      expect(f.messages.at(-1)).toBe("Operación cancelada.")
+    })
+
+    it("19. Pérdida de bloqueo durante consulta lenta en TelegramFlowService impide sobrescribir selección ganadora", async () => {
+      const pending = createInitialPendingOperation()
+      let slowLookupStarted!: () => void
+      const started = new Promise<void>((resolve) => {
+        slowLookupStarted = resolve
+      })
+      let releaseSlowLookup!: () => void
+      const holdSlowLookup = new Promise<void>((resolve) => {
+        releaseSlowLookup = resolve
+      })
+
+      let callCount = 0
+      const f = createFlowFixture({
+        pendingOperation: pending,
+        onCatalogList: async () => {
+          callCount++
+          if (callCount === 1) {
+            slowLookupStarted()
+            await holdSlowLookup
+          }
+        },
+      })
+
+      // First callback starts selecting c-1 and stalls on catalogs.list
+      const slowSelection = f.sendCallback(
+        pendingOperationCallbackData(pending, "0")
+      )
+      await started
+
+      // Lock expires in Redis, allowing a second callback to win and select c-2
+      f.redis.values.delete(pendingLockKey("session-1"))
+      await f.sendCallback(pendingOperationCallbackData(pending, "1"))
+
+      const winnerState = (await f.pendingStore.get("session-1"))!
+      expect(winnerState.status).toBe("RESOLVED")
+      expect(winnerState.selectedFinancialConcept?.id).toBe("c-2")
+
+      // First callback resumes and attempts to save c-1 -> MUST fail and NOT overwrite c-2
+      releaseSlowLookup()
+      await expect(slowSelection).rejects.toThrow(
+        "Telegram pending operation lock expired"
+      )
+
+      const finalState = (await f.pendingStore.get("session-1"))!
+      expect(finalState.status).toBe("RESOLVED")
+      expect(finalState.selectedFinancialConcept?.id).toBe("c-2")
+    })
+
+    it("20. Selección y cancelación concurrentes en TelegramFlowService garantizan exclusión mutua real", async () => {
+      const pending = createInitialPendingOperation()
+      let selectionAcquiredLock!: () => void
+      const lockAcquired = new Promise<void>((resolve) => {
+        selectionAcquiredLock = resolve
+      })
+      let allowSelectionFinish!: () => void
+      const holdSelection = new Promise<void>((resolve) => {
+        allowSelectionFinish = resolve
+      })
+
+      const f = createFlowFixture({
+        pendingOperation: pending,
+        onCatalogList: async () => {
+          selectionAcquiredLock()
+          await holdSelection
+        },
+      })
+
+      const selectionPromise = f.sendCallback(
+        pendingOperationCallbackData(pending, "0")
+      )
+      await lockAcquired
+
+      // Concurrent cancellation while selection holds the lock MUST be rejected
+      await expect(
+        f.sendCallback(pendingOperationCallbackData(pending, "cancel"))
+      ).rejects.toThrow("Telegram pending operation is busy")
+
+      allowSelectionFinish()
+      await selectionPromise
+
+      const stored = (await f.pendingStore.get("session-1"))!
+      expect(stored.status).toBe("RESOLVED")
+      expect(stored.selectedFinancialConcept?.id).toBe("c-1")
+    })
+
+    it("21. Cancelación cancels the operation and invalidates buttons", async () => {
+      const pending = createInitialPendingOperation()
+      const f = createFlowFixture({ pendingOperation: pending })
+
+      await f.sendCallback(pendingOperationCallbackData(pending, "cancel"))
+
+      const op = (await f.pendingStore.get("session-1"))!
+      expect(op.status).toBe("CANCELLED")
+      expect(f.editedMarkups.length).toBe(1)
+      expect(f.editedMarkups[0]!.keyboard).toEqual([])
+      expect(f.messages.at(-1)).toBe("Operación cancelada.")
+    })
+
+    it("22. Operación expirada o inexistente returns expired message", async () => {
+      const expiredPending = createInitialPendingOperation("session-1", {
+        expiresAt: Date.now() - 1000,
+      })
+      const f = createFlowFixture({ pendingOperation: expiredPending })
+
+      await f.sendCallback(pendingOperationCallbackData(expiredPending, "0"))
+
+      expect(f.messages.at(-1)).toContain("Esta opción expiró")
+      const op = (await f.pendingStore.get("session-1"))!
+      expect(op.status).toBe("PENDING")
+
+      await f.sendCallback("c:unknown-session:0:0")
+      expect(f.messages.at(-1)).toContain("Esta opción expiró")
+    })
+
+    it("23. Callback manipulado (revisión futura o acción inválida) es ignorado sin modificar estado", async () => {
+      const pending = createInitialPendingOperation()
+      const f = createFlowFixture({ pendingOperation: pending })
+
+      await f.sendCallback(`c:${pending.sessionId}:5:0`)
+      await f.sendCallback(`c:${pending.sessionId}:0:invalid_action`)
+      await f.sendCallback(`c:${pending.sessionId}:abc:0`)
+
+      const op = (await f.pendingStore.get("session-1"))!
+      expect(op.status).toBe("PENDING")
+      expect(f.editedMarkups.length).toBe(0)
+      expect(f.messages.length).toBe(0)
+    })
+
+    it("24. Concepto desactivado refreshes catalog and does not resolve", async () => {
+      const pending = createInitialPendingOperation()
+      const f = createFlowFixture({ pendingOperation: pending })
+
+      f.setActiveConcepts([
+        { id: "c-2", label: "Concept 2" },
+        { id: "c-3", label: "Concept 3" },
+      ])
+
+      await f.sendCallback(pendingOperationCallbackData(pending, "0"))
+
+      const op = (await f.pendingStore.get("session-1"))!
+      expect(op.status).toBe("PENDING")
+      expect(op.selectedFinancialConcept).toBeUndefined()
+      expect(op.revision).toBe(1)
+      expect(op.options.map((c) => c.id)).toEqual(["c-2", "c-3"])
+    })
+
+    it("25. Catálogo sin conceptos disponibles during callback renders empty notice and cancel button", async () => {
+      const pending = createInitialPendingOperation()
+      const f = createFlowFixture({ pendingOperation: pending })
+
+      f.setActiveConcepts([])
+
+      await f.sendCallback(pendingOperationCallbackData(pending, "0"))
+
+      const op = (await f.pendingStore.get("session-1"))!
+      expect(op.status).toBe("PENDING")
+      expect(op.options.length).toBe(0)
+      expect(f.editedMarkups.length).toBe(1)
+      const keyboard = f.editedMarkups[0]!.keyboard as any[]
+      expect(keyboard.length).toBe(1)
+      expect(keyboard[0][0].text).toBe("❌ Cancelar")
+    })
+
+    it("26. Intento de acceso desde otra iglesia, usuario o chat is rejected", async () => {
+      const pending = createInitialPendingOperation("session-1", {
+        churchId: "other-church",
+      })
+      const f = createFlowFixture({ pendingOperation: pending })
+
+      await f.sendCallback(pendingOperationCallbackData(pending, "0"))
+
+      const op = (await f.pendingStore.get("session-1"))!
+      expect(op.status).toBe("PENDING")
+      expect(f.messages.length).toBe(0)
+    })
+
+    it("27. Múltiples operaciones pendientes del mismo usuario coexisten sin interferir con la sesión activa", async () => {
+      const pending1 = createInitialPendingOperation("session-1")
+      const pending2 = createInitialPendingOperation("session-2", {
+        description: "Segunda compra",
+      })
+
+      const f = createFlowFixture({ pendingOperation: pending1 })
+      f.redis.values.set(pendingKey("session-2"), JSON.stringify(pending2))
+
+      f.activeSession.value = createSession({
+        sessionId: "active-session",
+        stepIndex: 1,
+      })
+
+      await f.sendCallback(pendingOperationCallbackData(pending1, "0"))
+
+      expect((await f.pendingStore.get("session-1"))!.status).toBe("RESOLVED")
+      expect((await f.pendingStore.get("session-2"))!.status).toBe("PENDING")
+      expect(f.activeSession.value?.sessionId).toBe("active-session")
+      expect(f.activeSession.value?.stepIndex).toBe(1)
+    })
+
+    it("28. Callback data never exceeds 64 bytes", () => {
+      const pending = createInitialPendingOperation()
+      const cbIndex = pendingOperationCallbackData(pending, "99")
+      const cbNext = pendingOperationCallbackData(pending, "next")
+      const cbPrev = pendingOperationCallbackData(pending, "previous")
+      const cbCancel = pendingOperationCallbackData(pending, "cancel")
+
+      expect(Buffer.byteLength(cbIndex, "utf8")).toBeLessThanOrEqual(64)
+      expect(Buffer.byteLength(cbNext, "utf8")).toBeLessThanOrEqual(64)
+      expect(Buffer.byteLength(cbPrev, "utf8")).toBeLessThanOrEqual(64)
+      expect(Buffer.byteLength(cbCancel, "utf8")).toBeLessThanOrEqual(64)
+    })
+  })
+})

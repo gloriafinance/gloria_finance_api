@@ -28,24 +28,36 @@ import {
 import {
   MAX_ATTACHMENTS,
   MAX_TOTAL_ATTACHMENT_BYTES,
+  type TelegramOption,
   type TelegramSession,
 } from "../types/TelegramFlow.type"
 import {
   telegramAssistanceResult,
   telegramFlowText,
+  telegramManualConceptSelectionMessage,
 } from "../localization/TelegramFlow.localization"
 import {
   logErrorMessage,
   telegramLogContext,
 } from "../services/TelegramLogContext"
+import {
+  TelegramPendingOperationService,
+  type TelegramPendingOperationStore,
+  buildPendingConceptKeyboard,
+} from "../services/TelegramPendingOperation.service"
+import type { TelegramPendingOperation } from "../types/TelegramPendingOperation.type"
 
 export type TelegramAssistanceDependencies = {
-  bot: Pick<TelegramChatBotService, "sendTelegramMessage" | "downloadFile">
+  bot: Pick<
+    TelegramChatBotService,
+    "sendTelegramMessage" | "downloadFile" | "sendOptions"
+  >
   access: TelegramAccess
   catalogs: TelegramFinancialCatalogs
   assistance: Pick<GloriaAssistanceClient, "generate">
   cache: Pick<Redis, "get" | "set">
   isFinalAttempt: (sessionId: string) => Promise<boolean>
+  pendingOperations: TelegramPendingOperationStore
 }
 
 const RESULT_TTL_SECONDS = 172800
@@ -76,13 +88,14 @@ export class TelegramAssistanceJob implements IJob {
           maxRetriesPerRequest: 1,
         }),
       isFinalAttempt: deps.isFinalAttempt ?? isFinalAttempt,
+      pendingOperations:
+        deps.pendingOperations ?? TelegramPendingOperationService.getInstance(),
     }
   }
 
   async handle(session: TelegramSession): Promise<void> {
-    const context = telegramLogContext(session)
     this.logger.info("telegram.assistance.started", {
-      ...context,
+      ...telegramLogContext(session),
       attachments: session.data.attachments.length,
       descriptionLength: session.data.description?.trim().length ?? 0,
     })
@@ -90,40 +103,60 @@ export class TelegramAssistanceJob implements IJob {
     try {
       await this.process(session)
     } catch (error) {
-      const message = logErrorMessage(error)
-      this.logger.error("telegram.assistance.failed", {
-        ...context,
-        error: message,
-      })
-      // Best effort only: the failed job remains available for support.
-      try {
-        if (await this.deps.isFinalAttempt(session.sessionId)) {
-          if (await this.deps.access.can(session, session.action)) {
-            await this.deps.bot.sendTelegramMessage(
-              session.chatId,
-              telegramFlowText(session.lang).failed
-            )
-            this.logger.info("telegram.assistance.failure_notified", context)
-          } else {
-            this.logger.warn("telegram.assistance.failure_not_notified", {
-              ...context,
-              reason: "permission_revoked",
-            })
-          }
-        } else {
-          this.logger.warn("telegram.assistance.retry_scheduled", {
-            ...context,
-            error: message,
-          })
-        }
-      } catch (notifyError) {
-        this.logger.error("telegram.assistance.failure_notification_failed", {
-          ...context,
-          error: logErrorMessage(notifyError),
-        })
-      }
+      await this.notifyFailureBestEffort(session, error)
       throw error
     }
+  }
+
+  private async notifyFailureBestEffort(
+    session: TelegramSession,
+    error: unknown
+  ): Promise<void> {
+    const context = telegramLogContext(session)
+    const message = logErrorMessage(error)
+    this.logger.error("telegram.assistance.failed", {
+      ...context,
+      error: message,
+    })
+
+    // Best effort only: the failed job remains available for support.
+    try {
+      await this.notifyFailure(session, message)
+    } catch (notifyError) {
+      this.logger.error("telegram.assistance.failure_notification_failed", {
+        ...context,
+        error: logErrorMessage(notifyError),
+      })
+    }
+  }
+
+  private async notifyFailure(
+    session: TelegramSession,
+    errorMessage: string
+  ): Promise<void> {
+    const context = telegramLogContext(session)
+
+    if (!(await this.deps.isFinalAttempt(session.sessionId))) {
+      this.logger.warn("telegram.assistance.retry_scheduled", {
+        ...context,
+        error: errorMessage,
+      })
+      return
+    }
+
+    if (!(await this.deps.access.can(session, session.action))) {
+      this.logger.warn("telegram.assistance.failure_not_notified", {
+        ...context,
+        reason: "permission_revoked",
+      })
+      return
+    }
+
+    await this.deps.bot.sendTelegramMessage(
+      session.chatId,
+      telegramFlowText(session.lang).failed
+    )
+    this.logger.info("telegram.assistance.failure_notified", context)
   }
 
   private async process(session: TelegramSession): Promise<void> {
@@ -154,6 +187,33 @@ export class TelegramAssistanceJob implements IJob {
       await this.notify(session, text.notAvailable)
       return
     }
+
+    const existing = await this.deps.pendingOperations.get(session.sessionId)
+    if (
+      existing &&
+      existing.churchId === session.churchId &&
+      existing.userId === session.userId &&
+      existing.chatId === session.chatId
+    ) {
+      if (existing.status === "RESOLVED" || existing.status === "CANCELLED") {
+        this.logger.info("telegram.assistance.pending_already_handled", {
+          ...context,
+          status: existing.status,
+        })
+        return
+      }
+      if (existing.expiresAt > Date.now()) {
+        this.logger.info(
+          "telegram.assistance.recovering_pending_prompt",
+          context
+        )
+        // Reuse the persisted options, page and revision so the rendered
+        // keyboard cannot drift from the catalog used to resolve callbacks.
+        await this.sendPendingConceptPrompt(session, existing, text)
+        return
+      }
+    }
+
     if (!(await this.selectionsAreActive(session))) {
       await this.notify(session, text.rejected)
       return
@@ -170,9 +230,12 @@ export class TelegramAssistanceJob implements IJob {
       return
     }
 
-    const financialConcepts = (
-      await catalogs.list(session.churchId, "PURCHASE", "FINANCIAL_CONCEPT")
-    ).map((concept) => ({
+    const conceptOptions = await catalogs.list(
+      session.churchId,
+      session.action,
+      "FINANCIAL_CONCEPT"
+    )
+    const financialConcepts = conceptOptions.map((concept) => ({
       financialConceptId: concept.id,
       name: concept.label,
       ...(concept.description ? { description: concept.description } : {}),
@@ -201,19 +264,35 @@ export class TelegramAssistanceJob implements IJob {
     const cached = await cache.get(key)
     if (cached) {
       this.logger.info("telegram.assistance.cache_hit", context)
+      let result: GloriaAssistanceResponse
       try {
-        const result = JSON.parse(cached) as GloriaAssistanceResponse
-        await this.notify(
-          session,
-          this.resultMessage(session, result, financialConcepts)
-        )
+        const parsed = JSON.parse(cached)
+        if (!parsed || typeof parsed !== "object" || !("status" in parsed)) {
+          throw new Error("Invalid cached assistance payload")
+        }
+        result = parsed as GloriaAssistanceResponse
       } catch (error) {
         this.logger.error("telegram.assistance.cache_invalid", {
           ...context,
           error: logErrorMessage(error),
         })
         await this.notify(session, text.generated)
+        return
       }
+
+      if (this.isManualConceptSelectionRequired(result)) {
+        await this.handleManualConceptSelection(
+          session,
+          result,
+          conceptOptions,
+          text
+        )
+        return
+      }
+      await this.notify(
+        session,
+        this.resultMessage(session, result, financialConcepts)
+      )
       return
     }
 
@@ -304,10 +383,99 @@ export class TelegramAssistanceJob implements IJob {
       ...context,
       status: result.status,
     })
+
+    if (this.isManualConceptSelectionRequired(result)) {
+      await this.handleManualConceptSelection(
+        session,
+        result,
+        conceptOptions,
+        text
+      )
+      return
+    }
+
     await this.notify(
       session,
       this.resultMessage(session, result, financialConcepts)
     )
+  }
+
+  private isManualConceptSelectionRequired(
+    result: GloriaAssistanceResponse
+  ): boolean {
+    return (
+      result.status === "VALID" &&
+      (result.financialConcept?.status === "UNDEFINED" ||
+        result.financialConcept?.status === "ERROR")
+    )
+  }
+
+  private async handleManualConceptSelection(
+    session: TelegramSession,
+    result: GloriaAssistanceResponse,
+    options: TelegramOption[],
+    text: ReturnType<typeof telegramFlowText>
+  ): Promise<void> {
+    const context = telegramLogContext(session)
+    const now = Date.now()
+    const pendingOperation: TelegramPendingOperation = {
+      sessionId: session.sessionId,
+      requestId: result.requestId,
+      operationType: session.action,
+      churchId: session.churchId,
+      userId: session.userId,
+      chatId: session.chatId,
+      telegramUserId: session.telegramUserId,
+      memberId: session.memberId,
+      costCenterId: session.data.costCenterId!,
+      availabilityAccountId: session.data.availabilityAccountId!,
+      description: session.data.description!.trim(),
+      attachments: session.data.attachments,
+      assistanceResponse: result,
+      options,
+      status: "PENDING",
+      revision: 0,
+      page: 0,
+      createdAt: now,
+      expiresAt: now + RESULT_TTL_SECONDS * 1000,
+    }
+
+    const created = await this.deps.pendingOperations.create(pendingOperation)
+    const activeOp = created
+      ? pendingOperation
+      : ((await this.deps.pendingOperations.get(session.sessionId)) ??
+        pendingOperation)
+
+    if (activeOp.status === "RESOLVED" || activeOp.status === "CANCELLED") {
+      this.logger.info("telegram.assistance.pending_already_handled", {
+        ...context,
+        status: activeOp.status,
+      })
+      return
+    }
+
+    this.logger.info("telegram.assistance.manual_concept_required", {
+      ...context,
+      optionsCount: activeOp.options.length,
+    })
+
+    await this.sendPendingConceptPrompt(session, activeOp, text)
+  }
+
+  private async sendPendingConceptPrompt(
+    session: TelegramSession,
+    operation: TelegramPendingOperation,
+    text: ReturnType<typeof telegramFlowText>
+  ): Promise<void> {
+    let promptMessage = telegramManualConceptSelectionMessage(
+      session.lang,
+      operation.assistanceResponse
+    )
+    if (!operation.options.length) {
+      promptMessage += "\n" + text.empty
+    }
+    const keyboard = buildPendingConceptKeyboard(operation, text)
+    await this.deps.bot.sendOptions(session.chatId, promptMessage, keyboard)
   }
 
   private resultMessage(

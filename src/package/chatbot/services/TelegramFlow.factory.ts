@@ -21,6 +21,7 @@ import { TelegramAccessService } from "./TelegramAccess.service"
 import { TelegramLanguageService } from "./TelegramLanguage.service"
 import { FinancialTools } from "./chatbot/FinancialTools"
 import { TelegramFlowService } from "./TelegramFlow.service"
+import { TelegramPendingOperationService } from "./TelegramPendingOperation.service"
 import type { TelegramSession } from "../types/TelegramFlow.type"
 
 export const TELEGRAM_ASSISTANCE_JOB = "TelegramAssistanceJob"
@@ -86,7 +87,8 @@ export function getTelegramFlow(): TelegramFlowService {
     buildTelegramLanguage(),
     buildTelegramCatalogs(),
     new TelegramChatBotService(),
-    dispatchTelegramAssistance
+    dispatchTelegramAssistance,
+    TelegramPendingOperationService.getInstance()
   )
   return telegramFlow
 }

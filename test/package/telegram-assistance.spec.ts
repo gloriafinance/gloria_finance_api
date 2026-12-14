@@ -93,11 +93,21 @@ function fixture(
   const isFinalAttempt = jest.fn(async () => false)
   const can = jest.fn(async () => options.allowed ?? true)
 
+  const createPendingOperation = jest.fn(async () => true)
+  const getPendingOperation = jest.fn(async () => undefined)
+  const sendOptions = jest.fn(async (_chatId: string, message: string) => {
+    messages.push(message)
+  })
+  const sendTelegramMessage = jest.fn(
+    async (_chatId: string, message: string) => {
+      messages.push(message)
+    }
+  )
+
   const deps = {
     bot: {
-      sendTelegramMessage: jest.fn(async (_chatId: string, message: string) => {
-        messages.push(message)
-      }),
+      sendTelegramMessage,
+      sendOptions,
       downloadFile,
     },
     access: { resolve: jest.fn(async () => undefined), can },
@@ -114,6 +124,16 @@ function fixture(
     assistance: { generate },
     cache: cache as unknown as Pick<Redis, "get" | "set">,
     isFinalAttempt,
+    pendingOperations: {
+      get: getPendingOperation,
+      create: createPendingOperation,
+      run: jest.fn(
+        async (
+          _id: string,
+          handler: (op: any, save: (op: any) => Promise<void>) => Promise<void>
+        ) => handler(undefined, async () => {})
+      ),
+    },
   }
 
   return {
@@ -126,6 +146,10 @@ function fixture(
     cache,
     can,
     isFinalAttempt,
+    createPendingOperation,
+    getPendingOperation,
+    sendOptions,
+    sendTelegramMessage,
   }
 }
 
@@ -189,7 +213,7 @@ describe("TelegramAssistanceJob", () => {
     expect(message).toContain("El total no coincide con los ítems")
   })
 
-  it("reports a financial concept that could not be mapped", async () => {
+  it("prompts for manual concept selection when classification is UNDEFINED", async () => {
     const f = fixture()
     f.generate.mockResolvedValueOnce({
       ...assistanceResult,
@@ -201,7 +225,13 @@ describe("TelegramAssistanceJob", () => {
 
     await f.job.handle(session())
 
-    expect(f.messages.at(-1)).toContain("no identificado (UNDEFINED)")
+    expect(f.createPendingOperation).toHaveBeenCalledTimes(1)
+    expect(f.sendOptions).toHaveBeenCalledTimes(1)
+    const prompt = f.messages.at(-1)!
+    expect(prompt).toContain("Compra procesada correctamente")
+    expect(prompt).toContain(
+      "No pude identificar automáticamente el concepto financiero"
+    )
   })
 
   it("keeps the attachment order and sends raw base64 images", async () => {
@@ -396,5 +426,14 @@ describe("TelegramAssistanceJob", () => {
 
     await expect(f.job.handle(session())).rejects.toThrow("Assistance down")
     expect(f.messages).toHaveLength(0)
+  })
+
+  it("rethrows the original error when the failure notification itself fails", async () => {
+    const f = fixture()
+    f.generate.mockRejectedValueOnce(new Error("Assistance down"))
+    f.isFinalAttempt.mockResolvedValueOnce(true)
+    f.sendTelegramMessage.mockRejectedValueOnce(new Error("Telegram down"))
+
+    await expect(f.job.handle(session())).rejects.toThrow("Assistance down")
   })
 })
