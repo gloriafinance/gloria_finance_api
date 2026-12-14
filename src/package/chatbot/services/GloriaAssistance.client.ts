@@ -127,8 +127,7 @@ export type GloriaAssistanceClientOptions = {
   timeoutMs?: number
 }
 
-const MONEY_PATTERN = /^-?\d+[.,]\d{2}$/
-const QUANTITY_PATTERN = /^\d+(?:\.\d+)?$/
+const DECIMAL_PATTERN = /^-?(0|[1-9][0-9]*)(\.[0-9]+)?$/
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
 
 function isStringOrNull(value: unknown): value is string | null {
@@ -136,16 +135,13 @@ function isStringOrNull(value: unknown): value is string | null {
 }
 
 function isDecimal(value: unknown): value is string {
-  return typeof value === "string" && MONEY_PATTERN.test(value)
-}
-
-function isQuantity(value: unknown): value is string {
-  return typeof value === "string" && QUANTITY_PATTERN.test(value)
+  return typeof value === "string" && DECIMAL_PATTERN.test(value)
 }
 
 function isIssue(value: unknown): value is GloriaAssistanceIssue {
   return (
     isRecord(value) &&
+    hasOnlyKeys(value, ["code", "field", "message"]) &&
     isNonEmptyString(value.code) &&
     typeof value.field === "string" &&
     isNonEmptyString(value.message)
@@ -155,8 +151,9 @@ function isIssue(value: unknown): value is GloriaAssistanceIssue {
 function isPurchaseItem(value: unknown): value is GloriaAssistancePurchaseItem {
   return (
     isRecord(value) &&
+    hasOnlyKeys(value, ["name", "quantity", "price", "total"]) &&
     isStringOrNull(value.name) &&
-    isQuantity(value.quantity) &&
+    isDecimal(value.quantity) &&
     isDecimal(value.price) &&
     isDecimal(value.total)
   )
@@ -165,13 +162,13 @@ function isPurchaseItem(value: unknown): value is GloriaAssistancePurchaseItem {
 function isPurchase(value: unknown): value is GloriaAssistancePurchase {
   return (
     isRecord(value) &&
+    hasOnlyKeys(value, ["purchaseDate", "currency", "total", "tax", "items"]) &&
     isStringOrNull(value.purchaseDate) &&
     (value.purchaseDate === null || DATE_PATTERN.test(value.purchaseDate)) &&
     isStringOrNull(value.currency) &&
     isDecimal(value.total) &&
     isDecimal(value.tax) &&
     Array.isArray(value.items) &&
-    value.items.length > 0 &&
     value.items.every(isPurchaseItem)
   )
 }
@@ -180,6 +177,7 @@ function isFinancialConceptResult(
   value: unknown
 ): value is GloriaAssistanceFinancialConceptResult {
   if (!isRecord(value)) return false
+  if (!hasOnlyKeys(value, ["financialConceptId", "status"])) return false
   if (
     !ASSISTANCE_CLASSIFICATION_STATUSES.includes(
       value.status as AssistanceClassificationStatus
@@ -197,9 +195,21 @@ function isFinancialConceptResult(
 
 export function validateGloriaAssistanceResponse(
   value: unknown,
-  requestedConceptIds: readonly string[]
+  requestedConceptIds?: readonly string[]
 ): GloriaAssistanceResponse {
   if (!isRecord(value)) throw new Error("Gloria Assistance invalid response")
+  if (
+    !hasOnlyKeys(value, [
+      "requestId",
+      "operationType",
+      "status",
+      "purchase",
+      "issues",
+      "financialConcept",
+    ])
+  ) {
+    throw new Error("Gloria Assistance invalid response")
+  }
   if (!isNonEmptyString(value.requestId))
     throw new Error("Gloria Assistance invalid response")
   if (value.operationType !== "PURCHASE")
@@ -222,6 +232,13 @@ export function validateGloriaAssistanceResponse(
     throw new Error("Gloria Assistance invalid response")
   if (
     value.status === "VALID" &&
+    value.purchase !== null &&
+    value.purchase.items.length === 0
+  ) {
+    throw new Error("Gloria Assistance invalid response")
+  }
+  if (
+    value.status === "VALID" &&
     value.financialConcept.status === "NOT_EVALUATED"
   ) {
     throw new Error("Gloria Assistance invalid response")
@@ -234,6 +251,7 @@ export function validateGloriaAssistanceResponse(
   }
   if (
     value.financialConcept.status === "MATCHED" &&
+    requestedConceptIds !== undefined &&
     (typeof value.financialConcept.financialConceptId !== "string" ||
       !requestedConceptIds.includes(value.financialConcept.financialConceptId))
   ) {
@@ -241,6 +259,14 @@ export function validateGloriaAssistanceResponse(
   }
 
   return value as GloriaAssistanceResponse
+}
+
+function hasOnlyKeys(
+  value: Record<string, unknown>,
+  keys: readonly string[]
+): boolean {
+  const allowed = new Set(keys)
+  return Object.keys(value).every((key) => allowed.has(key))
 }
 
 export class GloriaAssistanceClient {

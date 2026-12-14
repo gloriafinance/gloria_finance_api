@@ -292,4 +292,93 @@ describe("GloriaAssistanceClient", () => {
       retryable: false,
     })
   })
+
+  it("accepts the canonical decimal grammar in every numeric field", async () => {
+    for (const value of ["160.31", "160", "1.895", "0.806", "0.00"]) {
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            ...responseBody,
+            purchase: {
+              ...responseBody.purchase,
+              total: value,
+              tax: value,
+              items: [
+                {
+                  name: "Toner",
+                  quantity: value,
+                  price: value,
+                  total: value,
+                },
+              ],
+            },
+          }),
+          { status: 200 }
+        )
+      )
+
+      await expect(
+        new GloriaAssistanceClient(options()).generate(request)
+      ).resolves.toBeTruthy()
+    }
+  })
+
+  it("rejects decimal separators, leading zeroes and scientific notation", async () => {
+    for (const value of ["160,31", "01.50", "1e3"]) {
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            ...responseBody,
+            purchase: {
+              ...responseBody.purchase,
+              total: value,
+            },
+          }),
+          { status: 200 }
+        )
+      )
+
+      await expect(
+        new GloriaAssistanceClient(options()).generate(request)
+      ).rejects.toMatchObject({ category: "invalid_success_response" })
+    }
+  })
+
+  it("accepts incomplete and review responses with no extracted products", async () => {
+    for (const status of ["INCOMPLETE", "REVIEW_REQUIRED"] as const) {
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            ...responseBody,
+            status,
+            purchase: {
+              ...responseBody.purchase,
+              items: [],
+            },
+            financialConcept: {
+              financialConceptId: null,
+              status: "NOT_EVALUATED",
+            },
+          }),
+          { status: 200 }
+        )
+      )
+
+      await expect(
+        new GloriaAssistanceClient(options()).generate(request)
+      ).resolves.toBeTruthy()
+    }
+  })
+
+  it("rejects fields outside the response contract", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ...responseBody, unexpected: true }), {
+        status: 200,
+      })
+    )
+
+    await expect(
+      new GloriaAssistanceClient(options()).generate(request)
+    ).rejects.toMatchObject({ category: "invalid_success_response" })
+  })
 })

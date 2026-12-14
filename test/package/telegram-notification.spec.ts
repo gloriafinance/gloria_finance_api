@@ -1,6 +1,7 @@
 import { describe, expect, it, jest } from "bun:test"
 import { TelegramNotificationJob } from "@/package/chatbot"
 import { TelegramAssistanceNotificationJob } from "@/package/chatbot/jobs/TelegramAssistanceNotification.job"
+import { QueueRegistry } from "@/package/queue/infrastructure/QueueRegistry"
 
 function createCache(initial: unknown) {
   let value = JSON.stringify(initial)
@@ -29,6 +30,26 @@ const state = {
   notification: { status: "PENDING", updatedAt: 0 },
 }
 
+const deferredState = {
+  version: 4,
+  kind: "SUCCESS",
+  generationStatus: "COMPLETED",
+  result: {},
+  financialConcepts: [],
+  notification: {
+    status: "PENDING",
+    updatedAt: 0,
+    churchId: "church-1",
+    userId: "user-1",
+    chatId: "100",
+    telegramUserId: "100",
+    action: "PURCHASE",
+    sessionId: "session-1",
+    correlationId: "correlation-1",
+    message: "Resultado diferido",
+  },
+}
+
 describe("TelegramAssistanceNotificationJob", () => {
   it("marks delivery only after Telegram confirms success", async () => {
     const cache = createCache(state)
@@ -52,6 +73,61 @@ describe("TelegramAssistanceNotificationJob", () => {
 
     await expect(job.handle(payload)).rejects.toThrow("Telegram unavailable")
     expect(cache.read().notification.status).toBe("DELIVERING")
+  })
+
+  it("revalidates permission before delivering a deferred notification", async () => {
+    const cache = createCache(deferredState)
+    const can = jest.fn(async () => false)
+    const job = new TelegramAssistanceNotificationJob(cache, { can })
+    const send = jest.spyOn(job, "sendTelegramMessage")
+
+    await job.handle({ ...payload, stateKey: payload.stateKey })
+
+    expect(can).toHaveBeenCalledWith(
+      expect.objectContaining({
+        churchId: "church-1",
+        userId: "user-1",
+        chatId: "100",
+      }),
+      "PURCHASE"
+    )
+    expect(send).not.toHaveBeenCalled()
+    expect(cache.read().notification.status).toBe("SUPPRESSED")
+  })
+
+  it("re-enqueues pending state after the notification worker is restarted", async () => {
+    const baseCache = createCache(deferredState)
+    const scan = jest.fn(async () => ["0", [payload.stateKey]] as const)
+    const cache = { ...baseCache, scan }
+    const queue = {
+      getJob: jest.fn(async () => undefined),
+      add: jest.fn(async () => undefined),
+    }
+    const getQueue = jest
+      .spyOn(QueueRegistry.getInstance(), "getQueue")
+      .mockReturnValue(queue as never)
+    try {
+      const job = new TelegramAssistanceNotificationJob(cache, {
+        can: jest.fn(async () => true),
+      })
+
+      await job.handle({})
+
+      expect(queue.add).toHaveBeenCalledWith(
+        "TelegramAssistanceNotificationJob",
+        expect.objectContaining({
+          stateKey: payload.stateKey,
+          sessionId: "session-1",
+          correlationId: "correlation-1",
+        }),
+        expect.objectContaining({
+          jobId: "telegram-notification-session-1",
+          attempts: 3,
+        })
+      )
+    } finally {
+      getQueue.mockRestore()
+    }
   })
 })
 

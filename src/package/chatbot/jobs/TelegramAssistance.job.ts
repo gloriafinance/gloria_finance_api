@@ -9,6 +9,7 @@ import {
   GloriaAssistanceClient,
   GloriaAssistanceError,
   validateGloriaAssistanceResponse,
+  type GloriaAssistanceFinancialConcept,
   type GloriaAssistanceResponse,
 } from "../services/GloriaAssistance.client"
 import {
@@ -51,6 +52,7 @@ import {
   type TelegramAssistanceCache,
   type TelegramAssistanceFailureCategory,
   type TelegramAssistanceFailureState,
+  type TelegramNotification,
   type ParsedTelegramAssistanceState,
   type TelegramAssistanceSuccessState,
 } from "../services/TelegramAssistanceState"
@@ -82,7 +84,8 @@ export type TelegramAssistanceDependencies = {
 }
 
 const RESULT_TTL_SECONDS = 172800
-const RESULT_KEY_PREFIX = "telegram:assistance:state:v3"
+const RESULT_KEY_PREFIX = "telegram:assistance:state:v4"
+const LEGACY_RESULT_KEY_PREFIX = "telegram:assistance:state:v3"
 
 const isFinalAttempt = async (jobId: string): Promise<boolean> => {
   // BullMQ increments attemptsMade after the processor throws.
@@ -212,6 +215,99 @@ export class TelegramAssistanceJob implements IJob {
       return
     }
 
+    // Keep the validated result temporarily so notification delivery can be
+    // retried without invoking Assistance again.
+    const key = this.resultKey(session)
+    const legacyKey = this.resultKey(session, LEGACY_RESULT_KEY_PREFIX)
+    let cachedKey = key
+    let cached = await cache.get(key)
+    if (!cached) {
+      cachedKey = legacyKey
+      cached = await cache.get(legacyKey)
+    }
+    if (cached) {
+      this.logger.info("telegram.assistance.cache_hit", context)
+      const state = this.parseCachedState(cached)
+      if (!state) {
+        throw new TelegramAssistanceProcessingError(
+          "Cached Gloria Assistance result is invalid"
+        )
+      }
+      this.logger.info("telegram.assistance.state_loaded", {
+        ...context,
+        state: state.kind,
+        notificationStatus: state.notification.status,
+      })
+      if (state.kind === "FAILURE") {
+        const shouldRetryGeneration =
+          state.version === 4
+            ? state.generationStatus === "RETRYABLE"
+            : state.retryable &&
+              !(await this.deps.isFinalAttempt(session.jobId))
+        if (shouldRetryGeneration) {
+          this.logger.info("telegram.assistance.retrying_generation", {
+            ...context,
+            errorCode: state.errorCode,
+          })
+        } else {
+          const terminalState = await this.ensureTerminalFailureState(
+            session,
+            key,
+            state
+          )
+          await this.removeLegacyState(cachedKey, key)
+          await this.notifyStoredFailure(session, key, terminalState)
+          return
+        }
+      } else {
+        const historicalConcepts =
+          state.version === 4 ? state.financialConcepts : undefined
+        const result = this.validateCachedResult(
+          state.result,
+          historicalConcepts?.map((concept) => concept.financialConceptId)
+        )
+        const concepts = historicalConcepts
+          ? historicalConcepts
+          : await this.loadFinancialConcepts(session)
+        const conceptOptions = concepts.map((concept) => ({
+          id: concept.financialConceptId,
+          label: concept.name,
+          ...(concept.description ? { description: concept.description } : {}),
+        }))
+        const currentState = await this.ensureSuccessState(
+          session,
+          key,
+          state,
+          result,
+          concepts
+        )
+        await this.removeLegacyState(cachedKey, key)
+        this.logger.info("telegram.assistance.cached_result_validated", {
+          ...context,
+          assistanceRequestId: result.requestId,
+          notificationStatus: state.notification.status,
+        })
+        if (this.isManualConceptSelectionRequired(result)) {
+          await this.handleManualConceptSelection(
+            session,
+            result,
+            conceptOptions,
+            text
+          )
+          return
+        }
+        await this.notifyStoredResult(
+          session,
+          key,
+          currentState,
+          currentState.notification.message
+        )
+        return
+      }
+      /* The cache contains only a retryable failure here; continue with the
+       * generation path below. */
+    }
+
     const conceptOptions = await catalogs.list(
       session.churchId,
       session.action,
@@ -238,66 +334,6 @@ export class TelegramAssistanceJob implements IJob {
       })
       await this.notifyImmediate(session, text.rejected)
       return
-    }
-
-    // Keep the validated result temporarily so notification delivery can be
-    // retried without invoking Assistance again.
-    const key = this.resultKey(session)
-    const cached = await cache.get(key)
-    if (cached) {
-      this.logger.info("telegram.assistance.cache_hit", context)
-      const state = this.parseCachedState(cached)
-      if (!state) {
-        throw new TelegramAssistanceProcessingError(
-          "Cached Gloria Assistance result is invalid"
-        )
-      }
-      this.logger.info("telegram.assistance.state_loaded", {
-        ...context,
-        state: state.kind,
-        notificationStatus: state.notification.status,
-      })
-      if (state.kind === "FAILURE") {
-        if (state.retryable) {
-          // Retryable provider failures are only a record of the previous
-          // attempt. A new attempt must call Assistance again.
-          this.logger.info("telegram.assistance.retrying_generation", {
-            ...context,
-            errorCode: state.errorCode,
-          })
-        } else {
-          await this.notifyStoredFailure(session, key, state)
-          return
-        }
-      } else {
-        const result = this.validateCachedResult(
-          state.result,
-          financialConcepts.map((concept) => concept.financialConceptId)
-        )
-        this.logger.info("telegram.assistance.cached_result_validated", {
-          ...context,
-          assistanceRequestId: result.requestId,
-          notificationStatus: state.notification.status,
-        })
-        if (this.isManualConceptSelectionRequired(result)) {
-          await this.handleManualConceptSelection(
-            session,
-            result,
-            conceptOptions,
-            text
-          )
-          return
-        }
-        await this.notifyStoredResult(
-          session,
-          key,
-          state,
-          this.resultMessage(session, result, financialConcepts)
-        )
-        return
-      }
-      /* The cache contains only a retryable failure here; continue with the
-       * generation path below. */
     }
 
     const description = session.data.description?.trim()
@@ -391,12 +427,20 @@ export class TelegramAssistanceJob implements IJob {
       durationMs,
     })
     const state: TelegramAssistanceSuccessState = {
-      version: 3,
+      version: 4,
       kind: "SUCCESS",
+      generationStatus: "COMPLETED",
       result,
-      notification: { status: "PENDING", updatedAt: Date.now() },
+      financialConcepts,
+      notification: {
+        ...this.buildNotification(
+          session,
+          this.resultMessage(session, result, financialConcepts)
+        ),
+      },
     }
     await cache.set(key, JSON.stringify(state), "EX", RESULT_TTL_SECONDS)
+    await this.removeLegacyState(cachedKey, key)
     this.logger.debug("telegram.assistance.result_cached", {
       ...context,
       status: result.status,
@@ -442,9 +486,128 @@ export class TelegramAssistanceJob implements IJob {
 
   private validateCachedResult(
     result: unknown,
-    financialConceptIds: readonly string[]
+    financialConceptIds?: readonly string[]
   ): GloriaAssistanceResponse {
     return validateGloriaAssistanceResponse(result, financialConceptIds)
+  }
+
+  private async loadFinancialConcepts(
+    session: TelegramAssistanceJobData
+  ): Promise<GloriaAssistanceFinancialConcept[]> {
+    const concepts = await this.deps.catalogs.list(
+      session.churchId,
+      session.action,
+      "FINANCIAL_CONCEPT"
+    )
+    return concepts.map((concept) => ({
+      financialConceptId: concept.id,
+      name: concept.label,
+      ...(concept.description ? { description: concept.description } : {}),
+    }))
+  }
+
+  private buildNotification(
+    session: TelegramAssistanceJobData,
+    message: string
+  ): TelegramNotification {
+    return {
+      status: "PENDING",
+      updatedAt: Date.now(),
+      churchId: session.churchId,
+      userId: session.userId,
+      chatId: session.chatId,
+      telegramUserId: session.telegramUserId,
+      ...(session.memberId ? { memberId: session.memberId } : {}),
+      action: session.action,
+      sessionId: session.sessionId,
+      correlationId: session.correlationId,
+      message,
+    }
+  }
+
+  private async ensureSuccessState(
+    session: TelegramAssistanceJobData,
+    key: string,
+    state: Extract<ParsedTelegramAssistanceState, { kind: "SUCCESS" }>,
+    result: GloriaAssistanceResponse,
+    financialConcepts: GloriaAssistanceFinancialConcept[]
+  ): Promise<TelegramAssistanceSuccessState> {
+    if (state.version === 4) return state as TelegramAssistanceSuccessState
+
+    const migrated: TelegramAssistanceSuccessState = {
+      version: 4,
+      kind: "SUCCESS",
+      generationStatus: "COMPLETED",
+      result,
+      financialConcepts,
+      notification: {
+        ...this.buildNotification(
+          session,
+          this.resultMessage(session, result, financialConcepts)
+        ),
+        status: state.notification.status,
+        updatedAt: state.notification.updatedAt,
+      },
+    }
+    await this.deps.cache.set(
+      key,
+      JSON.stringify(migrated),
+      "EX",
+      RESULT_TTL_SECONDS
+    )
+    return migrated
+  }
+
+  private async ensureTerminalFailureState(
+    session: TelegramAssistanceJobData,
+    key: string,
+    state: Extract<ParsedTelegramAssistanceState, { kind: "FAILURE" }>
+  ): Promise<TelegramAssistanceFailureState> {
+    if (state.version === 4) {
+      if (state.generationStatus === "TERMINAL") return state
+      const terminal = { ...state, generationStatus: "TERMINAL" as const }
+      await this.deps.cache.set(
+        key,
+        JSON.stringify(terminal),
+        "EX",
+        RESULT_TTL_SECONDS
+      )
+      return terminal
+    }
+
+    const terminal: TelegramAssistanceFailureState = {
+      version: 4,
+      kind: "FAILURE",
+      generationStatus: "TERMINAL",
+      failureCategory: state.failureCategory,
+      retryable: state.retryable,
+      requestId: state.requestId,
+      correlationId: state.correlationId,
+      ...(state.assistanceRequestId
+        ? { assistanceRequestId: state.assistanceRequestId }
+        : {}),
+      ...(state.httpStatus ? { httpStatus: state.httpStatus } : {}),
+      ...(state.errorCode ? { errorCode: state.errorCode } : {}),
+      notification: {
+        ...this.buildNotification(
+          session,
+          telegramAssistanceFailureMessage(
+            session.lang,
+            state.failureCategory,
+            session.sessionId
+          )
+        ),
+        status: state.notification.status,
+        updatedAt: state.notification.updatedAt,
+      },
+    }
+    await this.deps.cache.set(
+      key,
+      JSON.stringify(terminal),
+      "EX",
+      RESULT_TTL_SECONDS
+    )
+    return terminal
   }
 
   private async notifyStoredResult(
@@ -453,15 +616,16 @@ export class TelegramAssistanceJob implements IJob {
     state: Pick<TelegramAssistanceSuccessState, "notification">,
     message: string
   ): Promise<void> {
-    if (state.notification.status === "DELIVERED") return
+    if (
+      state.notification.status === "DELIVERED" ||
+      state.notification.status === "SUPPRESSED"
+    )
+      return
     const context = telegramLogContext(session)
     try {
       const delivery = await this.deps.notify({
-        chatId: session.chatId,
-        message,
+        ...this.buildNotification(session, message),
         stateKey: key,
-        sessionId: session.sessionId,
-        correlationId: session.correlationId,
       })
       if (delivery.confirmed) {
         await markTelegramNotificationStatus(this.deps.cache, key, "DELIVERED")
@@ -485,7 +649,11 @@ export class TelegramAssistanceJob implements IJob {
     key: string,
     state: TelegramAssistanceFailureState
   ): Promise<void> {
-    if (state.notification.status === "DELIVERED") return
+    if (
+      state.notification.status === "DELIVERED" ||
+      state.notification.status === "SUPPRESSED"
+    )
+      return
     if (!(await this.deps.access.can(session, session.action))) {
       this.logger.warn("telegram.assistance.failure_not_notified", {
         ...telegramLogContext(session),
@@ -494,12 +662,12 @@ export class TelegramAssistanceJob implements IJob {
       })
       return
     }
-    const message = telegramAssistanceFailureMessage(
-      session.lang,
-      state.failureCategory,
-      session.sessionId
+    await this.notifyStoredState(
+      session,
+      key,
+      state,
+      state.notification.message
     )
-    await this.notifyStoredState(session, key, state, message)
   }
 
   private async notifyStoredState(
@@ -510,11 +678,8 @@ export class TelegramAssistanceJob implements IJob {
   ): Promise<void> {
     try {
       const delivery = await this.deps.notify({
-        chatId: session.chatId,
-        message,
+        ...state.notification,
         stateKey: key,
-        sessionId: session.sessionId,
-        correlationId: session.correlationId,
       })
       if (delivery.confirmed) {
         await markTelegramNotificationStatus(this.deps.cache, key, "DELIVERED")
@@ -550,10 +715,14 @@ export class TelegramAssistanceJob implements IJob {
         : error instanceof TelegramAssistanceProcessingError
           ? false
           : true
+    const finalAttempt =
+      !retryable || (await this.deps.isFinalAttempt(session.jobId))
+    const failureCategory = this.failureCategory(normalized)
     const failureState: TelegramAssistanceFailureState = {
-      version: 3,
+      version: 4,
       kind: "FAILURE",
-      failureCategory: this.failureCategory(normalized),
+      generationStatus: finalAttempt ? "TERMINAL" : "RETRYABLE",
+      failureCategory,
       retryable,
       requestId: session.requestId,
       correlationId: session.correlationId,
@@ -568,7 +737,14 @@ export class TelegramAssistanceJob implements IJob {
       normalized.assistanceCode
         ? { errorCode: normalized.assistanceCode }
         : {}),
-      notification: { status: "PENDING", updatedAt: Date.now() },
+      notification: this.buildNotification(
+        session,
+        telegramAssistanceFailureMessage(
+          session.lang,
+          failureCategory,
+          session.sessionId
+        )
+      ),
     }
     const key = this.resultKey(session)
     try {
@@ -586,8 +762,6 @@ export class TelegramAssistanceJob implements IJob {
       return normalized
     }
 
-    const finalAttempt =
-      !retryable || (await this.deps.isFinalAttempt(session.jobId))
     this.logger.error("telegram.assistance.failed", {
       ...telegramLogContext(session),
       assistanceRequestId: failureState.assistanceRequestId,
@@ -784,14 +958,32 @@ export class TelegramAssistanceJob implements IJob {
     return true
   }
 
-  private resultKey(session: TelegramSession): string {
+  private resultKey(
+    session: TelegramSession,
+    prefix = RESULT_KEY_PREFIX
+  ): string {
     return (
-      RESULT_KEY_PREFIX +
+      prefix +
       ":" +
       [session.churchId, session.userId, session.sessionId]
         .map(encodeURIComponent)
         .join(":")
     )
+  }
+
+  private async removeLegacyState(
+    cachedKey: string,
+    currentKey: string
+  ): Promise<void> {
+    if (cachedKey === currentKey) return
+    try {
+      await this.deps.cache.del?.(cachedKey)
+    } catch (error) {
+      this.logger.warn("telegram.assistance.legacy_state_cleanup_failed", {
+        cachedKey,
+        error: logErrorMessage(error),
+      })
+    }
   }
 
   private notifyImmediate(

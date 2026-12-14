@@ -122,7 +122,7 @@ const validPurchaseResponse = (
   purchase: {
     purchaseDate: "2026-10-03",
     currency: "BRL",
-    total: "160,31",
+    total: "160.31",
     tax: "0.00",
     items: [
       { name: "Item 1", quantity: "1", price: "20.00", total: "20.00" },
@@ -466,7 +466,7 @@ describe("Telegram Manual Financial Concept Selection", () => {
       const prompt = f.sentOptions[0]!.text
       expect(prompt).toContain("Compra procesada correctamente")
       expect(prompt).toContain("Fecha: 03/10/2026")
-      expect(prompt).toContain("Total: R$ 160,31")
+      expect(prompt).toContain("Total: R$ 160.31")
       expect(prompt).toContain("Productos: 6")
       expect(prompt).toContain(
         "No pude identificar automáticamente el concepto financiero. Selecciona el concepto correspondiente."
