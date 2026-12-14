@@ -93,7 +93,7 @@ function fixture(
   const isFinalAttempt = jest.fn(async () => false)
   const can = jest.fn(async () => options.allowed ?? true)
 
-  const savePendingOperation = jest.fn(async () => {})
+  const createPendingOperation = jest.fn(async () => true)
   const getPendingOperation = jest.fn(async () => undefined)
   const sendOptions = jest.fn(async (_chatId: string, message: string) => {
     messages.push(message)
@@ -123,8 +123,13 @@ function fixture(
     isFinalAttempt,
     pendingOperations: {
       get: getPendingOperation,
-      save: savePendingOperation,
-      run: jest.fn(async (_id: string, handler: (op: any) => Promise<void>) => handler(undefined)),
+      create: createPendingOperation,
+      run: jest.fn(
+        async (
+          _id: string,
+          handler: (op: any, save: (op: any) => Promise<void>) => Promise<void>
+        ) => handler(undefined, async () => {})
+      ),
     },
   }
 
@@ -138,7 +143,7 @@ function fixture(
     cache,
     can,
     isFinalAttempt,
-    savePendingOperation,
+    createPendingOperation,
     getPendingOperation,
     sendOptions,
   }
@@ -216,11 +221,13 @@ describe("TelegramAssistanceJob", () => {
 
     await f.job.handle(session())
 
-    expect(f.savePendingOperation).toHaveBeenCalledTimes(1)
+    expect(f.createPendingOperation).toHaveBeenCalledTimes(1)
     expect(f.sendOptions).toHaveBeenCalledTimes(1)
     const prompt = f.messages.at(-1)!
     expect(prompt).toContain("Compra procesada correctamente")
-    expect(prompt).toContain("No pude identificar automáticamente el concepto financiero")
+    expect(prompt).toContain(
+      "No pude identificar automáticamente el concepto financiero"
+    )
   })
 
   it("keeps the attachment order and sends raw base64 images", async () => {

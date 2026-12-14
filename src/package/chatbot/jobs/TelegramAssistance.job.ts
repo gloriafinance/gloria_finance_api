@@ -28,6 +28,8 @@ import {
 import {
   MAX_ATTACHMENTS,
   MAX_TOTAL_ATTACHMENT_BYTES,
+  PAGE_SIZE,
+  type TelegramOption,
   type TelegramSession,
 } from "../types/TelegramFlow.type"
 import {
@@ -167,6 +169,39 @@ export class TelegramAssistanceJob implements IJob {
       await this.notify(session, text.notAvailable)
       return
     }
+
+    const existing = await this.deps.pendingOperations.get(session.sessionId)
+    if (
+      existing &&
+      existing.churchId === session.churchId &&
+      existing.userId === session.userId &&
+      existing.chatId === session.chatId
+    ) {
+      if (existing.status === "RESOLVED" || existing.status === "CANCELLED") {
+        this.logger.info("telegram.assistance.pending_already_handled", {
+          ...context,
+          status: existing.status,
+        })
+        return
+      }
+      if (existing.expiresAt > Date.now()) {
+        this.logger.info(
+          "telegram.assistance.recovering_pending_prompt",
+          context
+        )
+        existing.options = await catalogs.list(
+          existing.churchId,
+          existing.operationType,
+          "FINANCIAL_CONCEPT"
+        )
+        if (existing.page * PAGE_SIZE >= existing.options.length) {
+          existing.page = 0
+        }
+        await this.sendPendingConceptPrompt(session, existing, text)
+        return
+      }
+    }
+
     if (!(await this.selectionsAreActive(session))) {
       await this.notify(session, text.rejected)
       return
@@ -183,9 +218,12 @@ export class TelegramAssistanceJob implements IJob {
       return
     }
 
-    const financialConcepts = (
-      await catalogs.list(session.churchId, "PURCHASE", "FINANCIAL_CONCEPT")
-    ).map((concept) => ({
+    const conceptOptions = await catalogs.list(
+      session.churchId,
+      session.action,
+      "FINANCIAL_CONCEPT"
+    )
+    const financialConcepts = conceptOptions.map((concept) => ({
       financialConceptId: concept.id,
       name: concept.label,
       ...(concept.description ? { description: concept.description } : {}),
@@ -214,23 +252,35 @@ export class TelegramAssistanceJob implements IJob {
     const cached = await cache.get(key)
     if (cached) {
       this.logger.info("telegram.assistance.cache_hit", context)
+      let result: GloriaAssistanceResponse
       try {
-        const result = JSON.parse(cached) as GloriaAssistanceResponse
-        if (this.isManualConceptSelectionRequired(result)) {
-          await this.handleManualConceptSelection(session, result, text)
-          return
+        const parsed = JSON.parse(cached)
+        if (!parsed || typeof parsed !== "object" || !("status" in parsed)) {
+          throw new Error("Invalid cached assistance payload")
         }
-        await this.notify(
-          session,
-          this.resultMessage(session, result, financialConcepts)
-        )
+        result = parsed as GloriaAssistanceResponse
       } catch (error) {
         this.logger.error("telegram.assistance.cache_invalid", {
           ...context,
           error: logErrorMessage(error),
         })
         await this.notify(session, text.generated)
+        return
       }
+
+      if (this.isManualConceptSelectionRequired(result)) {
+        await this.handleManualConceptSelection(
+          session,
+          result,
+          conceptOptions,
+          text
+        )
+        return
+      }
+      await this.notify(
+        session,
+        this.resultMessage(session, result, financialConcepts)
+      )
       return
     }
 
@@ -323,7 +373,12 @@ export class TelegramAssistanceJob implements IJob {
     })
 
     if (this.isManualConceptSelectionRequired(result)) {
-      await this.handleManualConceptSelection(session, result, text)
+      await this.handleManualConceptSelection(
+        session,
+        result,
+        conceptOptions,
+        text
+      )
       return
     }
 
@@ -346,36 +401,11 @@ export class TelegramAssistanceJob implements IJob {
   private async handleManualConceptSelection(
     session: TelegramSession,
     result: GloriaAssistanceResponse,
+    options: TelegramOption[],
     text: ReturnType<typeof telegramFlowText>
   ): Promise<void> {
     const context = telegramLogContext(session)
-    const existing = await this.deps.pendingOperations.get(session.sessionId)
-    if (existing) {
-      if (existing.status === "RESOLVED" || existing.status === "CANCELLED") {
-        this.logger.info("telegram.assistance.pending_already_handled", {
-          ...context,
-          status: existing.status,
-        })
-        return
-      }
-      let promptMessage = telegramManualConceptSelectionMessage(
-        session.lang,
-        result
-      )
-      if (!existing.options.length) {
-        promptMessage += "\n" + text.empty
-      }
-      const keyboard = buildPendingConceptKeyboard(existing, text)
-      await this.deps.bot.sendOptions(session.chatId, promptMessage, keyboard)
-      return
-    }
-
-    const options = await this.deps.catalogs.list(
-      session.churchId,
-      session.action,
-      "FINANCIAL_CONCEPT"
-    )
-
+    const now = Date.now()
     const pendingOperation: TelegramPendingOperation = {
       sessionId: session.sessionId,
       requestId: result.requestId,
@@ -394,24 +424,45 @@ export class TelegramAssistanceJob implements IJob {
       status: "PENDING",
       revision: 0,
       page: 0,
-      createdAt: Date.now(),
-      expiresAt: Date.now() + RESULT_TTL_SECONDS * 1000,
+      createdAt: now,
+      expiresAt: now + RESULT_TTL_SECONDS * 1000,
     }
 
-    await this.deps.pendingOperations.save(pendingOperation)
+    const created = await this.deps.pendingOperations.create(pendingOperation)
+    const activeOp = created
+      ? pendingOperation
+      : ((await this.deps.pendingOperations.get(session.sessionId)) ??
+        pendingOperation)
+
+    if (activeOp.status === "RESOLVED" || activeOp.status === "CANCELLED") {
+      this.logger.info("telegram.assistance.pending_already_handled", {
+        ...context,
+        status: activeOp.status,
+      })
+      return
+    }
+
     this.logger.info("telegram.assistance.manual_concept_required", {
       ...context,
-      optionsCount: options.length,
+      optionsCount: activeOp.options.length,
     })
 
+    await this.sendPendingConceptPrompt(session, activeOp, text)
+  }
+
+  private async sendPendingConceptPrompt(
+    session: TelegramSession,
+    operation: TelegramPendingOperation,
+    text: ReturnType<typeof telegramFlowText>
+  ): Promise<void> {
     let promptMessage = telegramManualConceptSelectionMessage(
       session.lang,
-      result
+      operation.assistanceResponse
     )
-    if (!options.length) {
+    if (!operation.options.length) {
       promptMessage += "\n" + text.empty
     }
-    const keyboard = buildPendingConceptKeyboard(pendingOperation, text)
+    const keyboard = buildPendingConceptKeyboard(operation, text)
     await this.deps.bot.sendOptions(session.chatId, promptMessage, keyboard)
   }
 
