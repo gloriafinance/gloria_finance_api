@@ -51,7 +51,7 @@ import {
   type TelegramAssistanceCache,
   type TelegramAssistanceFailureCategory,
   type TelegramAssistanceFailureState,
-  type TelegramAssistanceState,
+  type ParsedTelegramAssistanceState,
   type TelegramAssistanceSuccessState,
 } from "../services/TelegramAssistanceState"
 import {
@@ -255,10 +255,6 @@ export class TelegramAssistanceJob implements IJob {
       this.logger.info("telegram.assistance.state_loaded", {
         ...context,
         state: state.kind,
-        assistanceRequestId:
-          state.kind === "SUCCESS"
-            ? state.result.requestId
-            : state.assistanceRequestId,
         notificationStatus: state.notification.status,
       })
       if (state.kind === "FAILURE") {
@@ -278,6 +274,11 @@ export class TelegramAssistanceJob implements IJob {
           state.result,
           financialConcepts.map((concept) => concept.financialConceptId)
         )
+        this.logger.info("telegram.assistance.cached_result_validated", {
+          ...context,
+          assistanceRequestId: result.requestId,
+          notificationStatus: state.notification.status,
+        })
         if (this.isManualConceptSelectionRequired(result)) {
           await this.handleManualConceptSelection(
             session,
@@ -429,7 +430,9 @@ export class TelegramAssistanceJob implements IJob {
     )
   }
 
-  private parseCachedState(raw: string): TelegramAssistanceState | undefined {
+  private parseCachedState(
+    raw: string
+  ): ParsedTelegramAssistanceState | undefined {
     try {
       return parseTelegramAssistanceState(JSON.parse(raw))
     } catch {
@@ -438,7 +441,7 @@ export class TelegramAssistanceJob implements IJob {
   }
 
   private validateCachedResult(
-    result: GloriaAssistanceResponse,
+    result: unknown,
     financialConceptIds: readonly string[]
   ): GloriaAssistanceResponse {
     return validateGloriaAssistanceResponse(result, financialConceptIds)
@@ -447,7 +450,7 @@ export class TelegramAssistanceJob implements IJob {
   private async notifyStoredResult(
     session: TelegramAssistanceJobData,
     key: string,
-    state: TelegramAssistanceSuccessState,
+    state: Pick<TelegramAssistanceSuccessState, "notification">,
     message: string
   ): Promise<void> {
     if (state.notification.status === "DELIVERED") return
@@ -502,7 +505,7 @@ export class TelegramAssistanceJob implements IJob {
   private async notifyStoredState(
     session: TelegramAssistanceJobData,
     key: string,
-    state: TelegramAssistanceState,
+    state: TelegramAssistanceFailureState,
     message: string
   ): Promise<void> {
     try {
@@ -518,8 +521,7 @@ export class TelegramAssistanceJob implements IJob {
       }
       this.logger.info("telegram.assistance.failure_notification_pending", {
         ...telegramLogContext(session),
-        assistanceRequestId:
-          state.kind === "FAILURE" ? state.assistanceRequestId : undefined,
+        assistanceRequestId: state.assistanceRequestId,
         notificationStatus: delivery.confirmed ? "DELIVERED" : "PENDING",
       })
     } catch (cause) {
