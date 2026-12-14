@@ -94,9 +94,8 @@ export class TelegramAssistanceJob implements IJob {
   }
 
   async handle(session: TelegramSession): Promise<void> {
-    const context = telegramLogContext(session)
     this.logger.info("telegram.assistance.started", {
-      ...context,
+      ...telegramLogContext(session),
       attachments: session.data.attachments.length,
       descriptionLength: session.data.description?.trim().length ?? 0,
     })
@@ -104,40 +103,60 @@ export class TelegramAssistanceJob implements IJob {
     try {
       await this.process(session)
     } catch (error) {
-      const message = logErrorMessage(error)
-      this.logger.error("telegram.assistance.failed", {
-        ...context,
-        error: message,
-      })
-      // Best effort only: the failed job remains available for support.
-      try {
-        if (await this.deps.isFinalAttempt(session.sessionId)) {
-          if (await this.deps.access.can(session, session.action)) {
-            await this.deps.bot.sendTelegramMessage(
-              session.chatId,
-              telegramFlowText(session.lang).failed
-            )
-            this.logger.info("telegram.assistance.failure_notified", context)
-          } else {
-            this.logger.warn("telegram.assistance.failure_not_notified", {
-              ...context,
-              reason: "permission_revoked",
-            })
-          }
-        } else {
-          this.logger.warn("telegram.assistance.retry_scheduled", {
-            ...context,
-            error: message,
-          })
-        }
-      } catch (notifyError) {
-        this.logger.error("telegram.assistance.failure_notification_failed", {
-          ...context,
-          error: logErrorMessage(notifyError),
-        })
-      }
+      await this.notifyFailureBestEffort(session, error)
       throw error
     }
+  }
+
+  private async notifyFailureBestEffort(
+    session: TelegramSession,
+    error: unknown
+  ): Promise<void> {
+    const context = telegramLogContext(session)
+    const message = logErrorMessage(error)
+    this.logger.error("telegram.assistance.failed", {
+      ...context,
+      error: message,
+    })
+
+    // Best effort only: the failed job remains available for support.
+    try {
+      await this.notifyFailure(session, message)
+    } catch (notifyError) {
+      this.logger.error("telegram.assistance.failure_notification_failed", {
+        ...context,
+        error: logErrorMessage(notifyError),
+      })
+    }
+  }
+
+  private async notifyFailure(
+    session: TelegramSession,
+    errorMessage: string
+  ): Promise<void> {
+    const context = telegramLogContext(session)
+
+    if (!(await this.deps.isFinalAttempt(session.sessionId))) {
+      this.logger.warn("telegram.assistance.retry_scheduled", {
+        ...context,
+        error: errorMessage,
+      })
+      return
+    }
+
+    if (!(await this.deps.access.can(session, session.action))) {
+      this.logger.warn("telegram.assistance.failure_not_notified", {
+        ...context,
+        reason: "permission_revoked",
+      })
+      return
+    }
+
+    await this.deps.bot.sendTelegramMessage(
+      session.chatId,
+      telegramFlowText(session.lang).failed
+    )
+    this.logger.info("telegram.assistance.failure_notified", context)
   }
 
   private async process(session: TelegramSession): Promise<void> {

@@ -98,12 +98,15 @@ function fixture(
   const sendOptions = jest.fn(async (_chatId: string, message: string) => {
     messages.push(message)
   })
+  const sendTelegramMessage = jest.fn(
+    async (_chatId: string, message: string) => {
+      messages.push(message)
+    }
+  )
 
   const deps = {
     bot: {
-      sendTelegramMessage: jest.fn(async (_chatId: string, message: string) => {
-        messages.push(message)
-      }),
+      sendTelegramMessage,
       sendOptions,
       downloadFile,
     },
@@ -146,6 +149,7 @@ function fixture(
     createPendingOperation,
     getPendingOperation,
     sendOptions,
+    sendTelegramMessage,
   }
 }
 
@@ -422,5 +426,14 @@ describe("TelegramAssistanceJob", () => {
 
     await expect(f.job.handle(session())).rejects.toThrow("Assistance down")
     expect(f.messages).toHaveLength(0)
+  })
+
+  it("rethrows the original error when the failure notification itself fails", async () => {
+    const f = fixture()
+    f.generate.mockRejectedValueOnce(new Error("Assistance down"))
+    f.isFinalAttempt.mockResolvedValueOnce(true)
+    f.sendTelegramMessage.mockRejectedValueOnce(new Error("Telegram down"))
+
+    await expect(f.job.handle(session())).rejects.toThrow("Assistance down")
   })
 })
