@@ -3,6 +3,76 @@ import { normalizeTelegramLinkReplyLocale } from "../localization/TelegramLinkRe
 export type AssistanceLocale = "pt-BR" | "es-VE" | "es" | "en"
 export type AssistanceCountry = "BR" | "VE"
 
+export const ASSISTANCE_ERROR_CODES = [
+  "INVALID_MODEL_RESPONSE",
+  "AI_PROVIDER_ERROR",
+  "AI_PROVIDER_UNAVAILABLE",
+  "AI_PROVIDER_TIMEOUT",
+  "INVALID_INPUT",
+  "INVALID_JSON",
+  "UNSUPPORTED_OPERATION",
+  "INTERNAL_ERROR",
+] as const
+
+export type AssistanceErrorCode = (typeof ASSISTANCE_ERROR_CODES)[number]
+
+export const ASSISTANCE_EXTRACTION_STATUSES = [
+  "VALID",
+  "INVALID",
+  "INCOMPLETE",
+  "REVIEW_REQUIRED",
+] as const
+
+export type AssistanceExtractionStatus =
+  (typeof ASSISTANCE_EXTRACTION_STATUSES)[number]
+
+export const ASSISTANCE_CLASSIFICATION_STATUSES = [
+  "MATCHED",
+  "UNDEFINED",
+  "ERROR",
+  "NOT_EVALUATED",
+] as const
+
+export type AssistanceClassificationStatus =
+  (typeof ASSISTANCE_CLASSIFICATION_STATUSES)[number]
+
+export type GloriaAssistanceErrorResponse = {
+  requestId: string
+  error: {
+    code: string
+    message: string
+    field: string | null
+    imageIndex: number | null
+    retryable: boolean
+  }
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null
+}
+
+export function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0
+}
+
+export function isAssistanceErrorResponse(
+  value: unknown
+): value is GloriaAssistanceErrorResponse {
+  if (!isRecord(value) || !isNonEmptyString(value.requestId)) return false
+  const error = value.error
+  if (!isRecord(error)) return false
+  return (
+    typeof error.code === "string" &&
+    ASSISTANCE_ERROR_CODES.includes(error.code as AssistanceErrorCode) &&
+    isNonEmptyString(error.message) &&
+    (typeof error.field === "string" || error.field === null) &&
+    (typeof error.imageIndex === "number" || error.imageIndex === null) &&
+    (error.imageIndex === null ||
+      (Number.isInteger(error.imageIndex) && error.imageIndex >= 0)) &&
+    typeof error.retryable === "boolean"
+  )
+}
+
 /** Upper bound agreed with Gloria Assistance for one purchase request. */
 export const MAX_PURCHASE_CONCEPTS = 200
 

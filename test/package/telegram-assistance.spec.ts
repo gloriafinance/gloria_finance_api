@@ -6,16 +6,18 @@ import {
 } from "@/package/chatbot/jobs/TelegramAssistance.job"
 import { telegramFlowText } from "@/package/chatbot/localization/TelegramFlow.localization"
 import type { GloriaAssistanceResponse } from "@/package/chatbot/services/GloriaAssistance.client"
+import { GloriaAssistanceError } from "@/package/chatbot/services/GloriaAssistance.client"
 import type {
   CatalogStep,
   TelegramAttachment,
+  TelegramAssistanceJobData,
   TelegramSession,
 } from "@/package/chatbot/types/TelegramFlow.type"
 
-const RESULT_KEY = "telegram:assistance:result:v2:church-1:user-1:session-1"
+const RESULT_KEY = "telegram:assistance:state:v3:church-1:user-1:session-1"
 
 const assistanceResult: GloriaAssistanceResponse = {
-  requestId: "session-1",
+  requestId: "assistance-1",
   operationType: "PURCHASE" as const,
   status: "VALID" as const,
   purchase: {
@@ -39,14 +41,24 @@ const assistanceResult: GloriaAssistanceResponse = {
   },
 }
 
+const cachedSuccess = JSON.stringify({
+  version: 3,
+  kind: "SUCCESS",
+  result: assistanceResult,
+  notification: { status: "PENDING", updatedAt: 0 },
+})
+
 const session = (
-  overrides: Partial<TelegramSession> = {}
-): TelegramSession => ({
+  overrides: Partial<TelegramAssistanceJobData> = {}
+): TelegramAssistanceJobData => ({
   churchId: "church-1",
   userId: "user-1",
   chatId: "100",
   telegramUserId: "100",
   sessionId: "session-1",
+  requestId: "erp-request-1",
+  correlationId: "session-1",
+  jobId: "telegram-assistance:session-1",
   action: "PURCHASE",
   lang: "es",
   country: "BR",
@@ -163,7 +175,8 @@ describe("TelegramAssistanceJob", () => {
       expect.objectContaining({ fileId: "file-1" })
     )
     expect(f.generate).toHaveBeenCalledWith({
-      requestId: "session-1",
+      requestId: "erp-request-1",
+      correlationId: "session-1",
       operationType: "PURCHASE",
       lang: "es",
       country: "BR",
@@ -175,7 +188,7 @@ describe("TelegramAssistanceJob", () => {
     })
     expect(f.cache.set).toHaveBeenCalledWith(
       RESULT_KEY,
-      JSON.stringify(assistanceResult),
+      expect.stringContaining('"kind":"SUCCESS"'),
       "EX",
       172800
     )
@@ -267,13 +280,18 @@ describe("TelegramAssistanceJob", () => {
   })
 
   it("reuses a stored result without calling Assistance again", async () => {
-    const f = fixture({ cached: JSON.stringify(assistanceResult) })
+    const f = fixture({ cached: cachedSuccess })
 
     await f.job.handle(session())
 
     expect(f.generate).not.toHaveBeenCalled()
     expect(f.downloadFile).not.toHaveBeenCalled()
-    expect(f.cache.set).not.toHaveBeenCalled()
+    expect(f.cache.set).toHaveBeenCalledWith(
+      RESULT_KEY,
+      expect.stringContaining('"status":"DELIVERED"'),
+      "EX",
+      172800
+    )
     const message = f.messages.at(-1)!
     expect(message).toContain("VALID")
     expect(message).toContain("Compra operativa (MATCHED)")
@@ -415,7 +433,8 @@ describe("TelegramAssistanceJob", () => {
     f.isFinalAttempt.mockResolvedValueOnce(true)
 
     await expect(f.job.handle(session())).rejects.toThrow("Assistance down")
-    expect(f.messages).toEqual([telegramFlowText("es").failed])
+    expect(f.messages.at(-1)).toContain("No se pudo procesar la compra")
+    expect(f.messages.at(-1)).toContain("Referencia: session-1")
   })
 
   it("does not notify a user whose permission was revoked during processing", async () => {
@@ -435,5 +454,93 @@ describe("TelegramAssistanceJob", () => {
     f.sendTelegramMessage.mockRejectedValueOnce(new Error("Telegram down"))
 
     await expect(f.job.handle(session())).rejects.toThrow("Assistance down")
+  })
+
+  it("uses BullMQ's unrecoverable error for a definitive Assistance failure", async () => {
+    const f = fixture()
+    f.generate.mockRejectedValueOnce(
+      new GloriaAssistanceError({
+        message: "model response truncated",
+        erpRequestId: "erp-request-1",
+        correlationId: "session-1",
+        category: "assistance_error",
+        retryable: false,
+        httpStatus: 502,
+        assistance: {
+          requestId: "assistance-error-1",
+          error: {
+            code: "INVALID_MODEL_RESPONSE",
+            message: "response truncated",
+            field: null,
+            imageIndex: null,
+            retryable: false,
+          },
+        },
+      })
+    )
+
+    await expect(f.job.handle(session())).rejects.toMatchObject({
+      name: "UnrecoverableError",
+    })
+    expect(f.generate).toHaveBeenCalledTimes(1)
+    expect(f.messages.at(-1)).toContain("No fue posible interpretar")
+    expect(f.messages.at(-1)).toContain("Referencia: session-1")
+  })
+
+  it("defers a retryable Assistance failure until BullMQ exhausts attempts", async () => {
+    const f = fixture()
+    f.generate.mockRejectedValueOnce(
+      new GloriaAssistanceError({
+        message: "provider unavailable",
+        erpRequestId: "erp-request-1",
+        correlationId: "session-1",
+        category: "assistance_error",
+        retryable: true,
+        httpStatus: 503,
+        assistance: {
+          requestId: "assistance-error-2",
+          error: {
+            code: "AI_PROVIDER_UNAVAILABLE",
+            message: "temporarily unavailable",
+            field: null,
+            imageIndex: null,
+            retryable: true,
+          },
+        },
+      })
+    )
+
+    await expect(f.job.handle(session())).rejects.toMatchObject({
+      assistanceCode: "AI_PROVIDER_UNAVAILABLE",
+      retryable: true,
+    })
+    expect(f.messages).toHaveLength(0)
+
+    f.isFinalAttempt.mockResolvedValueOnce(true)
+    f.generate.mockRejectedValueOnce(
+      new GloriaAssistanceError({
+        message: "provider timeout",
+        erpRequestId: "erp-request-1",
+        correlationId: "session-1",
+        category: "assistance_error",
+        retryable: true,
+        httpStatus: 504,
+        assistance: {
+          requestId: "assistance-error-3",
+          error: {
+            code: "AI_PROVIDER_TIMEOUT",
+            message: "timed out",
+            field: null,
+            imageIndex: null,
+            retryable: true,
+          },
+        },
+      })
+    )
+    await expect(f.job.handle(session())).rejects.toMatchObject({
+      assistanceCode: "AI_PROVIDER_TIMEOUT",
+    })
+    expect(f.messages.at(-1)).toContain("Se agotó el tiempo de espera")
+    expect(f.generate).toHaveBeenCalledTimes(2)
   })
 })

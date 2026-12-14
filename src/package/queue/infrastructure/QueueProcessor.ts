@@ -1,4 +1,4 @@
-import { Worker } from "bullmq"
+import { UnrecoverableError, Worker } from "bullmq"
 import { QueueRegistry } from "./QueueRegistry.ts"
 import { RequestContext } from "bun-platform-kit"
 import { readRedisConnectionOptions } from "@/Shared/helpers/ReadRedisConnectionOptions.helper"
@@ -90,6 +90,7 @@ export class QueueProcessor {
       queueName,
       async (job) => {
         const requestId = job.data?.requestId || `job-${job.id}`
+        const correlationId = job.data?.correlationId
         const host = process.env.HOSTNAME || "unknown-host"
         const startedAt = Date.now()
 
@@ -98,7 +99,11 @@ export class QueueProcessor {
             queue: queueName,
             jobId: job.id,
             jobName: job.name,
+            sessionId: job.data?.sessionId,
             requestId,
+            correlationId,
+            attempt: job.attemptsMade + 1,
+            maxAttempts: job.opts.attempts ?? 1,
           })
           try {
             await job.log(`[${host}] started requestId=${requestId}`)
@@ -108,25 +113,31 @@ export class QueueProcessor {
               queue: queueName,
               jobId: job.id,
               jobName: job.name,
+              sessionId: job.data?.sessionId,
               requestId,
+              correlationId,
+              attempt: job.attemptsMade + 1,
+              maxAttempts: job.opts.attempts ?? 1,
               durationMs: Date.now() - startedAt,
             })
           } catch (error: any) {
+            const safeError = error?.assistanceCode
+              ? "Gloria Assistance error"
+              : error?.message || "unknown"
             await job.log(
-              `[${host}] failed requestId=${requestId} message=${error?.message || "unknown"}`
+              `[${host}] failed requestId=${requestId} message=${safeError}`
             )
             this.logger.error("queue.job_failed", {
               queue: queueName,
               jobId: job.id,
               jobName: job.name,
               requestId,
+              correlationId,
+              attempt: job.attemptsMade + 1,
+              maxAttempts: job.opts.attempts ?? 1,
               durationMs: Date.now() - startedAt,
-              error: error?.message || "unknown",
+              error: safeError,
             })
-            console.error(
-              `Error processing job ${job.id} in queue ${queueName}:`,
-              error
-            )
             throw error // BullMQ maneja el error automáticamente
           }
         })
@@ -151,17 +162,35 @@ export class QueueProcessor {
     // Configurar listener para trabajos fallidos
     worker.on("failed", (job: any, error: any) => {
       const requestId = job?.data?.requestId || `job-${job?.id}`
+      const maxAttempts = job?.opts?.attempts ?? 1
+      const attemptsMade = job?.attemptsMade ?? 0
+      const final =
+        attemptsMade >= maxAttempts ||
+        error instanceof UnrecoverableError ||
+        error?.name === "UnrecoverableError"
 
       RequestContext.run({ requestId }, async () => {
-        this.logger.error("queue.job_failed_final", {
-          queue: queueName,
-          jobId: job?.id,
-          attemptsMade: job?.attemptsMade,
-          requestId,
-          error: error?.message || "unknown",
-        })
-        console.error(`Job ${job?.id} in queue ${queueName} failed:`, error)
-
+        this.logger.error(
+          final ? "queue.job_failed_final" : "queue.job_failed",
+          {
+            queue: queueName,
+            jobId: job?.id,
+            attemptsMade,
+            maxAttempts,
+            attempt: attemptsMade,
+            requestId,
+            correlationId: job?.data?.correlationId,
+            sessionId: job?.data?.sessionId,
+            assistanceRequestId: error?.assistanceRequestId,
+            httpStatus: error?.httpStatus,
+            errorCode: error?.assistanceCode,
+            retryable: error?.retryable,
+            category: error?.category,
+            error: error?.assistanceCode
+              ? "Gloria Assistance error"
+              : error?.message || "unknown",
+          }
+        )
         // Evitar ciclos recursivos en notificaciones de error
         // if (queueName !== QueueName.TelegramNotificationJob) {
         //   const queueDispatcher = QueueDispatcher.getInstance();

@@ -29,6 +29,15 @@ const catalogs = {
       "Solicitação enviada para processamento. Nenhum lançamento foi registrado ainda.",
     failed:
       "Não foi possível preparar a operação após novas tentativas. Nenhum lançamento foi registrado. Entre em contato com o suporte.",
+    failureDocument:
+      "❌ Não foi possível processar a compra.\n\nNão foi possível interpretar corretamente o documento enviado.\n\nNenhum lançamento financeiro foi registrado.",
+    failureUnavailable:
+      "❌ Não foi possível processar a compra.\n\nO serviço de processamento está temporariamente indisponível.\n\nNenhum lançamento financeiro foi registrado.",
+    failureTimeout:
+      "❌ Não foi possível processar a compra.\n\nO tempo de espera para processar o documento foi excedido.\n\nNenhum lançamento financeiro foi registrado.",
+    failureInternal:
+      "❌ Não foi possível processar a compra.\n\nOcorreu um erro interno durante o processamento.\n\nNenhum lançamento financeiro foi registrado.",
+    reference: "Referência:",
     generated:
       "Dados preparados pelo Glória Assistance. Nenhum lançamento foi registrado ainda.",
     rejected:
@@ -85,6 +94,15 @@ const catalogs = {
       "Solicitud enviada para procesamiento. Todavía no se ha registrado ningún movimiento.",
     failed:
       "No se pudo preparar la operación después de varios intentos. No se registró ningún movimiento. Contacta con soporte.",
+    failureDocument:
+      "❌ No se pudo procesar la compra.\n\nNo fue posible interpretar correctamente el documento enviado.\n\nNo se registró ningún movimiento.",
+    failureUnavailable:
+      "❌ No se pudo procesar la compra.\n\nEl servicio de procesamiento no está disponible temporalmente.\n\nNo se registró ningún movimiento.",
+    failureTimeout:
+      "❌ No se pudo procesar la compra.\n\nSe agotó el tiempo de espera para procesar el documento.\n\nNo se registró ningún movimiento.",
+    failureInternal:
+      "❌ No se pudo procesar la compra.\n\nOcurrió un error interno durante el procesamiento.\n\nNo se registró ningún movimiento.",
+    reference: "Referencia:",
     generated:
       "Glória Assistance preparó los datos. Todavía no se ha registrado ningún movimiento.",
     rejected:
@@ -141,6 +159,15 @@ const catalogs = {
       "Request queued for processing. No financial entry has been recorded yet.",
     failed:
       "The operation could not be prepared after retries. No financial entry was recorded. Contact support.",
+    failureDocument:
+      "❌ The purchase could not be processed.\n\nThe submitted document could not be interpreted correctly.\n\nNo financial entry was recorded.",
+    failureUnavailable:
+      "❌ The purchase could not be processed.\n\nThe processing service is temporarily unavailable.\n\nNo financial entry was recorded.",
+    failureTimeout:
+      "❌ The purchase could not be processed.\n\nThe document processing timed out.\n\nNo financial entry was recorded.",
+    failureInternal:
+      "❌ The purchase could not be processed.\n\nAn internal processing error occurred.\n\nNo financial entry was recorded.",
+    reference: "Reference:",
     generated:
       "Glória Assistance prepared the data. No financial entry has been recorded yet.",
     rejected:
@@ -173,6 +200,24 @@ const catalogs = {
 }
 export const telegramFlowText = (lang: string) =>
   catalogs[normalizeTelegramLinkReplyLocale(lang)]
+
+export type TelegramFailureCategory =
+  "document" | "unavailable" | "timeout" | "internal"
+
+export function telegramAssistanceFailureMessage(
+  lang: string,
+  category: TelegramFailureCategory,
+  sessionId: string
+): string {
+  const text = telegramFlowText(lang)
+  const message = {
+    document: text.failureDocument,
+    unavailable: text.failureUnavailable,
+    timeout: text.failureTimeout,
+    internal: text.failureInternal,
+  }[category]
+  return `${message}\n\n${text.reference} ${sessionId}`
+}
 export function stepPrompt(step: TelegramStep, lang: string): string {
   const text = telegramFlowText(lang)
   return {

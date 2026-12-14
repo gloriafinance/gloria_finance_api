@@ -15,6 +15,7 @@ import {
 } from "@/FinanceConfig/infrastructure/presistence"
 import { QueueRegistry } from "@/package/queue/infrastructure/QueueRegistry"
 import { Logger } from "@/Shared/adapter"
+import { RequestContext } from "bun-platform-kit"
 import { TelegramChatBotService } from "./ChatBot.service"
 import { TelegramSessionService } from "./TelegramSession.service"
 import { TelegramAccessService } from "./TelegramAccess.service"
@@ -61,9 +62,17 @@ export async function dispatchTelegramAssistance(
     })
     throw new Error("Telegram Assistance queue unavailable")
   }
+  const jobId = `telegram-assistance:${session.sessionId}`
+  const requestId = RequestContext.requestId || crypto.randomUUID()
+  const jobData = {
+    ...session,
+    requestId,
+    correlationId: session.sessionId,
+    jobId,
+  }
   // Await Redis acknowledgement, unlike QueueService.dispatch's fire-and-forget contract.
-  await queue.add(TELEGRAM_ASSISTANCE_JOB, session, {
-    jobId: session.sessionId,
+  await queue.add(TELEGRAM_ASSISTANCE_JOB, jobData, {
+    jobId,
     attempts: 3,
     backoff: { type: "exponential", delay: 5000 },
     removeOnComplete: { age: 172800 },
@@ -71,7 +80,9 @@ export async function dispatchTelegramAssistance(
   })
   logger.info("telegram.assistance.queued", {
     sessionId: session.sessionId,
-    jobId: session.sessionId,
+    jobId,
+    requestId,
+    correlationId: session.sessionId,
     churchId: session.churchId,
     userId: session.userId,
     action: session.action,

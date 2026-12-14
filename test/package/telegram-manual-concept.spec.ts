@@ -13,6 +13,7 @@ import {
 import type { TelegramPendingOperation } from "@/package/chatbot/types/TelegramPendingOperation.type"
 import type {
   TelegramActor,
+  TelegramAssistanceJobData,
   TelegramEvent,
   TelegramOption,
   TelegramSession,
@@ -83,13 +84,16 @@ const pendingKey = (sessionId: string) =>
 const pendingLockKey = (sessionId: string) => `${pendingKey(sessionId)}:lock`
 
 const createSession = (
-  overrides: Partial<TelegramSession> = {}
-): TelegramSession => ({
+  overrides: Partial<TelegramAssistanceJobData> = {}
+): TelegramAssistanceJobData => ({
   churchId: actor.churchId,
   userId: actor.userId,
   chatId: actor.chatId,
   telegramUserId: actor.telegramUserId,
   sessionId: "session-1",
+  requestId: "erp-request-1",
+  correlationId: "session-1",
+  jobId: "telegram-assistance:session-1",
   action: "PURCHASE",
   lang: "es",
   country: "BR",
@@ -368,7 +372,21 @@ describe("Telegram Manual Financial Concept Selection", () => {
       ]
 
       const cache = {
-        get: jest.fn(async () => options.cached ?? null),
+        get: jest.fn(async () => {
+          if (options.cached == null) return null
+          try {
+            const parsed = JSON.parse(options.cached)
+            if (parsed?.version === 3) return options.cached
+            return JSON.stringify({
+              version: 3,
+              kind: "SUCCESS",
+              result: parsed,
+              notification: { status: "PENDING", updatedAt: 0 },
+            })
+          } catch {
+            return options.cached
+          }
+        }),
         set: jest.fn(async () => "OK"),
       }
 
@@ -674,15 +692,18 @@ describe("Telegram Manual Financial Concept Selection", () => {
       expect(f.bot.sendTelegramMessage).not.toHaveBeenCalled()
     })
 
-    it("11. JSON corrupto en caché sigue notificando fallback genérico sin reintentar Assistance", async () => {
+    it("11. JSON corrupto en caché notifica un fallo definitivo sin reintentar Assistance", async () => {
       const f = createJobFixture({
         cached: "{invalid-json",
       })
 
-      await f.job.handle(createSession())
+      await expect(f.job.handle(createSession())).rejects.toThrow(
+        "Cached Gloria Assistance result is invalid"
+      )
 
       expect(f.generate).not.toHaveBeenCalled()
-      expect(f.messages.at(-1)).toContain("Glória Assistance preparó los datos")
+      expect(f.messages.at(-1)).toContain("Ocurrió un error interno")
+      expect(f.messages.at(-1)).toContain("Referencia: session-1")
     })
   })
 
