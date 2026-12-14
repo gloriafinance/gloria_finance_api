@@ -16,6 +16,9 @@
   versionado `telegram:assistance:state:v3:*` conserva el resultado o el fallo
   y el estado de notificación, por lo que una entrega fallida no vuelve a
   llamar a Assistance.
+- `TelegramNotificationJob` conserva las notificaciones operativas existentes;
+  `TelegramAssistanceNotificationJob` procesa únicamente las entregas de
+  Assistance. Ambos usan identificadores BullMQ con guiones, no `:`.
 - `sessionId` es el `correlationId` estable. `requestId`, `jobId` y
   `assistanceRequestId` se registran como identificadores independientes.
   `X-Correlation-ID` y `Idempotency-Key` se envían por separado.

@@ -62,7 +62,7 @@ export async function dispatchTelegramAssistance(
     })
     throw new Error("Telegram Assistance queue unavailable")
   }
-  const jobId = `telegram-assistance:${session.sessionId}`
+  const jobId = buildTelegramAssistanceJobId(session.sessionId)
   const requestId = RequestContext.requestId || crypto.randomUUID()
   const jobData = {
     ...session,
@@ -87,6 +87,10 @@ export async function dispatchTelegramAssistance(
     userId: session.userId,
     action: session.action,
   })
+}
+
+export function buildTelegramAssistanceJobId(sessionId: string): string {
+  return `telegram-assistance-${sessionId}`
 }
 
 let telegramFlow: TelegramFlowService | undefined

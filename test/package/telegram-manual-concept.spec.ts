@@ -93,7 +93,7 @@ const createSession = (
   sessionId: "session-1",
   requestId: "erp-request-1",
   correlationId: "session-1",
-  jobId: "telegram-assistance:session-1",
+  jobId: "telegram-assistance-session-1",
   action: "PURCHASE",
   lang: "es",
   country: "BR",
