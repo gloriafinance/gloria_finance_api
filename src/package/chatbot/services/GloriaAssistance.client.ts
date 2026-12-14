@@ -1,6 +1,17 @@
 import { Logger } from "@/Shared/adapter"
 import { GCPAuthService } from "@/package/gcp/infrastructure/GCPAuth.service"
-import type { AssistanceCountry, AssistanceLocale } from "./AssistanceContract"
+import {
+  ASSISTANCE_CLASSIFICATION_STATUSES,
+  ASSISTANCE_EXTRACTION_STATUSES,
+  isAssistanceErrorResponse,
+  isNonEmptyString,
+  isRecord,
+  type AssistanceClassificationStatus,
+  type AssistanceCountry,
+  type AssistanceExtractionStatus,
+  type AssistanceLocale,
+  type GloriaAssistanceErrorResponse,
+} from "./AssistanceContract"
 import { logErrorMessage } from "./TelegramLogContext"
 
 export type GloriaAssistanceFinancialConcept = {
@@ -11,11 +22,12 @@ export type GloriaAssistanceFinancialConcept = {
 
 export type GloriaAssistanceFinancialConceptResult = {
   financialConceptId: string | null
-  status: "MATCHED" | "UNDEFINED" | "ERROR" | "NOT_EVALUATED"
+  status: AssistanceClassificationStatus
 }
 
 export type GloriaAssistanceRequest = {
   requestId: string
+  correlationId: string
   operationType: "PURCHASE"
   lang: AssistanceLocale
   country: AssistanceCountry
@@ -24,8 +36,7 @@ export type GloriaAssistanceRequest = {
   images: string[]
 }
 
-export type GloriaAssistanceStatus =
-  "VALID" | "INVALID" | "INCOMPLETE" | "REVIEW_REQUIRED"
+export type GloriaAssistanceStatus = AssistanceExtractionStatus
 
 export type GloriaAssistancePurchaseItem = {
   name: string | null
@@ -54,7 +65,58 @@ export type GloriaAssistanceResponse = {
   status: GloriaAssistanceStatus
   purchase: GloriaAssistancePurchase | null
   issues: GloriaAssistanceIssue[]
-  financialConcept?: GloriaAssistanceFinancialConceptResult
+  financialConcept: GloriaAssistanceFinancialConceptResult
+}
+
+export type GloriaAssistanceErrorCategory =
+  | "configuration"
+  | "authentication"
+  | "timeout"
+  | "connection"
+  | "invalid_error_response"
+  | "assistance_error"
+  | "invalid_success_response"
+
+export class GloriaAssistanceError extends Error {
+  readonly httpStatus?: number
+  readonly assistanceCode?: string
+  readonly assistanceMessage?: string
+  readonly assistanceRequestId?: string
+  readonly field?: string | null
+  readonly imageIndex?: number | null
+  readonly retryable: boolean
+  readonly erpRequestId: string
+  readonly correlationId: string
+  readonly category: GloriaAssistanceErrorCategory
+  override readonly cause?: unknown
+
+  constructor(params: {
+    message: string
+    erpRequestId: string
+    correlationId: string
+    category: GloriaAssistanceErrorCategory
+    retryable: boolean
+    httpStatus?: number
+    assistance?: GloriaAssistanceErrorResponse
+    cause?: unknown
+  }) {
+    super(params.message)
+    this.name = "GloriaAssistanceError"
+    this.erpRequestId = params.erpRequestId
+    this.correlationId = params.correlationId
+    this.category = params.category
+    this.retryable = params.retryable
+    this.httpStatus = params.httpStatus
+    this.cause = params.cause
+    if (params.assistance) {
+      this.assistanceCode = params.assistance.error.code
+      this.assistanceMessage = params.assistance.error.message
+      this.assistanceRequestId = params.assistance.requestId
+      this.field = params.assistance.error.field
+      this.imageIndex = params.assistance.error.imageIndex
+    }
+    Object.setPrototypeOf(this, new.target.prototype)
+  }
 }
 
 export type GloriaAssistanceClientOptions = {
@@ -62,14 +124,124 @@ export type GloriaAssistanceClientOptions = {
   provider?: string
   model?: string
   reasoningEffort?: string
+  timeoutMs?: number
 }
 
-const STATUSES: readonly GloriaAssistanceStatus[] = [
-  "VALID",
-  "INVALID",
-  "INCOMPLETE",
-  "REVIEW_REQUIRED",
-]
+const MONEY_PATTERN = /^-?\d+[.,]\d{2}$/
+const QUANTITY_PATTERN = /^\d+(?:\.\d+)?$/
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
+
+function isStringOrNull(value: unknown): value is string | null {
+  return typeof value === "string" || value === null
+}
+
+function isDecimal(value: unknown): value is string {
+  return typeof value === "string" && MONEY_PATTERN.test(value)
+}
+
+function isQuantity(value: unknown): value is string {
+  return typeof value === "string" && QUANTITY_PATTERN.test(value)
+}
+
+function isIssue(value: unknown): value is GloriaAssistanceIssue {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value.code) &&
+    typeof value.field === "string" &&
+    isNonEmptyString(value.message)
+  )
+}
+
+function isPurchaseItem(value: unknown): value is GloriaAssistancePurchaseItem {
+  return (
+    isRecord(value) &&
+    isStringOrNull(value.name) &&
+    isQuantity(value.quantity) &&
+    isDecimal(value.price) &&
+    isDecimal(value.total)
+  )
+}
+
+function isPurchase(value: unknown): value is GloriaAssistancePurchase {
+  return (
+    isRecord(value) &&
+    isStringOrNull(value.purchaseDate) &&
+    (value.purchaseDate === null || DATE_PATTERN.test(value.purchaseDate)) &&
+    isStringOrNull(value.currency) &&
+    isDecimal(value.total) &&
+    isDecimal(value.tax) &&
+    Array.isArray(value.items) &&
+    value.items.length > 0 &&
+    value.items.every(isPurchaseItem)
+  )
+}
+
+function isFinancialConceptResult(
+  value: unknown
+): value is GloriaAssistanceFinancialConceptResult {
+  if (!isRecord(value)) return false
+  if (
+    !ASSISTANCE_CLASSIFICATION_STATUSES.includes(
+      value.status as AssistanceClassificationStatus
+    )
+  ) {
+    return false
+  }
+  return (
+    (typeof value.financialConceptId === "string" &&
+      value.financialConceptId.trim().length > 0 &&
+      value.status === "MATCHED") ||
+    (value.financialConceptId === null && value.status !== "MATCHED")
+  )
+}
+
+export function validateGloriaAssistanceResponse(
+  value: unknown,
+  requestedConceptIds: readonly string[]
+): GloriaAssistanceResponse {
+  if (!isRecord(value)) throw new Error("Gloria Assistance invalid response")
+  if (!isNonEmptyString(value.requestId))
+    throw new Error("Gloria Assistance invalid response")
+  if (value.operationType !== "PURCHASE")
+    throw new Error("Gloria Assistance invalid response")
+  if (
+    !ASSISTANCE_EXTRACTION_STATUSES.includes(
+      value.status as AssistanceExtractionStatus
+    )
+  ) {
+    throw new Error("Gloria Assistance invalid response")
+  }
+  if (!Array.isArray(value.issues) || !value.issues.every(isIssue))
+    throw new Error("Gloria Assistance invalid response")
+  if (!isFinancialConceptResult(value.financialConcept))
+    throw new Error("Gloria Assistance invalid response")
+
+  if (value.purchase !== null && !isPurchase(value.purchase))
+    throw new Error("Gloria Assistance invalid response")
+  if (value.status === "VALID" && value.purchase === null)
+    throw new Error("Gloria Assistance invalid response")
+  if (
+    value.status === "VALID" &&
+    value.financialConcept.status === "NOT_EVALUATED"
+  ) {
+    throw new Error("Gloria Assistance invalid response")
+  }
+  if (
+    value.status !== "VALID" &&
+    value.financialConcept.status !== "NOT_EVALUATED"
+  ) {
+    throw new Error("Gloria Assistance invalid response")
+  }
+  if (
+    value.financialConcept.status === "MATCHED" &&
+    (typeof value.financialConcept.financialConceptId !== "string" ||
+      !requestedConceptIds.includes(value.financialConcept.financialConceptId))
+  ) {
+    throw new Error("Gloria Assistance financial concept is not in the catalog")
+  }
+
+  return value as GloriaAssistanceResponse
+}
 
 export class GloriaAssistanceClient {
   private readonly logger = Logger(GloriaAssistanceClient.name)
@@ -77,6 +249,7 @@ export class GloriaAssistanceClient {
   private readonly provider?: string
   private readonly model?: string
   private readonly reasoningEffort?: string
+  private readonly timeoutMs: number
 
   constructor(options: GloriaAssistanceClientOptions = {}) {
     this.endpoint = options.endpoint ?? process.env.GLORIA_ASSISTANCE_URL
@@ -84,46 +257,73 @@ export class GloriaAssistanceClient {
     this.model = options.model ?? process.env.GLORIA_ASSISTANCE_MODEL
     this.reasoningEffort =
       options.reasoningEffort ?? process.env.GLORIA_ASSISTANCE_REASONING_EFFORT
+    this.timeoutMs = options.timeoutMs ?? 210_000
   }
 
   async generate(
     request: GloriaAssistanceRequest
   ): Promise<GloriaAssistanceResponse> {
     const { endpoint, provider, model, reasoningEffort } = this
-    if (!endpoint) throw new Error("Gloria Assistance is not configured")
-    if (!provider || !model || !reasoningEffort)
-      throw new Error(
-        "Gloria Assistance provider/model/reasoning effort is not configured"
+    if (!endpoint) {
+      throw this.error(
+        request,
+        "Gloria Assistance is not configured",
+        "configuration"
       )
+    }
+    if (!provider || !model || !reasoningEffort) {
+      throw this.error(
+        request,
+        "Gloria Assistance provider/model/reasoning effort is not configured",
+        "configuration"
+      )
+    }
 
     const base = endpoint.trim().replace(/\/+$/, "")
     let url: URL
     try {
       url = new URL(base + "/v1/extractions")
-    } catch {
-      throw new Error("Gloria Assistance requires a valid HTTPS endpoint")
+    } catch (cause) {
+      throw this.error(
+        request,
+        "Gloria Assistance requires a valid HTTPS endpoint",
+        "configuration",
+        cause
+      )
     }
-    if (url.protocol !== "https:" || url.username || url.password)
-      throw new Error("Gloria Assistance requires a valid HTTPS endpoint")
+    if (url.protocol !== "https:" || url.username || url.password) {
+      throw this.error(
+        request,
+        "Gloria Assistance requires a valid HTTPS endpoint",
+        "configuration"
+      )
+    }
 
     const startedAt = Date.now()
-
     let token: string
     try {
       token = await GCPAuthService.getInstance(base).getToken()
-    } catch (error) {
+    } catch (cause) {
       this.logger.error("gloria_assistance.auth_failed", {
         requestId: request.requestId,
-        error: logErrorMessage(error),
+        correlationId: request.correlationId,
+        category: "authentication",
+        durationMs: Date.now() - startedAt,
+        error: logErrorMessage(cause),
       })
-      throw error
+      throw this.error(
+        request,
+        "Gloria Assistance authentication failed",
+        "authentication",
+        cause
+      )
     }
     if (!token) {
-      this.logger.error("gloria_assistance.auth_failed", {
-        requestId: request.requestId,
-        error: "empty identity token",
-      })
-      throw new Error("Gloria Assistance identity token is not available")
+      throw this.error(
+        request,
+        "Gloria Assistance identity token is not available",
+        "authentication"
+      )
     }
 
     const payload = {
@@ -138,7 +338,14 @@ export class GloriaAssistanceClient {
       images: request.images,
     }
 
-    this.logger.info("gloria_assistance.request_body", payload)
+    this.logger.info("gloria_assistance.request_started", {
+      requestId: request.requestId,
+      correlationId: request.correlationId,
+      operationType: request.operationType,
+      concepts: request.financialConcepts.length,
+      images: request.images.length,
+      descriptionLength: request.description.length,
+    })
 
     let response: Response
     try {
@@ -148,64 +355,152 @@ export class GloriaAssistanceClient {
           "Content-Type": "application/json",
           Authorization: "Bearer " + token,
           "Idempotency-Key": request.requestId,
+          "X-Correlation-ID": request.correlationId,
         },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(60_000),
+        signal: AbortSignal.timeout(this.timeoutMs),
       })
-    } catch (error) {
+    } catch (cause) {
+      const category = this.isTimeout(cause) ? "timeout" : "connection"
       this.logger.error("gloria_assistance.request_failed", {
         requestId: request.requestId,
-        reason: "network",
+        correlationId: request.correlationId,
+        category,
         durationMs: Date.now() - startedAt,
-        error: logErrorMessage(error),
+        error: logErrorMessage(cause),
       })
-      throw new Error("Gloria Assistance request failed")
+      // The remote outcome is unknown. Assistance does not currently promise
+      // deduplication, so transport failures are deliberately not retried.
+      throw this.error(
+        request,
+        category === "timeout"
+          ? "Gloria Assistance request timed out"
+          : "Gloria Assistance connection failed",
+        category,
+        cause
+      )
     }
 
     if (!response.ok) {
+      let body: unknown
+      try {
+        body = await this.readJson(response)
+      } catch (cause) {
+        body = undefined
+        this.logger.warn("gloria_assistance.error_body_unreadable", {
+          requestId: request.requestId,
+          correlationId: request.correlationId,
+          httpStatus: response.status,
+          error: logErrorMessage(cause),
+        })
+      }
+      const error = this.errorFromHttpResponse(request, response.status, body)
       this.logger.error("gloria_assistance.request_failed", {
         requestId: request.requestId,
+        correlationId: request.correlationId,
+        assistanceRequestId: error.assistanceRequestId,
         httpStatus: response.status,
+        errorCode: error.assistanceCode,
+        retryable: error.retryable,
+        category: error.category,
         durationMs: Date.now() - startedAt,
-      })
-      throw new Error("Gloria Assistance HTTP " + response.status)
-    }
-
-    try {
-      const data = await this.parseResponse(response)
-      this.logger.info("gloria_assistance.request_completed", {
-        requestId: request.requestId,
-        httpStatus: response.status,
-        status: data.status,
-        issues: data.issues.length,
-        durationMs: Date.now() - startedAt,
-      })
-      return data
-    } catch (error) {
-      this.logger.error("gloria_assistance.invalid_response", {
-        requestId: request.requestId,
-        httpStatus: response.status,
-        durationMs: Date.now() - startedAt,
-        error: logErrorMessage(error),
       })
       throw error
     }
+
+    try {
+      const data = await this.readJson(response)
+      const result = validateGloriaAssistanceResponse(
+        data,
+        request.financialConcepts.map((concept) => concept.financialConceptId)
+      )
+      this.logger.info("gloria_assistance.request_completed", {
+        requestId: request.requestId,
+        correlationId: request.correlationId,
+        assistanceRequestId: result.requestId,
+        httpStatus: response.status,
+        status: result.status,
+        issues: result.issues.length,
+        durationMs: Date.now() - startedAt,
+      })
+      return result
+    } catch (cause) {
+      this.logger.error("gloria_assistance.invalid_response", {
+        requestId: request.requestId,
+        correlationId: request.correlationId,
+        httpStatus: response.status,
+        category: "invalid_success_response",
+        durationMs: Date.now() - startedAt,
+        error: logErrorMessage(cause),
+      })
+      throw this.error(
+        request,
+        logErrorMessage(cause),
+        "invalid_success_response",
+        cause,
+        response.status
+      )
+    }
   }
 
-  private async parseResponse(
-    response: Response
-  ): Promise<GloriaAssistanceResponse> {
-    let data: unknown
+  private async readJson(response: Response): Promise<unknown> {
     try {
-      data = await response.json()
-    } catch {
-      throw new Error("Gloria Assistance invalid response")
+      return await response.json()
+    } catch (cause) {
+      throw new Error("Gloria Assistance invalid response", {
+        cause,
+      })
     }
-    if (!data || typeof data !== "object")
-      throw new Error("Gloria Assistance invalid response")
-    const status = (data as { status?: unknown }).status
-    if (!STATUSES.includes(status as GloriaAssistanceStatus))
-      throw new Error("Gloria Assistance invalid response")
-    return data as GloriaAssistanceResponse
+  }
+
+  private errorFromHttpResponse(
+    request: GloriaAssistanceRequest,
+    httpStatus: number,
+    body: unknown
+  ): GloriaAssistanceError {
+    if (!isAssistanceErrorResponse(body)) {
+      return this.error(
+        request,
+        `Gloria Assistance returned HTTP ${httpStatus} without a valid error envelope`,
+        "invalid_error_response",
+        undefined,
+        httpStatus
+      )
+    }
+    return this.error(
+      request,
+      body.error.message,
+      "assistance_error",
+      undefined,
+      httpStatus,
+      body
+    )
+  }
+
+  private error(
+    request: GloriaAssistanceRequest,
+    message: string,
+    category: GloriaAssistanceErrorCategory,
+    cause?: unknown,
+    httpStatus?: number,
+    assistance?: GloriaAssistanceErrorResponse
+  ): GloriaAssistanceError {
+    return new GloriaAssistanceError({
+      message,
+      erpRequestId: request.requestId,
+      correlationId: request.correlationId,
+      category,
+      retryable: assistance?.error.retryable ?? false,
+      httpStatus,
+      assistance,
+      cause,
+    })
+  }
+
+  private isTimeout(error: unknown): boolean {
+    return (
+      error instanceof DOMException &&
+      (error.name === "TimeoutError" || error.name === "AbortError")
+    )
   }
 }

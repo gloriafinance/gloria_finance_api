@@ -14,7 +14,7 @@ export class TelegramNotificationJob
 {
   private logger = Logger(TelegramNotificationJob.name)
 
-  async handle(args: any): Promise<void> {
+  async handle(args: TelegramNotificationPayload): Promise<void> {
     const chatId = process.env.TELEGRAM_CHAT_ID
     if (!chatId) {
       this.logger.info(
@@ -25,4 +25,8 @@ export class TelegramNotificationJob
 
     await this.sendTelegramMessage(chatId, args.message)
   }
+}
+
+export type TelegramNotificationPayload = {
+  message: string
 }

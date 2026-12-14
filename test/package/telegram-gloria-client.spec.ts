@@ -2,12 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test"
 import { GCPAuthService } from "@/package/gcp/infrastructure/GCPAuth.service"
 import {
   GloriaAssistanceClient,
+  GloriaAssistanceError,
   type GloriaAssistanceClientOptions,
   type GloriaAssistanceRequest,
 } from "@/package/chatbot/services/GloriaAssistance.client"
 
 const request: GloriaAssistanceRequest = {
-  requestId: "session-1",
+  requestId: "erp-request-1",
+  correlationId: "session-1",
   operationType: "PURCHASE",
   lang: "pt-BR",
   country: "BR",
@@ -19,11 +21,21 @@ const request: GloriaAssistanceRequest = {
 }
 
 const responseBody = {
-  requestId: "session-1",
+  requestId: "assistance-request-1",
   operationType: "PURCHASE",
   status: "VALID",
-  purchase: null,
+  purchase: {
+    purchaseDate: "2026-01-10",
+    currency: "BRL",
+    total: "10.00",
+    tax: "0.00",
+    items: [{ name: "Toner", quantity: "1", price: "10.00", total: "10.00" }],
+  },
   issues: [],
+  financialConcept: {
+    financialConceptId: "concept-1",
+    status: "MATCHED",
+  },
 }
 
 const options = (
@@ -66,7 +78,8 @@ describe("GloriaAssistanceClient", () => {
     expect(init!.headers).toMatchObject({
       "Content-Type": "application/json",
       Authorization: "Bearer token",
-      "Idempotency-Key": "session-1",
+      "Idempotency-Key": "erp-request-1",
+      "X-Correlation-ID": "session-1",
     })
     expect(JSON.parse(String(init!.body))).toEqual({
       operationType: "PURCHASE",
@@ -130,11 +143,75 @@ describe("GloriaAssistanceClient", () => {
   })
 
   it("rejects an HTTP error", async () => {
-    fetchMock.mockResolvedValueOnce(new Response("{}", { status: 400 }))
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          requestId: "assistance-error-1",
+          error: {
+            code: "INVALID_INPUT",
+            message: "invalid input",
+            field: "description",
+            imageIndex: null,
+            retryable: false,
+          },
+        }),
+        { status: 400 }
+      )
+    )
 
-    await expect(
-      new GloriaAssistanceClient(options()).generate(request)
-    ).rejects.toThrow("HTTP 400")
+    const error = await new GloriaAssistanceClient(options())
+      .generate(request)
+      .catch((value) => value)
+    expect(error.name).toBe("GloriaAssistanceError")
+    expect(error.httpStatus).toBe(400)
+    expect(error.assistanceCode).toBe("INVALID_INPUT")
+    expect(error.assistanceRequestId).toBe("assistance-error-1")
+    expect(error.retryable).toBe(false)
+    expect(error.erpRequestId).toBe("erp-request-1")
+    expect(error.correlationId).toBe("session-1")
+  })
+
+  it("keeps the retryable flag from Assistance for 503 and 504", async () => {
+    for (const [status, code] of [
+      [503, "AI_PROVIDER_UNAVAILABLE"],
+      [504, "AI_PROVIDER_TIMEOUT"],
+    ] as const) {
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            requestId: "assistance-error-" + status,
+            error: {
+              code,
+              message: "temporary failure",
+              field: null,
+              imageIndex: null,
+              retryable: true,
+            },
+          }),
+          { status }
+        )
+      )
+
+      const error = await new GloriaAssistanceClient(options())
+        .generate(request)
+        .catch((value) => value)
+      expect(error.httpStatus).toBe(status)
+      expect(error.assistanceCode).toBe(code)
+      expect(error.retryable).toBe(true)
+    }
+  })
+
+  it("rejects a non-json error response without inventing an Assistance id", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response("proxy error", { status: 502 })
+    )
+
+    const error = await new GloriaAssistanceClient(options())
+      .generate(request)
+      .catch((value) => value)
+    expect(error.category).toBe("invalid_error_response")
+    expect(error.assistanceRequestId).toBeUndefined()
+    expect(error.retryable).toBe(false)
   })
 
   it("rejects a response with an unknown status", async () => {
@@ -155,5 +232,64 @@ describe("GloriaAssistanceClient", () => {
     await expect(
       new GloriaAssistanceClient(options()).generate(request)
     ).rejects.toThrow("invalid response")
+  })
+
+  it("uses the 210 second consumer timeout", async () => {
+    const timeout = jest
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((_milliseconds: number) => {
+        return new AbortController().signal
+      })
+
+    await new GloriaAssistanceClient(options()).generate(request)
+
+    expect(timeout).toHaveBeenCalledWith(210_000)
+  })
+
+  it("classifies a transport timeout as an unknown non-retryable outcome", async () => {
+    fetchMock.mockRejectedValueOnce(
+      new DOMException("The operation timed out", "TimeoutError")
+    )
+
+    const error = await new GloriaAssistanceClient(options())
+      .generate(request)
+      .catch((value) => value)
+    expect(error).toBeInstanceOf(GloriaAssistanceError)
+    expect(error.category).toBe("timeout")
+    expect(error.retryable).toBe(false)
+    expect(error.assistanceRequestId).toBeUndefined()
+  })
+
+  it("classifies a connection failure without inventing an Assistance envelope", async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError("fetch failed"))
+
+    const error = await new GloriaAssistanceClient(options())
+      .generate(request)
+      .catch((value) => value)
+    expect(error.category).toBe("connection")
+    expect(error.retryable).toBe(false)
+    expect(error.assistanceRequestId).toBeUndefined()
+  })
+
+  it("rejects a matched financial concept that was not sent in the catalog", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ...responseBody,
+          financialConcept: {
+            financialConceptId: "not-sent",
+            status: "MATCHED",
+          },
+        }),
+        { status: 200 }
+      )
+    )
+
+    await expect(
+      new GloriaAssistanceClient(options()).generate(request)
+    ).rejects.toMatchObject({
+      category: "invalid_success_response",
+      retryable: false,
+    })
   })
 })

@@ -8,10 +8,24 @@ export type TelegramLogContext = {
   action: string
   lang: string
   country: string
+  requestId?: string
+  jobId?: string
+  correlationId?: string
+  assistanceRequestId?: string
+  attempt?: number
+  maxAttempts?: number
 }
 
 export function telegramLogContext(
-  session: TelegramSession
+  session: TelegramSession &
+    Partial<{
+      requestId: string
+      jobId: string
+      correlationId: string
+      assistanceRequestId: string
+      attempt: number
+      maxAttempts: number
+    }>
 ): TelegramLogContext {
   return {
     sessionId: session.sessionId,
@@ -21,6 +35,16 @@ export function telegramLogContext(
     action: session.action,
     lang: session.lang,
     country: session.country,
+    ...(session.requestId ? { requestId: session.requestId } : {}),
+    ...(session.jobId ? { jobId: session.jobId } : {}),
+    ...(session.correlationId ? { correlationId: session.correlationId } : {}),
+    ...(session.assistanceRequestId
+      ? { assistanceRequestId: session.assistanceRequestId }
+      : {}),
+    ...(session.attempt !== undefined ? { attempt: session.attempt } : {}),
+    ...(session.maxAttempts !== undefined
+      ? { maxAttempts: session.maxAttempts }
+      : {}),
   }
 }
 

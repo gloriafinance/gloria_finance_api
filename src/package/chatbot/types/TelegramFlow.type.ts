@@ -69,6 +69,15 @@ export type TelegramSession = TelegramActor & {
   attachmentAfterMessageId?: number
 }
 
+export type TelegramAssistanceJobData = TelegramSession & {
+  /** Request identifier created by the ERP HTTP request context. */
+  requestId: string
+  /** Stable correlation identifier for the conversational operation. */
+  correlationId: string
+  /** BullMQ job identifier, kept separate from the session identifier. */
+  jobId: string
+}
+
 export const MAX_ATTACHMENTS = 10
 export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
 export const MAX_TOTAL_ATTACHMENT_BYTES = 20 * 1024 * 1024

@@ -21,8 +21,10 @@ import { ScheduleQueue } from "@/Schedule/infrastructure/jobs/Schedule.job.ts"
 import { MemberMongoRepository } from "@/Church/infrastructure"
 import { QueueService } from "@/package/queue/infrastructure/QueueService"
 import { TelegramNotificationJob } from "@/package/chatbot"
+import { TelegramAssistanceNotificationJob } from "@/package/chatbot/jobs/TelegramAssistanceNotification.job"
 import { TelegramAssistanceJob } from "@/package/chatbot/jobs/TelegramAssistance.job"
 import { TELEGRAM_ASSISTANCE_JOB } from "@/package/chatbot/services/TelegramFlow.factory"
+import { dispatchTelegramNotification } from "@/package/chatbot/services/TelegramNotificationDispatcher"
 
 export const Queues = (): IListQueue[] => [
   ...BankingQueue({
@@ -59,8 +61,14 @@ export const Queues = (): IListQueue[] => [
     delay: 4,
   },
   {
+    name: TelegramAssistanceNotificationJob.name,
+    useClass: TelegramAssistanceNotificationJob,
+    delay: 4,
+  },
+  {
     name: TELEGRAM_ASSISTANCE_JOB,
     useClass: TelegramAssistanceJob,
+    inject: [{ notify: dispatchTelegramNotification }],
   },
   {
     name: NotifyFCMJob.name,
