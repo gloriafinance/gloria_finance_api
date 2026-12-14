@@ -28,7 +28,6 @@ import {
 import {
   MAX_ATTACHMENTS,
   MAX_TOTAL_ATTACHMENT_BYTES,
-  PAGE_SIZE,
   type TelegramOption,
   type TelegramSession,
 } from "../types/TelegramFlow.type"
@@ -189,14 +188,8 @@ export class TelegramAssistanceJob implements IJob {
           "telegram.assistance.recovering_pending_prompt",
           context
         )
-        existing.options = await catalogs.list(
-          existing.churchId,
-          existing.operationType,
-          "FINANCIAL_CONCEPT"
-        )
-        if (existing.page * PAGE_SIZE >= existing.options.length) {
-          existing.page = 0
-        }
+        // Reuse the persisted options, page and revision so the rendered
+        // keyboard cannot drift from the catalog used to resolve callbacks.
         await this.sendPendingConceptPrompt(session, existing, text)
         return
       }

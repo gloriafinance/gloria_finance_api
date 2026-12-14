@@ -556,9 +556,51 @@ describe("Telegram Manual Financial Concept Selection", () => {
       expect(f.downloadFile).not.toHaveBeenCalled()
       expect(f.sentOptions.length).toBe(1)
       expect(f.sentOptions[0]!.text).toContain("Compra procesada correctamente")
-      // Preserves persisted revision and refreshes the keyboard from the active catalog
+      // Preserves persisted options, page and revision on the recovered keyboard
       const keyboard = f.sentOptions[0]!.keyboard as any[]
-      expect(keyboard[0][0].callback_data).toBe("c:session-1:2:0")
+      expect(keyboard[0][0].text).toBe("Concept 9")
+      expect(keyboard[0][0].callback_data).toBe("c:session-1:2:8")
+
+      const persisted = (await f.pendingOperations.get("session-1"))!
+      expect(persisted.revision).toBe(2)
+      expect(persisted.page).toBe(1)
+      expect(persisted.options[8]!.label).toBe("Concept 9")
+    })
+
+    it("6b. Regresión: reintento con catálogo reordenado conserva el mapeo índice→concepto persistido", async () => {
+      const persistedOptions = [
+        { id: "infra", label: "Infraestructura" },
+        { id: "food", label: "Alimentación" },
+      ]
+      const existingPending = createInitialPendingOperation("session-1", {
+        revision: 1,
+        page: 0,
+        options: persistedOptions,
+      })
+      // Simulate the church catalog changing order between the original prompt and the retry
+      const f = createJobFixture({
+        cached: null,
+        pendingOperation: existingPending,
+        activeConcepts: [
+          { id: "food", label: "Alimentación" },
+          { id: "infra", label: "Infraestructura" },
+        ],
+      })
+
+      await f.job.handle(createSession())
+
+      expect(f.generate).not.toHaveBeenCalled()
+      expect(f.sentOptions.length).toBe(1)
+      const keyboard = f.sentOptions[0]!.keyboard as any[]
+      const firstButton = keyboard[0][0]
+      expect(firstButton.text).toBe("Infraestructura")
+      expect(firstButton.callback_data).toBe("c:session-1:1:0")
+
+      // Persisted mapping remains the source of truth and was not rewritten
+      const persisted = (await f.pendingOperations.get("session-1"))!
+      expect(persisted.revision).toBe(1)
+      expect(persisted.options).toEqual(persistedOptions)
+      expect(persisted.options[0]!.label).toBe(firstButton.text)
     })
 
     it("7. RESOLVED sin caché de extracción conserva selección sin invocar Assistance", async () => {
@@ -798,6 +840,39 @@ describe("Telegram Manual Financial Concept Selection", () => {
       )
       expect(f.messages.at(-1)).toContain(
         "La compra está preparada para su registro"
+      )
+    })
+
+    it("12b. Regresión: catálogo reordenado durante la selección resuelve exactamente el concepto mostrado", async () => {
+      const persistedOptions = [
+        { id: "infra", label: "Infraestructura" },
+        { id: "food", label: "Alimentación" },
+      ]
+      const pending = createInitialPendingOperation("session-1", {
+        revision: 1,
+        page: 0,
+        options: persistedOptions,
+      })
+      const f = createFlowFixture({
+        pendingOperation: pending,
+        // Catalog order flipped since the keyboard was rendered
+        activeConcepts: [
+          { id: "food", label: "Alimentación" },
+          { id: "infra", label: "Infraestructura" },
+        ],
+      })
+
+      // Index 0 button shown to the user is "Infraestructura"
+      await f.sendCallback(pendingOperationCallbackData(pending, "0"))
+
+      const op = (await f.pendingStore.get("session-1"))!
+      expect(op.status).toBe("RESOLVED")
+      expect(op.selectedFinancialConcept).toEqual({
+        id: "infra",
+        name: "Infraestructura",
+      })
+      expect(f.messages.at(-1)).toContain(
+        "Concepto financiero seleccionado: Infraestructura"
       )
     })
 
