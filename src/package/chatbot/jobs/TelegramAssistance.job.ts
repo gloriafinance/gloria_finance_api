@@ -33,19 +33,30 @@ import {
 import {
   telegramAssistanceResult,
   telegramFlowText,
+  telegramManualConceptSelectionMessage,
 } from "../localization/TelegramFlow.localization"
 import {
   logErrorMessage,
   telegramLogContext,
 } from "../services/TelegramLogContext"
+import {
+  TelegramPendingOperationService,
+  type TelegramPendingOperationStore,
+  buildPendingConceptKeyboard,
+} from "../services/TelegramPendingOperation.service"
+import type { TelegramPendingOperation } from "../types/TelegramPendingOperation.type"
 
 export type TelegramAssistanceDependencies = {
-  bot: Pick<TelegramChatBotService, "sendTelegramMessage" | "downloadFile">
+  bot: Pick<
+    TelegramChatBotService,
+    "sendTelegramMessage" | "downloadFile" | "sendOptions"
+  >
   access: TelegramAccess
   catalogs: TelegramFinancialCatalogs
   assistance: Pick<GloriaAssistanceClient, "generate">
   cache: Pick<Redis, "get" | "set">
   isFinalAttempt: (sessionId: string) => Promise<boolean>
+  pendingOperations: TelegramPendingOperationStore
 }
 
 const RESULT_TTL_SECONDS = 172800
@@ -76,6 +87,8 @@ export class TelegramAssistanceJob implements IJob {
           maxRetriesPerRequest: 1,
         }),
       isFinalAttempt: deps.isFinalAttempt ?? isFinalAttempt,
+      pendingOperations:
+        deps.pendingOperations ?? TelegramPendingOperationService.getInstance(),
     }
   }
 
@@ -203,6 +216,10 @@ export class TelegramAssistanceJob implements IJob {
       this.logger.info("telegram.assistance.cache_hit", context)
       try {
         const result = JSON.parse(cached) as GloriaAssistanceResponse
+        if (this.isManualConceptSelectionRequired(result)) {
+          await this.handleManualConceptSelection(session, result, text)
+          return
+        }
         await this.notify(
           session,
           this.resultMessage(session, result, financialConcepts)
@@ -304,10 +321,98 @@ export class TelegramAssistanceJob implements IJob {
       ...context,
       status: result.status,
     })
+
+    if (this.isManualConceptSelectionRequired(result)) {
+      await this.handleManualConceptSelection(session, result, text)
+      return
+    }
+
     await this.notify(
       session,
       this.resultMessage(session, result, financialConcepts)
     )
+  }
+
+  private isManualConceptSelectionRequired(
+    result: GloriaAssistanceResponse
+  ): boolean {
+    return (
+      result.status === "VALID" &&
+      (result.financialConcept?.status === "UNDEFINED" ||
+        result.financialConcept?.status === "ERROR")
+    )
+  }
+
+  private async handleManualConceptSelection(
+    session: TelegramSession,
+    result: GloriaAssistanceResponse,
+    text: ReturnType<typeof telegramFlowText>
+  ): Promise<void> {
+    const context = telegramLogContext(session)
+    const existing = await this.deps.pendingOperations.get(session.sessionId)
+    if (existing) {
+      if (existing.status === "RESOLVED" || existing.status === "CANCELLED") {
+        this.logger.info("telegram.assistance.pending_already_handled", {
+          ...context,
+          status: existing.status,
+        })
+        return
+      }
+      let promptMessage = telegramManualConceptSelectionMessage(
+        session.lang,
+        result
+      )
+      if (!existing.options.length) {
+        promptMessage += "\n" + text.empty
+      }
+      const keyboard = buildPendingConceptKeyboard(existing, text)
+      await this.deps.bot.sendOptions(session.chatId, promptMessage, keyboard)
+      return
+    }
+
+    const options = await this.deps.catalogs.list(
+      session.churchId,
+      session.action,
+      "FINANCIAL_CONCEPT"
+    )
+
+    const pendingOperation: TelegramPendingOperation = {
+      sessionId: session.sessionId,
+      requestId: result.requestId,
+      operationType: session.action,
+      churchId: session.churchId,
+      userId: session.userId,
+      chatId: session.chatId,
+      telegramUserId: session.telegramUserId,
+      memberId: session.memberId,
+      costCenterId: session.data.costCenterId!,
+      availabilityAccountId: session.data.availabilityAccountId!,
+      description: session.data.description!.trim(),
+      attachments: session.data.attachments,
+      assistanceResponse: result,
+      options,
+      status: "PENDING",
+      revision: 0,
+      page: 0,
+      createdAt: Date.now(),
+      expiresAt: Date.now() + RESULT_TTL_SECONDS * 1000,
+    }
+
+    await this.deps.pendingOperations.save(pendingOperation)
+    this.logger.info("telegram.assistance.manual_concept_required", {
+      ...context,
+      optionsCount: options.length,
+    })
+
+    let promptMessage = telegramManualConceptSelectionMessage(
+      session.lang,
+      result
+    )
+    if (!options.length) {
+      promptMessage += "\n" + text.empty
+    }
+    const keyboard = buildPendingConceptKeyboard(pendingOperation, text)
+    await this.deps.bot.sendOptions(session.chatId, promptMessage, keyboard)
   }
 
   private resultMessage(

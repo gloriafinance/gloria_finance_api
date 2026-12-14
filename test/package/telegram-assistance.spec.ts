@@ -93,11 +93,18 @@ function fixture(
   const isFinalAttempt = jest.fn(async () => false)
   const can = jest.fn(async () => options.allowed ?? true)
 
+  const savePendingOperation = jest.fn(async () => {})
+  const getPendingOperation = jest.fn(async () => undefined)
+  const sendOptions = jest.fn(async (_chatId: string, message: string) => {
+    messages.push(message)
+  })
+
   const deps = {
     bot: {
       sendTelegramMessage: jest.fn(async (_chatId: string, message: string) => {
         messages.push(message)
       }),
+      sendOptions,
       downloadFile,
     },
     access: { resolve: jest.fn(async () => undefined), can },
@@ -114,6 +121,11 @@ function fixture(
     assistance: { generate },
     cache: cache as unknown as Pick<Redis, "get" | "set">,
     isFinalAttempt,
+    pendingOperations: {
+      get: getPendingOperation,
+      save: savePendingOperation,
+      run: jest.fn(async (_id: string, handler: (op: any) => Promise<void>) => handler(undefined)),
+    },
   }
 
   return {
@@ -126,6 +138,9 @@ function fixture(
     cache,
     can,
     isFinalAttempt,
+    savePendingOperation,
+    getPendingOperation,
+    sendOptions,
   }
 }
 
@@ -189,7 +204,7 @@ describe("TelegramAssistanceJob", () => {
     expect(message).toContain("El total no coincide con los ítems")
   })
 
-  it("reports a financial concept that could not be mapped", async () => {
+  it("prompts for manual concept selection when classification is UNDEFINED", async () => {
     const f = fixture()
     f.generate.mockResolvedValueOnce({
       ...assistanceResult,
@@ -201,7 +216,11 @@ describe("TelegramAssistanceJob", () => {
 
     await f.job.handle(session())
 
-    expect(f.messages.at(-1)).toContain("no identificado (UNDEFINED)")
+    expect(f.savePendingOperation).toHaveBeenCalledTimes(1)
+    expect(f.sendOptions).toHaveBeenCalledTimes(1)
+    const prompt = f.messages.at(-1)!
+    expect(prompt).toContain("Compra procesada correctamente")
+    expect(prompt).toContain("No pude identificar automáticamente el concepto financiero")
   })
 
   it("keeps the attachment order and sends raw base64 images", async () => {

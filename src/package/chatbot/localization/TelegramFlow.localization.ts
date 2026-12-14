@@ -50,6 +50,13 @@ const catalogs = {
     resultConceptUndefined: "não identificado",
     resultConceptError: "erro na classificação",
     resultConceptNotEvaluated: "não avaliado",
+    purchaseProcessed: "Compra processada com sucesso",
+    date: "Data:",
+    products: "Produtos:",
+    manualConceptPrompt:
+      "Não foi possível identificar automaticamente o conceito financeiro. Selecione o conceito correspondente.",
+    conceptSelected: (concept: string) =>
+      `Conceito financeiro selecionado: ${concept}. A compra está preparada para seu registro. Nenhum lançamento foi registrado ainda.`,
   },
   es: {
     welcome: "Selecciona la operación deseada.",
@@ -99,6 +106,13 @@ const catalogs = {
     resultConceptUndefined: "no identificado",
     resultConceptError: "error de clasificación",
     resultConceptNotEvaluated: "no evaluado",
+    purchaseProcessed: "Compra procesada correctamente",
+    date: "Fecha:",
+    products: "Productos:",
+    manualConceptPrompt:
+      "No pude identificar automáticamente el concepto financiero. Selecciona el concepto correspondiente.",
+    conceptSelected: (concept: string) =>
+      `Concepto financiero seleccionado: ${concept}. La compra está preparada para su registro. Todavía no se ha registrado ningún movimiento.`,
   },
   en: {
     welcome: "Select an operation.",
@@ -148,6 +162,13 @@ const catalogs = {
     resultConceptUndefined: "not identified",
     resultConceptError: "classification error",
     resultConceptNotEvaluated: "not evaluated",
+    purchaseProcessed: "Purchase processed successfully",
+    date: "Date:",
+    products: "Products:",
+    manualConceptPrompt:
+      "Could not automatically identify the financial concept. Select the corresponding concept.",
+    conceptSelected: (concept: string) =>
+      `Financial concept selected: ${concept}. The purchase is ready to be recorded. No financial entry has been recorded yet.`,
   },
 }
 export const telegramFlowText = (lang: string) =>
@@ -225,6 +246,53 @@ export function telegramAssistanceResult(
       lines.push("- " + issue.message.slice(0, 200))
     }
   }
+
+  return lines.join("\n")
+}
+
+function formatPurchaseDate(dateStr?: string | null): string | undefined {
+  if (!dateStr) return undefined
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateStr)
+  if (match) {
+    return `${match[3]}/${match[2]}/${match[1]}`
+  }
+  return dateStr
+}
+
+export function telegramManualConceptSelectionMessage(
+  lang: string,
+  result: {
+    purchase: {
+      purchaseDate?: string | null
+      currency?: string | null
+      total: string
+      items: unknown[]
+    } | null
+  }
+): string {
+  const text = telegramFlowText(lang)
+  const lines: string[] = []
+
+  lines.push("**" + text.purchaseProcessed + "**")
+
+  const purchase = result.purchase
+  if (purchase) {
+    if (purchase.purchaseDate) {
+      const formattedDate = formatPurchaseDate(purchase.purchaseDate)
+      if (formattedDate) {
+        lines.push(text.date + " " + formattedDate)
+      }
+    }
+    const symbol =
+      purchase.currency === "BRL" ? "R$" : (purchase.currency ?? "")
+    lines.push(
+      text.resultTotal + " " + (symbol ? symbol + " " : "") + purchase.total
+    )
+    lines.push(text.products + " " + purchase.items.length)
+  }
+
+  lines.push("")
+  lines.push(text.manualConceptPrompt)
 
   return lines.join("\n")
 }

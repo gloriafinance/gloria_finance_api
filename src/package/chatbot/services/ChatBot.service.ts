@@ -73,6 +73,18 @@ export class TelegramChatBotService {
     })
   }
 
+  async editMessageReplyMarkup(
+    chatId: string,
+    messageId: number,
+    keyboard?: InlineKeyboard
+  ): Promise<void> {
+    await this.request("editMessageReplyMarkup", {
+      chat_id: chatId,
+      message_id: messageId,
+      reply_markup: { inline_keyboard: keyboard ?? [] },
+    })
+  }
+
   async answerCallbackQuery(id: string): Promise<void> {
     await this.request("answerCallbackQuery", { callback_query_id: id })
   }
