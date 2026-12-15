@@ -1,4 +1,6 @@
 export type RecordPurchaseRequest = {
+  /** Stable identity supplied by Gloria Assistance. Manual purchases omit it. */
+  sessionId?: string
   costCenterId: string
   financialConceptId: string
   churchId: string

@@ -1,4 +1,4 @@
-import { IPurchaseRepository } from "../domain/interfaces"
+import type { IPurchaseRepository } from "../domain/interfaces"
 import type { FilterPurchasesRequest } from "../domain/requests"
 import {
   Criteria,
@@ -6,9 +6,9 @@ import {
   Operator,
   Order,
   OrderTypes,
-  Paginate,
+  type Paginate,
 } from "@abejarano/ts-mongodb-criteria"
-import { Purchase } from "../domain/models"
+import { Purchase } from "../domain"
 
 export class SearchPurchase {
   constructor(private readonly purchaseRepository: IPurchaseRepository) {}

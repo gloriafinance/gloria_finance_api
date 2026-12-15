@@ -85,7 +85,7 @@ export class PurchaseController {
 
       res.status(HttpStatus.CREATED).send({ message: "Purchase recorded" })
     } catch (e) {
-      if (request?.invoice) {
+      if (request?.invoice && !(e as any)?.purchasePersisted) {
         await StorageProviderService.getInstance().deleteFile(request.invoice)
       }
       domainResponse(e, res)

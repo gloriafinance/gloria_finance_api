@@ -48,6 +48,8 @@ export class FinanceRecord extends AggregateRoot {
   private updatedAt: Date
   private clearedAt?: Date
   private reconciledAt?: Date
+  private operationId?: string
+  private operationFingerprint?: string
 
   static collectionName(): string {
     return "financial_records"
@@ -76,6 +78,8 @@ export class FinanceRecord extends AggregateRoot {
       recurringPaymentId,
       recurringCompetence,
       bankingExternalReference,
+      operationId,
+      operationFingerprint,
     } = params
     const financialRecord: FinanceRecord = new FinanceRecord()
     if (!financialRecordId) {
@@ -138,6 +142,8 @@ export class FinanceRecord extends AggregateRoot {
     financialRecord.recurringPaymentId = recurringPaymentId
     financialRecord.recurringCompetence = recurringCompetence
     financialRecord.bankingExternalReference = bankingExternalReference
+    financialRecord.operationId = operationId
+    financialRecord.operationFingerprint = operationFingerprint
     financialRecord.setStatus(status)
 
     return financialRecord
@@ -182,6 +188,8 @@ export class FinanceRecord extends AggregateRoot {
     financialRecord.recurringCompetence = plainData.recurringCompetence
     financialRecord.bankingExternalReference =
       plainData.bankingExternalReference
+    financialRecord.operationId = plainData.operationId
+    financialRecord.operationFingerprint = plainData.operationFingerprint
     financialRecord.clearedAt =
       plainData.clearedAt === undefined
         ? undefined
@@ -200,6 +208,14 @@ export class FinanceRecord extends AggregateRoot {
 
   getRecurringPaymentId(): string | undefined {
     return this.recurringPaymentId
+  }
+
+  getOperationId(): string | undefined {
+    return this.operationId
+  }
+
+  getOperationFingerprint(): string | undefined {
+    return this.operationFingerprint
   }
 
   getReference(): { type: string; entityId: string } | undefined {
@@ -340,6 +356,8 @@ export class FinanceRecord extends AggregateRoot {
       bankingExternalReference: this.bankingExternalReference,
       clearedAt: this.clearedAt,
       reconciledAt: this.reconciledAt,
+      operationId: this.operationId,
+      operationFingerprint: this.operationFingerprint,
     }
   }
 

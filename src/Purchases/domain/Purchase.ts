@@ -9,6 +9,7 @@ import {
   type AggregateRelations,
 } from "@abejarano/ts-mongodb-criteria"
 import { DateBR } from "@/Shared/helpers"
+import type { PurchaseOperation } from "./PurchaseOperation"
 
 export class Purchase extends AggregateRoot {
   static collectionName(): string {
@@ -51,6 +52,10 @@ export class Purchase extends AggregateRoot {
       installmentsPaid: number
     }
   }
+  private operationId?: string
+  private operationType?: string
+  private sessionId?: string
+  private operationFingerprint?: string
 
   static create(
     churchId: string,
@@ -76,11 +81,12 @@ export class Purchase extends AggregateRoot {
         installments: number
         installmentsPaid: number
       }
-    }
+    },
+    operation?: PurchaseOperation
   ): Purchase {
     const p: Purchase = new Purchase()
 
-    p.purchaseId = IdentifyEntity.get(`purchase`)
+    p.purchaseId = operation?.operationId ?? IdentifyEntity.get(`purchase`)
     p.churchId = churchId
     p.purchaseDate = purchaseDate
     p.total = total
@@ -106,6 +112,10 @@ export class Purchase extends AggregateRoot {
     p.createdAt = DateBR()
     p.createdBy = createdBy
     p.paymentType = paymentType ?? "cash"
+    p.operationId = operation?.operationId
+    p.operationType = operation?.operationType
+    p.sessionId = operation?.sessionId
+    p.operationFingerprint = operation?.fingerprint
 
     return p
   }
@@ -130,6 +140,10 @@ export class Purchase extends AggregateRoot {
     p.createdBy = plainData.createdBy || ""
     p.paymentType = plainData?.paymentType || "cash"
     p.accountPayable = plainData.accountPayable
+    p.operationId = plainData.operationId
+    p.operationType = plainData.operationType
+    p.sessionId = plainData.sessionId
+    p.operationFingerprint = plainData.operationFingerprint
 
     return p
   }
@@ -140,6 +154,34 @@ export class Purchase extends AggregateRoot {
 
   getInvoiceFile() {
     return this.invoice
+  }
+
+  getChurchId(): string {
+    return this.churchId
+  }
+
+  getPurchaseDate(): Date {
+    return this.purchaseDate
+  }
+
+  getTotal(): number {
+    return this.total
+  }
+
+  getDescription(): string {
+    return this.description
+  }
+
+  getCreatedBy(): string | undefined {
+    return this.createdBy
+  }
+
+  getOperationId(): string | undefined {
+    return this.operationId
+  }
+
+  getOperationFingerprint(): string | undefined {
+    return this.operationFingerprint
   }
 
   setAccountPayable(params: {
@@ -170,6 +212,10 @@ export class Purchase extends AggregateRoot {
       createdBy: this.createdBy,
       paymentType: this.paymentType,
       accountPayable: this.accountPayable,
+      operationId: this.operationId,
+      operationType: this.operationType,
+      sessionId: this.sessionId,
+      operationFingerprint: this.operationFingerprint,
     }
   }
 }

@@ -9,6 +9,7 @@ import {
   ConceptType,
   CostCenter,
   FinanceRecord,
+  FinancialRecordOperationConflict,
   FinancialConcept,
   type FinancialRecordCreateQueue,
   FinancialRecordStatus,
@@ -67,9 +68,13 @@ export class CreateFinancialRecordJob implements IJob {
 
     const voucher = args.voucher
 
+    let financialRecordPersisted = false
+
     try {
       const financialRecord = FinanceRecord.create({
         financialRecordId: args.financialRecordId,
+        operationId: args.operationId,
+        operationFingerprint: args.operationFingerprint,
         financialConcept: args.financialConcept,
         churchId: args.churchId,
         amount: args.amount,
@@ -87,7 +92,8 @@ export class CreateFinancialRecordJob implements IJob {
         recurringCompetence: args.recurringCompetence,
         bankingExternalReference: args.bankingExternalReference,
       })
-      await this.financialRecordRepository.upsert(financialRecord)
+      await this.financialRecordRepository.persistIdempotently(financialRecord)
+      financialRecordPersisted = true
 
       if (args.recurringPaymentId && args.bankingExternalReference) {
         const recurring = await this.recurringPaymentsRepository?.one({
@@ -112,18 +118,41 @@ export class CreateFinancialRecordJob implements IJob {
         financialRecordId: financialRecord.getFinancialRecordId(),
       })
 
-      this.dispatchUpdateAvailabilityAccountBalance(args)
-      this.dispatchUpdateCostCenter(args)
+      const period = {
+        year: accountingMonth.getUTCFullYear(),
+        month: accountingMonth.getUTCMonth() + 1,
+      }
+      await Promise.all([
+        this.dispatchUpdateAvailabilityAccountBalance(
+          args,
+          financialRecord.getFinancialRecordId(),
+          period
+        ),
+        this.dispatchUpdateCostCenter(
+          args,
+          financialRecord.getFinancialRecordId(),
+          period
+        ),
+      ])
     } catch (e: any) {
       this.logger.error(`Error in create financial record process ${e.message}`)
 
-      if (voucher) await this.store.deleteFile(voucher)
+      if (
+        voucher &&
+        !financialRecordPersisted &&
+        !(e instanceof FinancialRecordOperationConflict)
+      )
+        await this.store.deleteFile(voucher)
 
       throw e
     }
   }
 
-  private dispatchUpdateCostCenter(args: FinancialRecordCreateQueue) {
+  private async dispatchUpdateCostCenter(
+    args: FinancialRecordCreateQueue,
+    financialRecordId: string,
+    period: { year: number; month: number }
+  ): Promise<void> {
     if (!args.costCenter) {
       return
     }
@@ -132,7 +161,8 @@ export class CreateFinancialRecordJob implements IJob {
       return
     }
 
-    new DispatchUpdateCostCenterMaster(this.queueService).execute({
+    await new DispatchUpdateCostCenterMaster(this.queueService).execute({
+      financialRecordId,
       churchId: args.churchId,
       amount: args.amount,
       costCenterId: args.costCenter!.getCostCenterId(),
@@ -143,12 +173,15 @@ export class CreateFinancialRecordJob implements IJob {
         accountType: args.availabilityAccount.getType(),
         symbol: args.availabilityAccount.getSymbol(),
       },
+      period,
     })
   }
 
-  private dispatchUpdateAvailabilityAccountBalance(
-    args: FinancialRecordCreateQueue
-  ) {
+  private async dispatchUpdateAvailabilityAccountBalance(
+    args: FinancialRecordCreateQueue,
+    financialRecordId: string,
+    period: { year: number; month: number }
+  ): Promise<void> {
     if (!args.availabilityAccount) {
       return
     }
@@ -162,7 +195,11 @@ export class CreateFinancialRecordJob implements IJob {
         ? FinancialConcept.fromPrimitives(args.financialConcept)
         : args.financialConcept
 
-    new DispatchUpdateAvailabilityAccountBalance(this.queueService).execute({
+    await new DispatchUpdateAvailabilityAccountBalance(
+      this.queueService
+    ).execute({
+      financialRecordId,
+      churchId: args.churchId,
       availabilityAccount: args.availabilityAccount,
       amount: args.amount,
       concept: financialConcept.getName(),
@@ -171,6 +208,7 @@ export class CreateFinancialRecordJob implements IJob {
           ? TypeOperationMoney.MONEY_IN
           : TypeOperationMoney.MONEY_OUT,
       createdAt: args.date,
+      period,
     })
   }
 

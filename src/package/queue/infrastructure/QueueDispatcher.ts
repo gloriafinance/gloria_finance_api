@@ -25,7 +25,7 @@ export class QueueDispatcher implements IQueueService {
     queueName: QueueName,
     args: T,
     options?: QueueDispatchOptions
-  ): void {
+  ): Promise<void> {
     const currentRequestId = RequestContext.requestId
     const requestId = currentRequestId || crypto.randomUUID()
 
@@ -33,27 +33,31 @@ export class QueueDispatcher implements IQueueService {
       `Dispatching job to queue ${queueName} (RequestId: ${requestId})`
     )
 
-    RequestContext.run({ requestId }, async () => {
-      const queue = this.registry.getQueue(queueName)
+    return new Promise<void>((resolve, reject) => {
+      RequestContext.run({ requestId }, () => {
+        void (async () => {
+          const queue = this.registry.getQueue(queueName)
 
-      if (!queue) {
-        console.error(`Cannot dispatch job: queue ${queueName} not found`)
-        return
-      }
+          if (!queue) {
+            throw new Error(`Cannot dispatch job: queue ${queueName} not found`)
+          }
 
-      try {
-        // Incluir el ID de solicitud en los datos del trabajo
-        const jobData = { ...args, requestId }
+          try {
+            // Incluir el ID de solicitud en los datos del trabajo
+            const jobData = { ...args, requestId }
 
-        // BullMQ requiere un nombre de job como primer parámetro
-        // Usamos el queueName como nombre del job por defecto
-        await queue.add(queueName, jobData, {
-          delay: Math.max(0, Number(options?.delayMs ?? 0)),
-          jobId: options?.jobId,
-        })
-      } catch (error) {
-        console.error(`Error dispatching job to queue ${queueName}:`, error)
-      }
+            // BullMQ requiere un nombre de job como primer parámetro
+            // Usamos el queueName como nombre del job por defecto
+            await queue.add(queueName, jobData, {
+              delay: Math.max(0, Number(options?.delayMs ?? 0)),
+              jobId: options?.jobId,
+            })
+          } catch (error) {
+            console.error(`Error dispatching job to queue ${queueName}:`, error)
+            throw error
+          }
+        })().then(resolve, reject)
+      })
     })
   }
 

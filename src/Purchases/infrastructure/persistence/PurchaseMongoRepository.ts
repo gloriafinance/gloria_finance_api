@@ -1,6 +1,5 @@
-import { Purchase } from "../../domain"
+import { Purchase, PurchaseOperationConflict } from "../../domain"
 import type { IPurchaseRepository } from "../../domain/interfaces"
-import type { Purchase as PurchaseModel } from "../../domain/models"
 import {
   Criteria,
   MongoRepository,
@@ -25,18 +24,47 @@ export class PurchaseMongoRepository
     return this.instance
   }
 
-  async delete(purchaseIds: string[]): Promise<void> {
+  async persistIdempotently(purchase: Purchase): Promise<Purchase> {
+    const operationId = purchase.getOperationId()
+    const fingerprint = purchase.getOperationFingerprint()
+    if (!operationId || !fingerprint) {
+      throw new Error("Purchase idempotency requires an operation identity")
+    }
+
+    const collection = await this.collection()
+    const document = await collection.findOneAndUpdate(
+      { churchId: purchase.toPrimitives().churchId, operationId },
+      { $setOnInsert: purchase.toPrimitives() },
+      { upsert: true, returnDocument: "after" }
+    )
+
+    if (!document) {
+      throw new Error("Purchase operation could not be persisted")
+    }
+
+    const persisted = Purchase.fromPrimitives({
+      ...document,
+      id: document._id.toString(),
+    })
+    if (persisted.getOperationFingerprint() !== fingerprint) {
+      throw new PurchaseOperationConflict(operationId)
+    }
+
+    return persisted
+  }
+
+  override async delete(purchaseIds: string[]): Promise<void> {
     const collection = await this.collection()
 
     await collection.deleteMany({ purchaseId: { $in: purchaseIds } })
   }
 
-  override list(criteria: Criteria): Promise<Paginate<PurchaseModel>>
+  override list(criteria: Criteria): Promise<Paginate<Purchase>>
 
   override list(purchaseIds: string[]): Promise<Purchase[]>
   override async list(
     purchaseIds: string[] | Criteria
-  ): Promise<Purchase[] | Paginate<PurchaseModel>> {
+  ): Promise<Purchase[] | Paginate<Purchase>> {
     if (purchaseIds instanceof Criteria) {
       return super.list(purchaseIds)
     }
@@ -53,6 +81,17 @@ export class PurchaseMongoRepository
   }
 
   protected ensureIndexes(collection: Collection): Promise<void> {
-    return Promise.resolve(undefined)
+    return collection
+      .createIndex(
+        { churchId: 1, operationId: 1 },
+        {
+          unique: true,
+          partialFilterExpression: {
+            operationId: { $exists: true },
+          },
+          name: "idx_purchases_operation_unique",
+        }
+      )
+      .then(() => undefined)
   }
 }

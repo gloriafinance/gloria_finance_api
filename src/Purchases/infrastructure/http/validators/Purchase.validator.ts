@@ -33,6 +33,7 @@ export default async (
   }
 
   const rule = {
+    sessionId: "string|minLength:1",
     financialConceptId: "required|string",
     purchaseDate: "required|dateFormat:YYYY-MM-DD",
     total: "required|numeric",

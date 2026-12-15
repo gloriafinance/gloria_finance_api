@@ -1,14 +1,14 @@
 import type { IJob } from "@/package/queue/domain"
-import type {
-  IAvailabilityAccountMasterRepository,
-  IAvailabilityAccountRepository,
-} from "../../domain/interfaces"
+import type { IAvailabilityAccountMasterRepository } from "../../domain/interfaces"
+import type { IAvailabilityAccountRepository } from "@/FinanceConfig/domain"
 import { AvailabilityAccount, TypeOperationMoney } from "../../domain"
 
 import { UpdateAvailabilityAccountMaster } from "@/Financial/applications/UpdateAvailabilityAccountMaster"
 import { Logger } from "@/Shared/adapter"
 
 export type UpdateAvailabilityAccountBalanceRequest = {
+  financialRecordId: string
+  churchId: string
   availabilityAccount: any
   amount: number
   operationType: TypeOperationMoney
@@ -29,18 +29,17 @@ export class UpdateAvailabilityAccountBalanceJob implements IJob {
       jobName: UpdateAvailabilityAccountBalanceJob.name,
     })
 
-    const account: AvailabilityAccount =
-      (await this.availabilityAccountRepository.one({
-        availabilityAccountId: args.availabilityAccount.availabilityAccountId,
-      }))!
+    const account = await this.availabilityAccountRepository.applyMovement({
+      availabilityAccountId: args.availabilityAccount.availabilityAccountId,
+      churchId: args.churchId,
+      financialRecordId: args.financialRecordId,
+      amount: Number(args.amount),
+      operationType: args.operationType,
+    })
 
-    if (args.operationType === TypeOperationMoney.MONEY_IN) {
-      account.increaseBalance(Number(args.amount))
-    } else {
-      account.decreaseBalance(Number(args.amount))
+    if (!account) {
+      throw new Error("Availability account not found for financial movement")
     }
-
-    await this.availabilityAccountRepository.upsert(account)
 
     this.logger.info(`UpdateAvailabilityAccountBalance finish`, {
       jobName: UpdateAvailabilityAccountBalanceJob.name,
@@ -52,6 +51,12 @@ export class UpdateAvailabilityAccountBalanceJob implements IJob {
 
     await new UpdateAvailabilityAccountMaster(
       this.availabilityAccountMasterRepository
-    ).execute(account, Number(args.amount), args.operationType, args.period)
+    ).execute(
+      account,
+      Number(args.amount),
+      args.operationType,
+      args.period,
+      args.financialRecordId
+    )
   }
 }

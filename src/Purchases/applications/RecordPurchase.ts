@@ -31,17 +31,25 @@ export class RecordPurchase extends BasePurchaseRecord {
       this.availabilityAccountRepository
     ).execute({ availabilityAccountId: request.availabilityAccountId! })
 
-    const { purchase, costCenter } = await this.basicRecord({
+    const { purchase, costCenter, operation } = await this.basicRecord({
       ...request,
       availabilityAccount: account,
       paymentType: "cash",
     })
 
-    await this.generateFinancialRecord(
-      request,
-      account,
-      costCenter,
-      purchase.getPurchaseId()
-    )
+    try {
+      await this.generateFinancialRecord(
+        request,
+        account,
+        costCenter,
+        purchase,
+        operation
+      )
+    } catch (error) {
+      if (error instanceof Error) {
+        Object.assign(error, { purchasePersisted: true })
+      }
+      throw error
+    }
   }
 }

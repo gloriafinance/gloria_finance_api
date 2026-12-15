@@ -14,7 +14,11 @@ import {
   FinancialRecordStatus,
   FinancialRecordType,
 } from "@/Financial/domain"
-import { Purchase } from "@/Purchases/domain"
+import {
+  buildPurchaseOperation,
+  Purchase,
+  type PurchaseOperation,
+} from "@/Purchases/domain"
 import { FindCostCenterByCostCenterId } from "@/FinanceConfig/applications"
 import { Logger } from "@/Shared/adapter"
 
@@ -52,6 +56,10 @@ export class BasePurchaseRecord {
       this.financialConfigurationRepository
     ).execute(request.churchId, request.costCenterId)
 
+    const operation =
+      "financialConceptId" in request && "availabilityAccountId" in request
+        ? buildPurchaseOperation(request as RecordPurchaseRequest)
+        : undefined
     const purchase = Purchase.create(
       request.churchId,
       new Date(request.purchaseDate),
@@ -64,45 +72,57 @@ export class BasePurchaseRecord {
       request.createdBy,
       request.paymentType,
       request.availabilityAccount,
-      request.accountPayable
+      request.accountPayable,
+      operation
     )
 
     this.logger.info(`RecordPurchase saving purchase`, purchase)
-    await this.purchaseRepository.upsert(purchase)
+    const persistedPurchase = operation
+      ? await this.purchaseRepository.persistIdempotently(purchase)
+      : (await this.purchaseRepository.upsert(purchase), purchase)
 
-    return { purchase, costCenter }
+    return { purchase: persistedPurchase, costCenter, operation }
   }
 
   protected async generateFinancialRecord(
     request: RecordPurchaseRequest,
     account: AvailabilityAccount,
     costCenter: CostCenter,
-    purchaseId: string
+    purchase: Purchase,
+    operation?: PurchaseOperation
   ) {
     const concept = await this.financialConcept!.one({
       financialConceptId: request.financialConceptId,
     })
 
-    await new DispatchCreateFinancialRecord(this.queueService!).execute({
-      financialConcept: concept!,
-      churchId: request.churchId,
-      amount: request.total,
-      date: request.purchaseDate,
-      availabilityAccount: account,
-      costCenter: { ...costCenter.toPrimitives() },
-      voucher: request.invoice,
-      description: request.description,
-      createdBy: request.createdBy,
-      financialRecordType: FinancialRecordType.OUTGO,
-      source: FinancialRecordSource.AUTO,
-      status:
-        account.getType() !== AccountType.CASH
-          ? FinancialRecordStatus.CLEARED
-          : FinancialRecordStatus.RECONCILED,
-      reference: {
-        type: Purchase.name,
-        entityId: purchaseId,
+    await new DispatchCreateFinancialRecord(this.queueService!).execute(
+      {
+        financialConcept: concept!,
+        financialRecordId: operation?.financialRecordId,
+        operationId: operation?.operationId,
+        operationFingerprint: operation?.fingerprint,
+        churchId: purchase.getChurchId(),
+        amount: purchase.getTotal(),
+        date: purchase.getPurchaseDate(),
+        availabilityAccount: account,
+        costCenter: { ...costCenter.toPrimitives() },
+        voucher: purchase.getInvoiceFile(),
+        description: purchase.getDescription(),
+        createdBy: purchase.getCreatedBy() ?? request.createdBy,
+        financialRecordType: FinancialRecordType.OUTGO,
+        source: FinancialRecordSource.AUTO,
+        status:
+          account.getType() !== AccountType.CASH
+            ? FinancialRecordStatus.CLEARED
+            : FinancialRecordStatus.RECONCILED,
+        reference: {
+          type: Purchase.name,
+          entityId: purchase.getPurchaseId(),
+        },
       },
-    })
+      operation
+        ? { jobId: `purchase-financial-${operation.operationId}` }
+        : undefined
+    )
   }
 }

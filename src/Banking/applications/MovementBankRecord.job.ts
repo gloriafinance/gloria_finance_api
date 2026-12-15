@@ -27,10 +27,15 @@ export class MovementBankRecordJob implements IJob {
       args.bankingOperation,
       args.concept,
       bank,
-      new Date(args.createdAt)
+      args.createdAt ? new Date(args.createdAt) : undefined,
+      args.financialRecordId
     )
 
-    await this.movementBankRepository.upsert(movementBank)
+    if (args.financialRecordId) {
+      await this.movementBankRepository.persistIdempotently(movementBank)
+    } else {
+      await this.movementBankRepository.upsert(movementBank)
+    }
 
     this.logger.info(`MovementBankRecord created`, {
       jobName: MovementBankRecordJob.name,

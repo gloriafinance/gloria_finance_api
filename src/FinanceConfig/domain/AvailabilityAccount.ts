@@ -57,7 +57,7 @@ export class AvailabilityAccount extends AggregateRoot {
     account.balance = plainData.balance
     account.active = plainData.active
     account.accountType = plainData.accountType
-    account.lastMove = plainData.lastMove
+    account.lastMove = plainData.lastMove ?? plainData.lastUpdate
     account.createdAt = plainData.createdAt
     account.source = plainData.source
     account.symbol = plainData.symbol

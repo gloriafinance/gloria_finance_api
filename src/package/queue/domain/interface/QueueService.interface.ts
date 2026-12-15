@@ -10,5 +10,5 @@ export interface IQueueService {
     queueName: QueueName,
     args: T,
     options?: QueueDispatchOptions
-  ): void
+  ): Promise<void>
 }

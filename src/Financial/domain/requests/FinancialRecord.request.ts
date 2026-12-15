@@ -10,6 +10,8 @@ export type BankingOperationType = "DEPOSIT" | "WITHDRAWAL" | "INTEREST"
 
 export type FinancialRecordCreateQueue = {
   financialRecordId?: string
+  operationId?: string
+  operationFingerprint?: string
   churchId: string
   amount: number
   description: string

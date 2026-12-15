@@ -1,0 +1,101 @@
+# Idempotencia y consistencia del registro de compras
+
+## Flujo anterior
+
+`RecordPurchase` resolvía la cuenta y el centro de costo, `BasePurchaseRecord`
+creaba y guardaba `Purchase`, y luego `DispatchCreateFinancialRecord` publicaba
+`CreateFinancialRecordJob`. El job guardaba `FinanceRecord` y publicaba en
+paralelo los jobs de saldo de cuenta, maestro de cuenta y maestro de centro de
+costo. `QueueDispatcher` ejecutaba `queue.add` dentro de un contexto asíncrono,
+pero devolvía `void` y ocultaba tanto colas inexistentes como errores de Redis.
+
+Los repositorios de compra y maestros usaban el `_id` de Mongo como identidad de
+upsert. Reintentar con una nueva instancia del agregado podía crear otro
+documento. Los jobs de saldo y centro de costo hacían leer-modificar-escribir,
+por lo que dos workers concurrentes podían aplicar el mismo movimiento dos
+veces.
+
+El patrón de pagos recurrentes ya usa un digest SHA-256 durable para el registro
+financiero y un `jobId` determinista, además de un índice único por recurrencia y
+competencia. Ese patrón evita duplicados de la misma competencia, pero no
+resuelve compras porque la compra no tenía una identidad equivalente y sus
+efectos secundarios no tenían una clave de movimiento.
+
+## Solución
+
+Las operaciones originadas por Gloria Assistance usan una identidad derivada de
+`churchId`, `sessionId` y el tipo literal `PURCHASE`. El digest se guarda como
+`operationId` en la compra y en el registro financiero; también se conservan el
+tipo, el `sessionId` y una huella de los datos financieros inmutables. La huella
+permite rechazar una reutilización de la identidad con importe, fecha, cuenta,
+concepto, centro o productos incompatibles.
+
+La compra y el registro financiero usan `$setOnInsert` con índices únicos. Una
+repetición devuelve el documento ganador, conserva su `purchaseId` y vuelve a
+publicar el trabajo financiero con el mismo `financialRecordId` y `jobId`.
+
+Cada efecto derivado del registro financiero recibe ese mismo
+`financialRecordId`:
+
+- saldo de disponibilidad: `$inc` y `$addToSet` se ejecutan en una sola
+  actualización atómica condicionada a que el movimiento no esté aplicado;
+- maestro de cuenta: usa la misma condición atómica y un periodo derivado de la
+  fecha contable del registro;
+- maestro de centro de costo: usa una clave de maestro estable, el periodo
+  contable y el mismo marcador de movimiento;
+- movimiento bancario: cuando existe, usa `financialRecordId` como identidad
+  única durable en MongoDB.
+
+Si falla un job posterior al registro financiero, el reintento vuelve a publicar
+los trabajos con las mismas claves. Los trabajos ya aplicados quedan protegidos
+por sus marcadores atómicos; los trabajos faltantes se ejecutan. El voucher no
+se elimina cuando el registro financiero ya fue persistido.
+
+`QueueDispatcher.dispatch` ahora devuelve una `Promise` que sólo se resuelve
+después del `queue.add`. Los dispatchers del flujo de compra esperan ese
+resultado y propagan los errores.
+
+## Persistencia e índices
+
+Se añadieron índices únicos parciales para las identidades nuevas en `purchases`,
+`financial_records` y `movement_bank`, y claves únicas para los documentos
+maestros. Los arrays `appliedFinancialRecordIds` son compatibles con documentos
+anteriores porque un campo ausente satisface la condición `$ne` de la primera
+aplicación; no se ejecutó ningún backfill ni modificación de datos existentes.
+
+La migración
+`20261215090000-add-purchase-idempotency-indexes.js` crea los índices de forma
+idempotente. Antes de crear las claves únicas de maestros detecta duplicados y
+falla explícitamente; no elimina ni combina datos históricos. Debe ejecutarse en
+el ambiente correspondiente antes de habilitar el flujo que dependa de esos
+índices.
+
+## Transacciones y limitaciones reales
+
+La versión instalada de `@abejarano/ts-mongodb-criteria` expone
+`MongoTransaction.run` y ya existe `DatabaseTransaction`, por lo que el driver
+puede usar transacciones cuando Mongo se ejecuta con un replica set o Atlas. El
+URI de desarrollo no permite afirmar que todos los ambientes locales tengan esa
+capacidad. Además, una transacción Mongo no puede incluir de forma segura el
+`queue.add`; por eso no simplifica el fallo entre persistencia y publicación.
+
+La garantía implementada es atómica por efecto y durable en MongoDB, no una
+transacción distribuida entre Mongo y Redis. Si Mongo deja de estar disponible
+después de confirmar una publicación, BullMQ conserva el trabajo; si el enqueue
+falla, el error es visible y la operación puede repetirse con la misma identidad
+cuando el consumidor de Assistance la reintente.
+
+Las compras manuales sin `sessionId` mantienen su identidad aleatoria y su
+comportamiento histórico. La idempotencia durable por operación está preparada
+para el contrato de Gloria Assistance; el registro automático desde Telegram
+continúa fuera del alcance de este cambio.
+
+## Impacto y validación
+
+No se cambia el significado contable ni los importes. Los pagos recurrentes
+siguen usando su digest, su índice y su `jobId` existentes. Los registros
+financieros antiguos no se eliminan ni se reescriben. Se agregaron pruebas para
+reintentos concurrentes, identidades distintas, aislamiento por iglesia,
+conflictos de huella, fallos después de persistir y reejecución de efectos.
+
+La referencia funcional de la entrega es la tarea Todoist `6j9MxJ4jrFp69qHp`.

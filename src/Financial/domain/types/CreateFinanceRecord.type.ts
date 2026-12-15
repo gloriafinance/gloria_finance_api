@@ -9,6 +9,8 @@ import {
 
 export type CreateFinanceRecord = {
   financialRecordId?: string
+  operationId?: string
+  operationFingerprint?: string
   financialConcept?: FinancialConcept
   type: FinancialRecordType
   churchId: string

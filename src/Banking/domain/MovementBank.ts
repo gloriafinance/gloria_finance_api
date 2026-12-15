@@ -27,23 +27,28 @@ export class MovementBank extends AggregateRoot {
   private bankId: string
   private churchId: string
   private createdAt: Date
+  private financialRecordId?: string
 
   static create(
     amount: number,
     operationType: TypeBankingOperation,
     concept: string,
     bank: Bank,
-    createdAt?: Date
+    createdAt?: Date,
+    financialRecordId?: string
   ): MovementBank {
     const movementBank: MovementBank = new MovementBank()
     movementBank.amount = Number(amount)
     movementBank.impact = OperationImpact[operationType]
     movementBank.operationType = operationType
     movementBank.concept = concept
-    movementBank.movementBankId = IdentifyEntity.get(`movementBank`)
+    movementBank.movementBankId = financialRecordId
+      ? `movementBank:${financialRecordId}`
+      : IdentifyEntity.get(`movementBank`)
     movementBank.bankId = bank.getBankId()
     movementBank.churchId = bank.getChurchId()
     movementBank.createdAt = createdAt || DateBR()
+    movementBank.financialRecordId = financialRecordId
 
     return movementBank
   }
@@ -58,6 +63,7 @@ export class MovementBank extends AggregateRoot {
     movementBank.bankId = plainData.bankId
     movementBank.churchId = plainData.churchId
     movementBank.createdAt = plainData.createdAt
+    movementBank.financialRecordId = plainData.financialRecordId
     return movementBank
   }
 
@@ -67,6 +73,10 @@ export class MovementBank extends AggregateRoot {
 
   getChurchId(): string {
     return this.churchId
+  }
+
+  getFinancialRecordId(): string | undefined {
+    return this.financialRecordId
   }
 
   toPrimitives(): any {
@@ -79,6 +89,7 @@ export class MovementBank extends AggregateRoot {
       bankId: this.bankId,
       churchId: this.churchId,
       createdAt: this.createdAt,
+      financialRecordId: this.financialRecordId,
     }
   }
 }

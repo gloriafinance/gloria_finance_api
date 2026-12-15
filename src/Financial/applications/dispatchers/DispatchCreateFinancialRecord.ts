@@ -13,7 +13,7 @@ export class DispatchCreateFinancialRecord {
   ): Promise<void> {
     this.logger.info(`DispatchFinancialRecord`, financialRecord)
 
-    this.queueService.dispatch(
+    await this.queueService.dispatch(
       QueueName.CreateFinancialRecordJob,
       financialRecord,
       options

@@ -7,10 +7,10 @@ export class DispatchUpdateCostCenterMaster {
 
   constructor(private readonly queueService: IQueueService) {}
 
-  execute(args: UpdateCostCenterMasterJobRequest) {
+  async execute(args: UpdateCostCenterMasterJobRequest): Promise<void> {
     this.logger.info(`DispatchUpdateCostCenterMaster`, args)
 
-    this.queueService.dispatch<UpdateCostCenterMasterJobRequest>(
+    await this.queueService.dispatch<UpdateCostCenterMasterJobRequest>(
       QueueName.UpdateCostCenterMasterJob,
       {
         churchId: args.churchId,
@@ -18,6 +18,8 @@ export class DispatchUpdateCostCenterMaster {
         costCenterId: args.costCenterId,
         operation: args.operation,
         availabilityAccount: args.availabilityAccount,
+        financialRecordId: args.financialRecordId,
+        period: args.period,
       }
     )
   }

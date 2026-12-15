@@ -1,6 +1,21 @@
-import { CostCenterMaster } from "@/Financial/domain"
+import { CostCenter, CostCenterMaster } from "@/Financial/domain"
 
 export interface ICostCenterMasterRepository {
+  applyMovement(params: {
+    costCenter: CostCenter
+    availabilityAccount: {
+      availabilityAccountId: string
+      accountName: string
+      accountType: string
+      symbol: string
+    }
+    churchId: string
+    costCenterId: string
+    amount: number
+    operation?: "add" | "subtract"
+    period: { year: number; month: number }
+    financialRecordId: string
+  }): Promise<void>
   findById(costCenterMasterId: string): Promise<CostCenterMaster | undefined>
 
   search(

@@ -1,4 +1,7 @@
-import { FinanceRecord } from "@/Financial/domain/FinanceRecord"
+import {
+  FinanceRecord,
+  FinancialRecordOperationConflict,
+} from "@/Financial/domain"
 import type { IFinancialRecordRepository } from "../../domain/interfaces"
 import { ConceptType } from "@/FinanceConfig/domain/enums/ConcepType.enum"
 import { FinancialRecordStatus } from "@/Financial/domain/enums/FinancialRecordType.enum"
@@ -28,6 +31,35 @@ export class FinanceRecordMongoRepository
       FinanceRecordMongoRepository.instance = new FinanceRecordMongoRepository()
     }
     return FinanceRecordMongoRepository.instance
+  }
+
+  async persistIdempotently(
+    financialRecord: FinanceRecord
+  ): Promise<FinanceRecord> {
+    const primitives = financialRecord.toPrimitives()
+    const collection = await this.collection()
+    const document = await collection.findOneAndUpdate(
+      { financialRecordId: financialRecord.getFinancialRecordId() },
+      { $setOnInsert: primitives },
+      { upsert: true, returnDocument: "after" }
+    )
+
+    if (!document) {
+      throw new Error("Financial record could not be persisted")
+    }
+
+    if (
+      financialRecord.getOperationId() &&
+      (document.operationId !== financialRecord.getOperationId() ||
+        document.operationFingerprint !==
+          financialRecord.getOperationFingerprint())
+    ) {
+      throw new FinancialRecordOperationConflict(
+        financialRecord.getOperationId()!
+      )
+    }
+
+    return FinanceRecord.fromPrimitives(document)
   }
 
   async deleteByFinancialRecordId(financialRecordId: string): Promise<void> {
@@ -266,6 +298,17 @@ export class FinanceRecordMongoRepository
         unique: true,
         background: true,
         name: "idx_financialRecordId",
+      }
+    )
+
+    await collection.createIndex(
+      { churchId: 1, operationId: 1 },
+      {
+        unique: true,
+        name: "idx_financial_records_operation_unique",
+        partialFilterExpression: {
+          operationId: { $exists: true },
+        },
       }
     )
 

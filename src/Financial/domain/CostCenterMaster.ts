@@ -52,6 +52,7 @@ export class CostCenterMaster extends AggregateRoot {
 
     costCenterMaster.month = plainData.month
     costCenterMaster.year = plainData.year
+    costCenterMaster.costCenterMasterId = plainData.costCenterMasterId
     costCenterMaster.total = plainData.total
     costCenterMaster.costCenter = plainData.costCenter
     costCenterMaster.churchId = plainData.churchId

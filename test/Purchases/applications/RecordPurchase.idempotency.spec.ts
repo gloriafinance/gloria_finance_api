@@ -1,0 +1,128 @@
+import { RecordPurchase } from "@/Purchases/applications/RecordPurchase"
+import { AccountType, AvailabilityAccount } from "@/FinanceConfig/domain"
+import {
+  PurchaseOperationConflict,
+  type IPurchaseRepository,
+} from "@/Purchases/domain"
+import type {
+  IAvailabilityAccountRepository,
+  IFinancialConceptRepository,
+  IFinancialConfigurationRepository,
+} from "@/FinanceConfig/domain"
+import type { IQueueService } from "@/package/queue/domain"
+
+const request = (overrides: Record<string, unknown> = {}) => ({
+  sessionId: "session-1",
+  churchId: "church-1",
+  costCenterId: "cost-center-1",
+  financialConceptId: "concept-1",
+  purchaseDate: new Date("2026-12-10T00:00:00.000Z"),
+  total: 500,
+  tax: 0,
+  description: "Office supplies",
+  invoice: "invoice-1.pdf",
+  items: [{ quantity: 1, price: 500, name: "Paper" }],
+  availabilityAccountId: "account-1",
+  createdBy: "member-1",
+  ...overrides,
+})
+
+describe("RecordPurchase idempotency", () => {
+  const stored = new Map<string, any>()
+  const jobs = new Map<string, unknown>()
+  const account = AvailabilityAccount.create(
+    "church-1",
+    "Cash",
+    true,
+    AccountType.BANK,
+    "R$",
+    { bankId: "bank-1" }
+  )
+  const costCenter = {
+    getCostCenterId: () => "cost-center-1",
+    getCostCenterName: () => "Operations",
+    toPrimitives: () => ({
+      costCenterId: "cost-center-1",
+      name: "Operations",
+      churchId: "church-1",
+    }),
+  }
+  const concept = {
+    getName: () => "Office expense",
+    getType: () => "OUTGO",
+  }
+  const purchaseRepository = {
+    upsert: jest.fn(async (purchase) => {
+      stored.set(purchase.getPurchaseId(), purchase)
+    }),
+    persistIdempotently: jest.fn(async (purchase) => {
+      const operationId = purchase.getOperationId()!
+      const existing = stored.get(operationId)
+      if (
+        existing &&
+        existing.getOperationFingerprint() !==
+          purchase.getOperationFingerprint()
+      ) {
+        throw new PurchaseOperationConflict(operationId)
+      }
+      if (!existing) stored.set(operationId, purchase)
+      return existing ?? purchase
+    }),
+  } as unknown as jest.Mocked<IPurchaseRepository>
+  const availabilityAccountRepository = {
+    one: jest.fn().mockResolvedValue(account),
+  } as unknown as jest.Mocked<IAvailabilityAccountRepository>
+  const financialConfigurationRepository = {
+    findCostCenterByCostCenterId: jest.fn().mockResolvedValue(costCenter),
+  } as unknown as jest.Mocked<IFinancialConfigurationRepository>
+  const financialConceptRepository = {
+    one: jest.fn().mockResolvedValue(concept),
+  } as unknown as jest.Mocked<IFinancialConceptRepository>
+  const queueService = {
+    dispatch: jest.fn(async (_name, data, options) => {
+      if (options?.jobId) jobs.set(options.jobId, data)
+    }),
+  } as unknown as jest.Mocked<IQueueService>
+
+  beforeEach(() => {
+    stored.clear()
+    jobs.clear()
+    jest.clearAllMocks()
+  })
+
+  const execute = (input = request()) =>
+    new RecordPurchase(
+      purchaseRepository,
+      availabilityAccountRepository,
+      financialConfigurationRepository,
+      financialConceptRepository,
+      queueService
+    ).execute(input)
+
+  it("keeps one purchase and one financial job for concurrent retries", async () => {
+    await Promise.all([execute(), execute()])
+
+    expect(stored.size).toBe(1)
+    expect(jobs.size).toBe(1)
+    expect(purchaseRepository.persistIdempotently).toHaveBeenCalledTimes(2)
+  })
+
+  it("rejects reusing an identity with incompatible financial data", async () => {
+    await execute()
+
+    await expect(execute(request({ total: 700 }))).rejects.toBeInstanceOf(
+      PurchaseOperationConflict
+    )
+    expect(stored.size).toBe(1)
+    expect(jobs.size).toBe(1)
+  })
+
+  it("allows identical purchases with distinct identities or churches", async () => {
+    await execute()
+    await execute(request({ sessionId: "session-2" }))
+    await execute(request({ churchId: "church-2", sessionId: "session-1" }))
+
+    expect(stored.size).toBe(3)
+    expect(jobs.size).toBe(3)
+  })
+})

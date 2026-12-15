@@ -1,18 +1,14 @@
 import { StorageProviderService } from "@/Shared/infrastructure"
-import { Purchase } from "../../../domain/models"
-import { Paginate } from "@abejarano/ts-mongodb-criteria"
+import { Purchase } from "../../../domain"
+import type { Paginate } from "@abejarano/ts-mongodb-criteria"
 
 export default async (list: Paginate<Purchase>) => {
   const storage = StorageProviderService.getInstance()
   let results = []
 
   for (const item of list.results) {
-    item.invoice = await storage.downloadFile(item.invoice)
-
-    const object = { ...item, invoice: item.invoice }
-
-    delete object["_id"]
-
+    const object = item.toPrimitives()
+    object.invoice = await storage.downloadFile(item.getInvoiceFile())
     results.push(object)
   }
 

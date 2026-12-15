@@ -1,6 +1,7 @@
 import type { IAvailabilityAccountMasterRepository } from "../../domain/interfaces"
 import {
   AvailabilityAccountMaster,
+  AvailabilityAccount,
   ConceptType,
   FinanceRecord,
   FinancialRecordStatus,
@@ -11,6 +12,7 @@ import {
 } from "@abejarano/ts-mongodb-criteria"
 import { Logger } from "@/Shared/adapter"
 import { Collection } from "mongodb"
+import IdentifyAvailabilityAccountMaster from "@/Financial/applications/helpers/MasterBalanceIdentifier"
 
 export class AvailabilityAccountMasterMongoRepository
   extends MongoRepository<AvailabilityAccountMaster>
@@ -29,6 +31,61 @@ export class AvailabilityAccountMasterMongoRepository
         new AvailabilityAccountMasterMongoRepository()
     }
     return AvailabilityAccountMasterMongoRepository.instance
+  }
+
+  async applyMovement(params: {
+    account: AvailabilityAccount
+    amount: number
+    operationType: "MONEY_IN" | "MONEY_OUT"
+    period: { year: number; month: number }
+    financialRecordId: string
+  }): Promise<void> {
+    const collection = await this.collection()
+    const availabilityAccountMasterId = IdentifyAvailabilityAccountMaster(
+      params.account.getAvailabilityAccountId(),
+      params.period
+    )
+    const update = {
+      $setOnInsert: {
+        availabilityAccountMasterId,
+        month: params.period.month,
+        year: params.period.year,
+        totalOutput: 0,
+        totalInput: 0,
+        availabilityAccount: {
+          availabilityAccountId: params.account.getAvailabilityAccountId(),
+          accountName: params.account.getAccountName(),
+          symbol: params.account.getSymbol(),
+        },
+        churchId: params.account.getChurchId(),
+        appliedFinancialRecordIds: [],
+      },
+      $inc:
+        params.operationType === "MONEY_IN"
+          ? { totalInput: Number(params.amount) }
+          : { totalOutput: Number(params.amount) },
+      $set: { updatedAt: new Date() },
+      $addToSet: { appliedFinancialRecordIds: params.financialRecordId },
+    }
+    const filter = {
+      availabilityAccountMasterId,
+      appliedFinancialRecordIds: { $ne: params.financialRecordId },
+    }
+
+    try {
+      await collection.updateOne(filter, update, { upsert: true })
+    } catch (error: any) {
+      if (error?.code !== 11000) throw error
+
+      const existing = await collection.findOne({ availabilityAccountMasterId })
+      if (
+        existing?.appliedFinancialRecordIds?.includes(params.financialRecordId)
+      ) {
+        return
+      }
+
+      await collection.updateOne(filter, update)
+    }
   }
 
   /**
@@ -148,6 +205,7 @@ export class AvailabilityAccountMasterMongoRepository
       {
         $project: {
           availabilityAccount: "$availabilityAccount",
+          financialRecordId: 1,
           type: "$type",
           absAmount: { $abs: "$amount" },
         },
@@ -156,6 +214,7 @@ export class AvailabilityAccountMasterMongoRepository
         $group: {
           _id: "$availabilityAccount.availabilityAccountId",
           availabilityAccount: { $first: "$availabilityAccount" },
+          appliedFinancialRecordIds: { $addToSet: "$financialRecordId" },
 
           income: {
             $sum: {
@@ -191,6 +250,7 @@ export class AvailabilityAccountMasterMongoRepository
           availabilityAccountId: "$availabilityAccount.availabilityAccountId",
           totalInput: { $subtract: ["$income", "$reversal"] },
           totalOutput: 1,
+          appliedFinancialRecordIds: 1,
         },
       },
     ]
@@ -230,6 +290,7 @@ export class AvailabilityAccountMasterMongoRepository
         year,
         totalInput: item.totalInput ?? 0,
         totalOutput: item.totalOutput ?? 0,
+        appliedFinancialRecordIds: item.appliedFinancialRecordIds ?? [],
       }
 
       return doc
@@ -283,6 +344,11 @@ export class AvailabilityAccountMasterMongoRepository
   }
 
   protected async ensureIndexes(collection: Collection): Promise<void> {
+    await collection.createIndex(
+      { availabilityAccountMasterId: 1 },
+      { unique: true, name: "idx_availability_account_master_unique" }
+    )
+
     await collection.createSearchIndex({
       name: "availabilityAccountMasterIndex",
       definition: {

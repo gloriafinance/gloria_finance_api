@@ -4,10 +4,12 @@ import {
 } from "@abejarano/ts-mongodb-criteria"
 import {
   ConceptType,
+  CostCenter,
   CostCenterMaster,
   FinanceRecord,
   FinancialRecordStatus,
 } from "../../domain"
+import MasterBalanceIdentifier from "@/Financial/applications/helpers/MasterBalanceIdentifier"
 import type { ICostCenterMasterRepository } from "../../domain/interfaces"
 import { Logger } from "@/Shared/adapter"
 import { Collection } from "mongodb"
@@ -29,6 +31,70 @@ export class CostCenterMasterMongoRepository
     }
 
     return this.instance
+  }
+
+  async applyMovement(params: {
+    costCenter: CostCenter
+    availabilityAccount: {
+      availabilityAccountId: string
+      accountName: string
+      accountType: string
+      symbol: string
+    }
+    churchId: string
+    costCenterId: string
+    amount: number
+    operation?: "add" | "subtract"
+    period: { year: number; month: number }
+    financialRecordId: string
+  }): Promise<void> {
+    const collection = await this.collection()
+    const costCenterMasterId = MasterBalanceIdentifier(
+      params.costCenterId,
+      params.period
+    )
+    const update = {
+      $setOnInsert: {
+        costCenterMasterId,
+        churchId: params.churchId,
+        costCenter: {
+          costCenterId: params.costCenter.getCostCenterId(),
+          costCenterName: params.costCenter.getCostCenterName(),
+        },
+        month: params.period.month,
+        year: params.period.year,
+        total: 0,
+        symbol: params.availabilityAccount.symbol,
+        appliedFinancialRecordIds: [],
+      },
+      $inc: {
+        total:
+          params.operation === "subtract"
+            ? -Number(params.amount)
+            : Number(params.amount),
+      },
+      $set: { lastMove: new Date() },
+      $addToSet: { appliedFinancialRecordIds: params.financialRecordId },
+    }
+    const filter = {
+      costCenterMasterId,
+      appliedFinancialRecordIds: { $ne: params.financialRecordId },
+    }
+
+    try {
+      await collection.updateOne(filter, update, { upsert: true })
+    } catch (error: any) {
+      if (error?.code !== 11000) throw error
+
+      const existing = await collection.findOne({ costCenterMasterId })
+      if (
+        existing?.appliedFinancialRecordIds?.includes(params.financialRecordId)
+      ) {
+        return
+      }
+
+      await collection.updateOne(filter, update)
+    }
   }
 
   /**
@@ -127,12 +193,14 @@ export class CostCenterMasterMongoRepository
           costCenterId: "$costCenter.costCenterId",
           amount: { $abs: "$amount" },
           date: "$date",
+          financialRecordId: 1,
         },
       },
       {
         $group: {
           _id: "$costCenterId",
           costCenter: { $first: "$costCenter" },
+          appliedFinancialRecordIds: { $addToSet: "$financialRecordId" },
           total: { $sum: "$amount" },
           lastMove: { $max: "$date" },
         },
@@ -144,6 +212,7 @@ export class CostCenterMasterMongoRepository
           costCenter: 1,
           total: 1,
           lastMove: 1,
+          appliedFinancialRecordIds: 1,
         },
       },
     ]
@@ -183,6 +252,7 @@ export class CostCenterMasterMongoRepository
         lastMove: item.lastMove ?? new Date(),
         month,
         year,
+        appliedFinancialRecordIds: item.appliedFinancialRecordIds ?? [],
       }
 
       return doc
@@ -234,6 +304,11 @@ export class CostCenterMasterMongoRepository
   }
 
   protected async ensureIndexes(collection: Collection): Promise<void> {
+    await collection.createIndex(
+      { costCenterMasterId: 1 },
+      { unique: true, name: "idx_cost_center_master_unique" }
+    )
+
     await collection.createSearchIndex({
       name: "costCentersMasterIndex",
       definition: {
