@@ -1,8 +1,12 @@
-import { describe, expect, it } from "bun:test"
+import { describe, expect, it, jest } from "bun:test"
 import { Job } from "bullmq"
 import type { MinimalQueue } from "bullmq"
 import { buildTelegramAssistanceJobId } from "@/package/chatbot/services/TelegramFlow.factory"
-import { buildTelegramAssistanceNotificationJobId } from "@/package/chatbot/services/TelegramNotificationDispatcher"
+import {
+  buildTelegramAssistanceNotificationJobId,
+  dispatchTelegramNotification,
+} from "@/package/chatbot/services/TelegramNotificationDispatcher"
+import { QueueRegistry } from "@/package/queue/infrastructure/QueueRegistry"
 
 class BullMqJobValidationProbe extends Job {
   validateJobOptions(): void {
@@ -46,5 +50,46 @@ describe("Telegram BullMQ job IDs", () => {
     expect(() =>
       expectBullMqJobIdToBeValid("telegram-assistance:session-1")
     ).toThrow("Custom Id cannot contain :")
+  })
+
+  it("does not treat a completed job for another delivery generation as confirmation", async () => {
+    const remove = jest.fn(async () => undefined)
+    const add = jest.fn(async () => undefined)
+    const queue = {
+      getJob: jest.fn(async () => ({
+        data: {
+          stateKey: "state-key",
+          deliveryId: "old-delivery",
+        },
+        getState: jest.fn(async () => "completed"),
+        remove,
+      })),
+      add,
+    }
+    const getQueue = jest
+      .spyOn(QueueRegistry.getInstance(), "getQueue")
+      .mockReturnValue(queue as never)
+    try {
+      const result = await dispatchTelegramNotification({
+        chatId: "100",
+        message: "Nuevo resultado",
+        stateKey: "state-key",
+        sessionId: "session-1",
+        correlationId: "correlation-1",
+        deliveryId: "new-delivery",
+        lang: "es",
+        deliveryType: "MESSAGE",
+        churchId: "church-1",
+        userId: "user-1",
+        telegramUserId: "100",
+        action: "PURCHASE",
+      })
+
+      expect(result).toEqual({ queued: true, confirmed: false })
+      expect(remove).toHaveBeenCalledTimes(1)
+      expect(add).toHaveBeenCalledTimes(1)
+    } finally {
+      getQueue.mockRestore()
+    }
   })
 })

@@ -5,7 +5,21 @@ import {
   type TelegramAssistanceCache,
 } from "@/package/chatbot/services/TelegramAssistanceState"
 
-const notification = { status: "PENDING", updatedAt: 0 }
+const notification = {
+  status: "PENDING",
+  updatedAt: 0,
+  churchId: "church-1",
+  userId: "user-1",
+  chatId: "100",
+  telegramUserId: "100",
+  action: "PURCHASE",
+  sessionId: "session-1",
+  correlationId: "correlation-1",
+  deliveryId: "delivery-1",
+  lang: "es",
+  deliveryType: "MESSAGE",
+  message: "Resultado",
+}
 
 describe("TelegramAssistanceState", () => {
   it("parses a success envelope without trusting the cached result type", () => {
@@ -13,15 +27,17 @@ describe("TelegramAssistanceState", () => {
 
     expect(
       parseTelegramAssistanceState({
-        version: 3,
+        version: 4,
         kind: "SUCCESS",
         result,
+        financialConcepts: [],
         notification,
       })
     ).toEqual({
-      version: 3,
+      version: 4,
       kind: "SUCCESS",
       result,
+      financialConcepts: [],
       notification,
     })
   })
@@ -29,8 +45,21 @@ describe("TelegramAssistanceState", () => {
   it("rejects a success state without its required result", () => {
     expect(
       parseTelegramAssistanceState({
-        version: 3,
+        version: 4,
         kind: "SUCCESS",
+        notification,
+      })
+    ).toBeUndefined()
+  })
+
+  it("rejects removed generation state fields from the v4 contract", () => {
+    expect(
+      parseTelegramAssistanceState({
+        version: 4,
+        kind: "SUCCESS",
+        generationStatus: "COMPLETED",
+        result: {},
+        financialConcepts: [],
         notification,
       })
     ).toBeUndefined()
@@ -38,7 +67,7 @@ describe("TelegramAssistanceState", () => {
 
   it("parses failure metadata and rejects invalid optional fields", () => {
     const state = parseTelegramAssistanceState({
-      version: 3,
+      version: 4,
       kind: "FAILURE",
       failureCategory: "timeout",
       retryable: true,
@@ -51,7 +80,7 @@ describe("TelegramAssistanceState", () => {
     })
 
     expect(state).toEqual({
-      version: 3,
+      version: 4,
       kind: "FAILURE",
       failureCategory: "timeout",
       retryable: true,
@@ -65,7 +94,7 @@ describe("TelegramAssistanceState", () => {
 
     expect(
       parseTelegramAssistanceState({
-        version: 3,
+        version: 4,
         kind: "FAILURE",
         failureCategory: "timeout",
         retryable: true,
@@ -79,7 +108,7 @@ describe("TelegramAssistanceState", () => {
 
   it("updates notification state only for a valid cached envelope", async () => {
     let stored = JSON.stringify({
-      version: 3,
+      version: 4,
       kind: "FAILURE",
       failureCategory: "document",
       retryable: false,

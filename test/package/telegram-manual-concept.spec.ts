@@ -122,7 +122,7 @@ const validPurchaseResponse = (
   purchase: {
     purchaseDate: "2026-10-03",
     currency: "BRL",
-    total: "160,31",
+    total: "160.31",
     tax: "0.00",
     items: [
       { name: "Item 1", quantity: "1", price: "20.00", total: "20.00" },
@@ -337,8 +337,7 @@ describe("Telegram Manual Financial Concept Selection", () => {
         activeConcepts?: TelegramOption[]
         cached?: string | null
         pendingOperation?: TelegramPendingOperation
-        sendOptionsError?: Error
-        createError?: Error
+        notifyError?: Error
       } = {}
     ) {
       const redis = new FakeRedis()
@@ -351,12 +350,6 @@ describe("Telegram Manual Financial Concept Selection", () => {
           JSON.stringify(options.pendingOperation)
         )
       }
-      if (options.createError) {
-        jest
-          .spyOn(pendingOperations, "create")
-          .mockRejectedValueOnce(options.createError)
-      }
-
       const messages: string[] = []
       const sentOptions: Array<{ text: string; keyboard: unknown }> = []
       const generate = jest.fn(
@@ -370,24 +363,53 @@ describe("Telegram Manual Financial Concept Selection", () => {
         { id: "concept-1", label: "Compra operativa" },
         { id: "concept-2", label: "Material de oficina" },
       ]
+      let cachedValue = options.cached ?? null
 
       const cache = {
         get: jest.fn(async () => {
-          if (options.cached == null) return null
+          if (cachedValue == null) return null
           try {
-            const parsed = JSON.parse(options.cached)
-            if (parsed?.version === 3) return options.cached
-            return JSON.stringify({
-              version: 3,
+            const parsed = JSON.parse(cachedValue)
+            if (parsed?.version === 4) return cachedValue
+            const state = JSON.stringify({
+              version: 4,
               kind: "SUCCESS",
               result: parsed,
-              notification: { status: "PENDING", updatedAt: 0 },
+              financialConcepts: concepts.map((concept) => ({
+                financialConceptId: concept.id,
+                name: concept.label,
+              })),
+              pendingOperation: createInitialPendingOperation("session-1", {
+                requestId: parsed.requestId,
+                assistanceResponse: parsed,
+                options: concepts,
+              }),
+              notification: {
+                status: "PENDING",
+                updatedAt: 0,
+                churchId: "church-1",
+                userId: "user-1",
+                chatId: "100",
+                telegramUserId: "100",
+                action: "PURCHASE",
+                sessionId: "session-1",
+                correlationId: "session-1",
+                deliveryId: "assistance-1",
+                lang: "es",
+                deliveryType: "MANUAL_CONCEPT_PROMPT",
+                message: "prompt",
+              },
             })
+            cachedValue = state
+            return state
           } catch {
-            return options.cached
+            return cachedValue
           }
         }),
-        set: jest.fn(async () => "OK"),
+        set: jest.fn(async (_key: string, value: string) => {
+          cachedValue = value
+          return "OK"
+        }),
       }
 
       const bot = {
@@ -398,15 +420,17 @@ describe("Telegram Manual Financial Concept Selection", () => {
         ),
         sendOptions: jest.fn(
           async (_chatId: string, text: string, keyboard: unknown) => {
-            if (options.sendOptionsError) {
-              throw options.sendOptionsError
-            }
             sentOptions.push({ text, keyboard })
             messages.push(text)
           }
         ),
         downloadFile,
       }
+      const notify = jest.fn(async (payload: { message: string }) => {
+        if (options.notifyError) throw options.notifyError
+        messages.push(payload.message)
+        return { queued: false, confirmed: true }
+      })
 
       const job = new TelegramAssistanceJob({
         bot,
@@ -427,6 +451,7 @@ describe("Telegram Manual Financial Concept Selection", () => {
         assistance: { generate },
         cache: cache as unknown as Pick<Redis, "get" | "set">,
         isFinalAttempt: jest.fn(async () => false),
+        notify,
         pendingOperations,
       })
 
@@ -440,6 +465,7 @@ describe("Telegram Manual Financial Concept Selection", () => {
         pendingOperations,
         cache,
         bot,
+        notify,
       }
     }
 
@@ -450,36 +476,27 @@ describe("Telegram Manual Financial Concept Selection", () => {
 
       await f.job.handle(createSession())
 
-      const op = await f.pendingOperations.get("session-1")
-      expect(op).toBeDefined()
-      expect(op!.status).toBe("PENDING")
-      expect(op!.operationType).toBe("PURCHASE")
-      expect(op!.churchId).toBe(actor.churchId)
-      expect(op!.userId).toBe(actor.userId)
-      expect(op!.costCenterId).toBe("cost-1")
-      expect(op!.availabilityAccountId).toBe("account-1")
-      expect(op!.description).toBe("Compra de útiles")
-      expect(op!.assistanceResponse.financialConcept?.status).toBe("UNDEFINED")
-      expect(op!.selectedFinancialConcept).toBeUndefined()
+      const stored = JSON.parse((await f.cache.get("state-key")) ?? "null")
+      const op = stored.pendingOperation
+      expect(op.status).toBe("PENDING")
+      expect(op.operationType).toBe("PURCHASE")
+      expect(op.churchId).toBe(actor.churchId)
+      expect(op.userId).toBe(actor.userId)
+      expect(op.costCenterId).toBe("cost-1")
+      expect(op.availabilityAccountId).toBe("account-1")
+      expect(op.description).toBe("Compra de útiles")
+      expect(op.assistanceResponse.financialConcept?.status).toBe("UNDEFINED")
+      expect(op.selectedFinancialConcept).toBeUndefined()
 
-      expect(f.sentOptions.length).toBe(1)
-      const prompt = f.sentOptions[0]!.text
+      expect(f.sentOptions.length).toBe(0)
+      const prompt = f.messages.at(-1)!
       expect(prompt).toContain("Compra procesada correctamente")
       expect(prompt).toContain("Fecha: 03/10/2026")
-      expect(prompt).toContain("Total: R$ 160,31")
+      expect(prompt).toContain("Total: R$ 160.31")
       expect(prompt).toContain("Productos: 6")
       expect(prompt).toContain(
         "No pude identificar automáticamente el concepto financiero. Selecciona el concepto correspondiente."
       )
-
-      const keyboard = f.sentOptions[0]!.keyboard as any[]
-      expect(keyboard.some((row) => row[0].text === "Compra operativa")).toBe(
-        true
-      )
-      expect(
-        keyboard.some((row) => row[0].text === "Material de oficina")
-      ).toBe(true)
-      expect(keyboard.some((row) => row[0].text === "❌ Cancelar")).toBe(true)
     })
 
     it("2. VALID + ERROR requests manual selection and persists pending operation", async () => {
@@ -489,12 +506,13 @@ describe("Telegram Manual Financial Concept Selection", () => {
 
       await f.job.handle(createSession())
 
-      const op = await f.pendingOperations.get("session-1")
-      expect(op).toBeDefined()
-      expect(op!.status).toBe("PENDING")
-      expect(op!.assistanceResponse.financialConcept?.status).toBe("ERROR")
-      expect(f.sentOptions.length).toBe(1)
-      expect(f.sentOptions[0]!.text).toContain(
+      const stored = JSON.parse((await f.cache.get("state-key")) ?? "null")
+      expect(stored.pendingOperation.status).toBe("PENDING")
+      expect(
+        stored.pendingOperation.assistanceResponse.financialConcept?.status
+      ).toBe("ERROR")
+      expect(f.sentOptions.length).toBe(0)
+      expect(f.messages.at(-1)).toContain(
         "No pude identificar automáticamente el concepto financiero"
       )
     })
@@ -558,7 +576,7 @@ describe("Telegram Manual Financial Concept Selection", () => {
       )
     })
 
-    it("6. PENDING sin caché de extracción recupera teclado vigente sin descargar archivos ni invocar Assistance", async () => {
+    it("6. PENDING sin caché no descarga archivos ni invoca Assistance", async () => {
       const existingPending = createInitialPendingOperation("session-1", {
         page: 1,
         revision: 2,
@@ -572,12 +590,7 @@ describe("Telegram Manual Financial Concept Selection", () => {
 
       expect(f.generate).not.toHaveBeenCalled()
       expect(f.downloadFile).not.toHaveBeenCalled()
-      expect(f.sentOptions.length).toBe(1)
-      expect(f.sentOptions[0]!.text).toContain("Compra procesada correctamente")
-      // Preserves persisted options, page and revision on the recovered keyboard
-      const keyboard = f.sentOptions[0]!.keyboard as any[]
-      expect(keyboard[0][0].text).toBe("Concept 9")
-      expect(keyboard[0][0].callback_data).toBe("c:session-1:2:8")
+      expect(f.sentOptions.length).toBe(0)
 
       const persisted = (await f.pendingOperations.get("session-1"))!
       expect(persisted.revision).toBe(2)
@@ -585,7 +598,7 @@ describe("Telegram Manual Financial Concept Selection", () => {
       expect(persisted.options[8]!.label).toBe("Concept 9")
     })
 
-    it("6b. Regresión: reintento con catálogo reordenado conserva el mapeo índice→concepto persistido", async () => {
+    it("6b. Regresión: una operación pendiente evita una nueva extracción", async () => {
       const persistedOptions = [
         { id: "infra", label: "Infraestructura" },
         { id: "food", label: "Alimentación" },
@@ -608,17 +621,13 @@ describe("Telegram Manual Financial Concept Selection", () => {
       await f.job.handle(createSession())
 
       expect(f.generate).not.toHaveBeenCalled()
-      expect(f.sentOptions.length).toBe(1)
-      const keyboard = f.sentOptions[0]!.keyboard as any[]
-      const firstButton = keyboard[0][0]
-      expect(firstButton.text).toBe("Infraestructura")
-      expect(firstButton.callback_data).toBe("c:session-1:1:0")
+      expect(f.sentOptions.length).toBe(0)
 
       // Persisted mapping remains the source of truth and was not rewritten
       const persisted = (await f.pendingOperations.get("session-1"))!
       expect(persisted.revision).toBe(1)
       expect(persisted.options).toEqual(persistedOptions)
-      expect(persisted.options[0]!.label).toBe(firstButton.text)
+      expect(persisted.options[0]!.label).toBe("Infraestructura")
     })
 
     it("7. RESOLVED sin caché de extracción conserva selección sin invocar Assistance", async () => {
@@ -668,7 +677,7 @@ describe("Telegram Manual Financial Concept Selection", () => {
       const cachedResult = validPurchaseResponse("UNDEFINED", null)
       const f = createJobFixture({
         cached: JSON.stringify(cachedResult),
-        sendOptionsError: new Error("Telegram delivery timeout"),
+        notifyError: new Error("Telegram delivery timeout"),
       })
 
       await expect(f.job.handle(createSession())).rejects.toThrow(
@@ -682,7 +691,7 @@ describe("Telegram Manual Financial Concept Selection", () => {
       const cachedResult = validPurchaseResponse("UNDEFINED", null)
       const f = createJobFixture({
         cached: JSON.stringify(cachedResult),
-        createError: new Error("Redis write timeout"),
+        notifyError: new Error("Redis write timeout"),
       })
 
       await expect(f.job.handle(createSession())).rejects.toThrow(

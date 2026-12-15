@@ -1,29 +1,53 @@
 import type Redis from "ioredis"
-import type { GloriaAssistanceResponse } from "./GloriaAssistance.client"
+import type {
+  GloriaAssistanceFinancialConcept,
+  GloriaAssistanceResponse,
+} from "./GloriaAssistance.client"
+import type { TelegramAction, TelegramActor } from "../types/TelegramFlow.type"
+import type { TelegramPendingOperation } from "../types/TelegramPendingOperation.type"
 
-export const TELEGRAM_ASSISTANCE_STATE_VERSION = 3
+export const TELEGRAM_ASSISTANCE_STATE_VERSION = 4
 
-export type TelegramNotificationStatus = "PENDING" | "DELIVERING" | "DELIVERED"
+export type TelegramNotificationStatus = "PENDING" | "DELIVERED" | "SUPPRESSED"
+
+export type TelegramNotificationDeliveryType =
+  "MESSAGE" | "MANUAL_CONCEPT_PROMPT"
+
+export type TelegramNotificationTarget = Pick<
+  TelegramActor,
+  "churchId" | "userId" | "chatId" | "telegramUserId" | "memberId"
+> & {
+  action: TelegramAction
+  sessionId: string
+  correlationId: string
+  deliveryId: string
+  lang: string
+  deliveryType: TelegramNotificationDeliveryType
+  message: string
+}
 
 export type TelegramNotification = {
   status: TelegramNotificationStatus
   updatedAt: number
-}
+} & TelegramNotificationTarget
 
 export type TelegramAssistanceFailureCategory =
   "document" | "unavailable" | "timeout" | "internal"
 
 export type TelegramAssistanceSuccessState = {
-  version: 3
+  version: 4
   kind: "SUCCESS"
   result: GloriaAssistanceResponse
+  financialConcepts: GloriaAssistanceFinancialConcept[]
+  pendingOperation?: TelegramPendingOperation
   notification: TelegramNotification
 }
 
 export type TelegramAssistanceFailureState = {
-  version: 3
+  version: 4
   kind: "FAILURE"
   failureCategory: TelegramAssistanceFailureCategory
+  /** Evidence copied from the provider envelope; not the execution decision. */
   retryable: boolean
   requestId: string
   correlationId: string
@@ -36,7 +60,7 @@ export type TelegramAssistanceFailureState = {
 export type TelegramAssistanceState =
   TelegramAssistanceSuccessState | TelegramAssistanceFailureState
 
-type ParsedTelegramAssistanceSuccessState = Omit<
+export type ParsedTelegramAssistanceSuccessState = Omit<
   TelegramAssistanceSuccessState,
   "result"
 > & {
@@ -51,6 +75,8 @@ export type TelegramAssistanceCache = Pick<Redis, "get" | "set">
 export function parseTelegramAssistanceState(
   value: unknown
 ): ParsedTelegramAssistanceState | undefined {
+  if (!isRecord(value)) return undefined
+
   if (!isVersionedRecord(value)) return undefined
 
   if (value.kind === "SUCCESS") return parseSuccessState(value)
@@ -77,7 +103,11 @@ export async function markTelegramNotificationStatus(
   const state = parseTelegramAssistanceState(parsed)
   if (!state) return false
 
-  state.notification = { status, updatedAt: Date.now() }
+  state.notification = {
+    ...state.notification,
+    status,
+    updatedAt: Date.now(),
+  }
   await cache.set(key, JSON.stringify(state), "EX", 172800)
   return true
 }
@@ -86,14 +116,34 @@ function parseSuccessState(
   value: VersionedRecord
 ): ParsedTelegramAssistanceSuccessState | undefined {
   if (value.kind !== "SUCCESS" || !("result" in value)) return undefined
+  if ("generationStatus" in value) return undefined
 
   const notification = parseNotification(value.notification)
+  const financialConcepts = value.financialConcepts
   if (!notification) return undefined
+  if (!isFinancialConcepts(financialConcepts)) return undefined
+  const pendingOperation = isPendingOperation(value.pendingOperation)
+    ? value.pendingOperation
+    : undefined
+  if (
+    notification.deliveryType === "MANUAL_CONCEPT_PROMPT" &&
+    !isPendingOperation(pendingOperation)
+  ) {
+    return undefined
+  }
+  if (
+    notification.deliveryType === "MESSAGE" &&
+    value.pendingOperation !== undefined
+  ) {
+    return undefined
+  }
 
   return {
     version: TELEGRAM_ASSISTANCE_STATE_VERSION,
     kind: "SUCCESS",
     result: value.result,
+    financialConcepts,
+    ...(pendingOperation !== undefined ? { pendingOperation } : {}),
     notification,
   }
 }
@@ -102,6 +152,7 @@ function parseFailureState(
   value: VersionedRecord
 ): TelegramAssistanceFailureState | undefined {
   if (value.kind !== "FAILURE") return undefined
+  if ("generationStatus" in value) return undefined
 
   const failureCategory = value.failureCategory
   const retryable = value.retryable
@@ -149,7 +200,51 @@ function parseNotification(value: unknown): TelegramNotification | undefined {
     return undefined
   }
 
-  return { status, updatedAt }
+  const churchId = value.churchId
+  const userId = value.userId
+  const chatId = value.chatId
+  const telegramUserId = value.telegramUserId
+  const memberId = value.memberId
+  const action = value.action
+  const sessionId = value.sessionId
+  const correlationId = value.correlationId
+  const deliveryId = value.deliveryId
+  const lang = value.lang
+  const deliveryType = value.deliveryType
+  const message = value.message
+  if (
+    !isNonEmptyString(churchId) ||
+    !isNonEmptyString(userId) ||
+    !isNonEmptyString(chatId) ||
+    !isNonEmptyString(telegramUserId) ||
+    (memberId !== undefined && !isNonEmptyString(memberId)) ||
+    !isTelegramAction(action) ||
+    !isNonEmptyString(sessionId) ||
+    !isNonEmptyString(correlationId) ||
+    !isNonEmptyString(deliveryId) ||
+    !isNonEmptyString(lang) ||
+    !isNotificationDeliveryType(deliveryType) ||
+    !isNonEmptyString(message)
+  ) {
+    return undefined
+  }
+
+  return {
+    status,
+    updatedAt,
+    churchId,
+    userId,
+    chatId,
+    telegramUserId,
+    ...(memberId !== undefined ? { memberId } : {}),
+    action,
+    sessionId,
+    correlationId,
+    deliveryId,
+    lang,
+    deliveryType,
+    message,
+  }
 }
 
 function isVersionedRecord(value: unknown): value is VersionedRecord {
@@ -190,7 +285,13 @@ function isOptionalHttpStatus(value: unknown): value is number | undefined {
 function isNotificationStatus(
   value: unknown
 ): value is TelegramNotificationStatus {
-  return value === "PENDING" || value === "DELIVERING" || value === "DELIVERED"
+  return value === "PENDING" || value === "DELIVERED" || value === "SUPPRESSED"
+}
+
+function isNotificationDeliveryType(
+  value: unknown
+): value is TelegramNotificationDeliveryType {
+  return value === "MESSAGE" || value === "MANUAL_CONCEPT_PROMPT"
 }
 
 function isFailureCategory(
@@ -201,5 +302,76 @@ function isFailureCategory(
     value === "unavailable" ||
     value === "timeout" ||
     value === "internal"
+  )
+}
+
+function isTelegramAction(value: unknown): value is TelegramAction {
+  return value === "PURCHASE" || value === "INCOME" || value === "EXPENSE"
+}
+
+function isFinancialConcepts(
+  value: unknown
+): value is GloriaAssistanceFinancialConcept[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (concept) =>
+        isRecord(concept) &&
+        isNonEmptyString(concept.financialConceptId) &&
+        isNonEmptyString(concept.name) &&
+        (concept.description === undefined ||
+          typeof concept.description === "string")
+    )
+  )
+}
+
+function isPendingOperation(value: unknown): value is TelegramPendingOperation {
+  if (!isRecord(value)) return false
+  const attachments = value.attachments
+  const options = value.options
+  return (
+    isNonEmptyString(value.sessionId) &&
+    isNonEmptyString(value.requestId) &&
+    isTelegramAction(value.operationType) &&
+    isNonEmptyString(value.churchId) &&
+    isNonEmptyString(value.userId) &&
+    isNonEmptyString(value.chatId) &&
+    isNonEmptyString(value.telegramUserId) &&
+    (value.memberId === undefined || isNonEmptyString(value.memberId)) &&
+    isNonEmptyString(value.costCenterId) &&
+    isNonEmptyString(value.availabilityAccountId) &&
+    isNonEmptyString(value.description) &&
+    isRecord(value.assistanceResponse) &&
+    Array.isArray(options) &&
+    options.every(
+      (option) =>
+        isRecord(option) &&
+        isNonEmptyString(option.id) &&
+        isNonEmptyString(option.label) &&
+        (option.description === undefined ||
+          typeof option.description === "string")
+    ) &&
+    Array.isArray(attachments) &&
+    attachments.every(
+      (attachment) =>
+        isRecord(attachment) &&
+        isNonEmptyString(attachment.fileId) &&
+        isNonEmptyString(attachment.mimeType) &&
+        Number.isInteger(attachment.messageId) &&
+        (attachment.fileSize === undefined ||
+          (typeof attachment.fileSize === "number" &&
+            Number.isFinite(attachment.fileSize)))
+    ) &&
+    value.status === "PENDING" &&
+    typeof value.revision === "number" &&
+    Number.isInteger(value.revision) &&
+    value.revision >= 0 &&
+    typeof value.page === "number" &&
+    Number.isInteger(value.page) &&
+    value.page >= 0 &&
+    typeof value.createdAt === "number" &&
+    Number.isFinite(value.createdAt) &&
+    typeof value.expiresAt === "number" &&
+    Number.isFinite(value.expiresAt)
   )
 }

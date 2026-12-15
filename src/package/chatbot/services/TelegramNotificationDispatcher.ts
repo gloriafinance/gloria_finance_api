@@ -1,8 +1,11 @@
 import { QueueRegistry } from "@/package/queue/infrastructure/QueueRegistry"
 import {
+  buildTelegramAssistanceNotificationJobId,
   TELEGRAM_ASSISTANCE_NOTIFICATION_JOB,
   type TelegramAssistanceNotificationPayload,
 } from "../jobs/TelegramAssistanceNotification.job"
+
+export { buildTelegramAssistanceNotificationJobId } from "../jobs/TelegramAssistanceNotification.job"
 
 export type TelegramNotificationDispatchResult = {
   queued: boolean
@@ -20,6 +23,32 @@ export async function dispatchTelegramNotification(
   }
 
   const jobId = buildTelegramAssistanceNotificationJobId(payload.sessionId)
+  const existing = await queue.getJob(jobId)
+  if (existing) {
+    const state = await existing.getState()
+    if (
+      state === "waiting" ||
+      state === "active" ||
+      state === "delayed" ||
+      state === "prioritized"
+    ) {
+      return { queued: false, confirmed: false }
+    }
+    if (state === "completed") {
+      const existingData = existing.data as {
+        stateKey?: unknown
+        deliveryId?: unknown
+      }
+      if (
+        existingData.stateKey === payload.stateKey &&
+        existingData.deliveryId === payload.deliveryId
+      ) {
+        return { queued: false, confirmed: true }
+      }
+      await existing.remove()
+    }
+    if (state === "failed") await existing.remove()
+  }
   await queue.add(TELEGRAM_ASSISTANCE_NOTIFICATION_JOB, payload, {
     jobId,
     attempts: 3,
@@ -28,10 +57,4 @@ export async function dispatchTelegramNotification(
     removeOnFail: { age: 604800 },
   })
   return { queued: true, confirmed: false }
-}
-
-export function buildTelegramAssistanceNotificationJobId(
-  sessionId: string
-): string {
-  return `telegram-notification-${sessionId}`
 }
