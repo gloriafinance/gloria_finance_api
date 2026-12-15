@@ -1,5 +1,4 @@
 import { describe, expect, it } from "bun:test"
-import { retireTelegramAssistanceStateV3 } from "../../scripts/migrate-telegram-assistance-state-v3"
 import {
   markTelegramNotificationStatus,
   parseTelegramAssistanceState,
@@ -16,6 +15,7 @@ const notification = {
   action: "PURCHASE",
   sessionId: "session-1",
   correlationId: "correlation-1",
+  deliveryId: "delivery-1",
   lang: "es",
   deliveryType: "MESSAGE",
   message: "Resultado",
@@ -98,20 +98,6 @@ describe("TelegramAssistanceState", () => {
     ).toBeUndefined()
   })
 
-  it("rejects the retired Redis v3 envelope", () => {
-    expect(
-      parseTelegramAssistanceState({
-        version: 3,
-        kind: "FAILURE",
-        failureCategory: "document",
-        retryable: false,
-        requestId: "erp-request-1",
-        correlationId: "session-1",
-        notification: { status: "PENDING", updatedAt: 0 },
-      })
-    ).toBeUndefined()
-  })
-
   it("updates notification state only for a valid cached envelope", async () => {
     let stored = JSON.stringify({
       version: 4,
@@ -139,15 +125,5 @@ describe("TelegramAssistanceState", () => {
 
     expect(updated).toBe(true)
     expect(JSON.parse(stored).notification.status).toBe("DELIVERED")
-  })
-
-  it("retires legacy Redis keys through the explicit idempotent migration", async () => {
-    const scan = async () =>
-      ["0", ["telegram:assistance:state:v3:church:user:session"]] as const
-    const del = async (...keys: string[]) => keys.length
-
-    await expect(retireTelegramAssistanceStateV3({ scan, del })).resolves.toBe(
-      1
-    )
   })
 })

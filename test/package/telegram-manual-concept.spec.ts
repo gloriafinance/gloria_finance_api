@@ -386,6 +386,11 @@ describe("Telegram Manual Financial Concept Selection", () => {
                 financialConceptId: concept.id,
                 name: concept.label,
               })),
+              pendingOperation: createInitialPendingOperation("session-1", {
+                requestId: parsed.requestId,
+                assistanceResponse: parsed,
+                options: concepts,
+              }),
               notification: {
                 status: "PENDING",
                 updatedAt: 0,
@@ -396,6 +401,7 @@ describe("Telegram Manual Financial Concept Selection", () => {
                 action: "PURCHASE",
                 sessionId: "session-1",
                 correlationId: "session-1",
+                deliveryId: "assistance-1",
                 lang: "es",
                 deliveryType: "MANUAL_CONCEPT_PROMPT",
                 message: "prompt",

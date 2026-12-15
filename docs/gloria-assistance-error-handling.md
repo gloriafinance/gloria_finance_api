@@ -18,13 +18,21 @@ Un fallo recuperable que consume el último intento también se escribe como
 vuelve a invocar Assistance. Un `SUCCESS` nunca se reemplaza por un `FAILURE`
 por un problema de Telegram.
 
+Si Redis falla al persistir un error definitivo, el job devuelve un
+`UnrecoverableError` con el contexto original y registra que la recuperación no
+puede garantizarse porque no existe estado durable confirmado. BullMQ no vuelve
+a invocar Assistance automáticamente en ese caso; la intervención operativa
+queda explícita.
+
 ## Entrega recuperable
 
 El envelope v4 persiste el mensaje, destinatario, acción, locale, tipo de
 entrega, identificadores de iglesia/usuario y `sessionId`/`correlationId`
 junto con el resultado o fallo. Un resultado que requiere clasificación manual
-usa `MANUAL_CONCEPT_PROMPT`; su recuperación carga la operación pendiente y
-reconstruye el teclado, no envía solamente el resumen.
+usa `MANUAL_CONCEPT_PROMPT`; el envelope también conserva el contexto necesario
+para crear idempotentemente la operación pendiente si aún no existe. Su
+recuperación carga o crea esa operación y reconstruye el teclado, no envía
+solamente el resumen.
 `TelegramAssistanceNotificationJob` reintenta el envío con tres intentos y
 backoff exponencial. La misma cola tiene un scheduler cada minuto que escanea
 los estados v4 `PENDING` y los `DELIVERING` cuyo lease expiró, y vuelve a
@@ -43,23 +51,12 @@ vez. Si Telegram acepta el mensaje pero se pierde la respuesta antes de marcar
 podría recibir un duplicado. No se afirma exactamente una vez mientras Telegram
 no ofrezca una confirmación idempotente verificable.
 
-## Migración de estados existentes
+## Contrato v4
 
-El runtime v4 no contiene un fallback v3 ni un parser legado. Antes de desplegar
-este contrato se deben pausar los workers de Assistance y notificaciones y
-ejecutar, una sola vez o de forma repetida si fuera necesario:
-
-```text
-bun run migrate:telegram-assistance-state
-```
-
-El comando escanea y retira de forma idempotente las claves
-`telegram:assistance:state:v3:*`. El envelope v3 no contiene destinatario,
-locale, acción ni catálogo histórico suficientes para reconstruir de manera
-segura una notificación v4. Los jobs BullMQ conservan sus IDs; los que sigan
-disponibles regeneran el estado v4 al ejecutarse. Los estados v3 sin job
-asociado se retiran al no poder garantizar una entrega correcta con datos
-incompletos.
+El runtime utiliza exclusivamente el envelope v4. No contiene fallback, parser
+ni adaptador para estados anteriores. La limpieza de estados y trabajos antiguos
+de pruebas se realiza fuera del runtime, como una operación independiente y
+controlada; este servicio no elimina datos remotos.
 
 El catálogo activo se usa para la autorización y disponibilidad de la
 operación; el catálogo enviado originalmente se guarda en v4 y se usa para

@@ -21,6 +21,7 @@ const payload = {
   stateKey: "telegram:assistance:state:v4:church:user:session",
   sessionId: "session-1",
   correlationId: "session-1",
+  deliveryId: "delivery-1",
   lang: "es",
   deliveryType: "MESSAGE" as const,
 }
@@ -42,6 +43,7 @@ const state = {
       action: "PURCHASE",
       sessionId: "session-1",
       correlationId: "correlation-1",
+      deliveryId: "delivery-1",
       lang: "es",
       deliveryType: "MESSAGE",
       message: "Resultado",
@@ -65,11 +67,49 @@ const deferredState = {
     action: "PURCHASE",
     sessionId: "session-1",
     correlationId: "correlation-1",
+    deliveryId: "delivery-1",
     lang: "es",
     deliveryType: "MESSAGE",
     message: "Resultado diferido",
   },
 }
+
+const buildManualPendingOperation = () => ({
+  sessionId: "session-1",
+  requestId: "assistance-1",
+  operationType: "PURCHASE" as const,
+  churchId: "church-1",
+  userId: "user-1",
+  chatId: "100",
+  telegramUserId: "100",
+  costCenterId: "cost-1",
+  availabilityAccountId: "account-1",
+  description: "Compra",
+  attachments: [],
+  assistanceResponse: {
+    requestId: "assistance-1",
+    operationType: "PURCHASE" as const,
+    status: "VALID" as const,
+    purchase: {
+      purchaseDate: null,
+      currency: "BRL",
+      total: "1",
+      tax: "0",
+      items: [{ name: "Item", quantity: "1", price: "1", total: "1" }],
+    },
+    issues: [],
+    financialConcept: {
+      financialConceptId: null,
+      status: "UNDEFINED" as const,
+    },
+  },
+  options: [{ id: "concept-1", label: "Concepto" }],
+  status: "PENDING" as const,
+  revision: 0,
+  page: 0,
+  createdAt: Date.now(),
+  expiresAt: Date.now() + 60_000,
+})
 
 describe("TelegramAssistanceNotificationJob", () => {
   it("marks delivery only after Telegram confirms success", async () => {
@@ -186,54 +226,44 @@ describe("TelegramAssistanceNotificationJob", () => {
     }
   })
 
+  it("does not deliver a direct job for a retryable generation failure", async () => {
+    const retryableState = {
+      version: 4,
+      kind: "FAILURE",
+      generationStatus: "RETRYABLE",
+      failureCategory: "unavailable",
+      retryable: true,
+      requestId: "erp-request-1",
+      correlationId: "correlation-1",
+      errorCode: "AI_PROVIDER_UNAVAILABLE",
+      notification: deferredState.notification,
+    }
+    const cache = createCache(retryableState)
+    const job = new TelegramAssistanceNotificationJob(cache, {
+      can: jest.fn(async () => true),
+    })
+    const send = jest.spyOn(job, "sendTelegramMessage")
+
+    await job.handle(payload)
+
+    expect(send).not.toHaveBeenCalled()
+    expect(cache.read().notification.status).toBe("PENDING")
+  })
+
   it("reconstructs the manual concept keyboard after prompt delivery retries", async () => {
+    const pendingOperation = buildManualPendingOperation()
     const manualState = {
       ...deferredState,
+      pendingOperation,
       notification: {
         ...deferredState.notification,
         deliveryType: "MANUAL_CONCEPT_PROMPT",
       },
     }
     const cache = createCache(manualState)
-    const pendingOperation = {
-      sessionId: "session-1",
-      requestId: "assistance-1",
-      operationType: "PURCHASE",
-      churchId: "church-1",
-      userId: "user-1",
-      chatId: "100",
-      telegramUserId: "100",
-      costCenterId: "cost-1",
-      availabilityAccountId: "account-1",
-      description: "Compra",
-      attachments: [],
-      assistanceResponse: {
-        requestId: "assistance-1",
-        operationType: "PURCHASE",
-        status: "VALID",
-        purchase: {
-          purchaseDate: null,
-          currency: "BRL",
-          total: "1",
-          tax: "0",
-          items: [{ name: "Item", quantity: "1", price: "1", total: "1" }],
-        },
-        issues: [],
-        financialConcept: {
-          financialConceptId: null,
-          status: "UNDEFINED",
-        },
-      },
-      options: [{ id: "concept-1", label: "Concepto" }],
-      status: "PENDING",
-      revision: 0,
-      page: 0,
-      createdAt: Date.now(),
-      expiresAt: Date.now() + 60_000,
-    }
     const sendOptions = jest.fn(async () => undefined)
     const pendingOperations = {
-      get: jest.fn(async () => pendingOperation),
+      get: jest.fn(async () => undefined),
       create: jest.fn(async () => true),
       run: jest.fn(),
     }
@@ -246,6 +276,7 @@ describe("TelegramAssistanceNotificationJob", () => {
 
     await job.handle(payload)
 
+    expect(pendingOperations.create).toHaveBeenCalledWith(pendingOperation)
     expect(sendOptions).toHaveBeenCalledWith(
       "100",
       expect.stringContaining("Selecciona"),
@@ -263,6 +294,7 @@ describe("TelegramAssistanceNotificationJob", () => {
   it("re-enqueues a manual prompt after its notification attempts are exhausted", async () => {
     const staleManualState = {
       ...deferredState,
+      pendingOperation: buildManualPendingOperation(),
       notification: {
         ...deferredState.notification,
         status: "DELIVERING",

@@ -35,7 +35,17 @@ export async function dispatchTelegramNotification(
       return { queued: false, confirmed: false }
     }
     if (state === "completed") {
-      return { queued: false, confirmed: true }
+      const existingData = existing.data as {
+        stateKey?: unknown
+        deliveryId?: unknown
+      }
+      if (
+        existingData.stateKey === payload.stateKey &&
+        existingData.deliveryId === payload.deliveryId
+      ) {
+        return { queued: false, confirmed: true }
+      }
+      await existing.remove()
     }
     if (state === "failed") await existing.remove()
   }

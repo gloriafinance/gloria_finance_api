@@ -135,6 +135,15 @@ export class TelegramAssistanceJob implements IJob {
     try {
       await this.process(session)
     } catch (error) {
+      if (error instanceof TelegramPostGenerationError) {
+        this.logger.error("telegram.assistance.post_generation_failed", {
+          ...telegramLogContext(session),
+          error: logErrorMessage(error.cause),
+          stateRecovery: "notification_only",
+          generationRetry: false,
+        })
+        throw error
+      }
       if (error instanceof TelegramNotificationDeliveryError) throw error.cause
       const terminalError = await this.handleProcessingFailure(session, error)
       throw terminalError
@@ -273,7 +282,8 @@ export class TelegramAssistanceJob implements IJob {
             session,
             result,
             conceptOptions,
-            text
+            text,
+            state.kind === "SUCCESS" ? state.pendingOperation : undefined
           )
           return
         }
@@ -402,21 +412,26 @@ export class TelegramAssistanceJob implements IJob {
       financialConceptId: result.financialConcept?.financialConceptId ?? null,
       durationMs,
     })
+    const manualConceptSelectionRequired =
+      this.isManualConceptSelectionRequired(result)
+    const pendingOperation = manualConceptSelectionRequired
+      ? this.buildPendingConceptOperation(session, result, conceptOptions)
+      : undefined
     const state: TelegramAssistanceSuccessState = {
       version: 4,
       kind: "SUCCESS",
       generationStatus: "COMPLETED",
       result,
       financialConcepts,
+      ...(pendingOperation ? { pendingOperation } : {}),
       notification: {
         ...this.buildNotification(
           session,
-          this.isManualConceptSelectionRequired(result)
+          manualConceptSelectionRequired
             ? this.manualConceptPromptMessage(session, result, text)
             : this.resultMessage(session, result, financialConcepts),
-          this.isManualConceptSelectionRequired(result)
-            ? "MANUAL_CONCEPT_PROMPT"
-            : "MESSAGE"
+          manualConceptSelectionRequired ? "MANUAL_CONCEPT_PROMPT" : "MESSAGE",
+          result.requestId
         ),
       },
     }
@@ -426,12 +441,13 @@ export class TelegramAssistanceJob implements IJob {
       status: result.status,
     })
 
-    if (this.isManualConceptSelectionRequired(result)) {
+    if (manualConceptSelectionRequired) {
       await this.handleManualConceptSelection(
         session,
         result,
         conceptOptions,
-        text
+        text,
+        pendingOperation
       )
       return
     }
@@ -469,7 +485,8 @@ export class TelegramAssistanceJob implements IJob {
   private buildNotification(
     session: TelegramAssistanceJobData,
     message: string,
-    deliveryType: "MESSAGE" | "MANUAL_CONCEPT_PROMPT" = "MESSAGE"
+    deliveryType: "MESSAGE" | "MANUAL_CONCEPT_PROMPT" = "MESSAGE",
+    deliveryId = session.requestId
   ): TelegramNotification {
     return {
       status: "PENDING",
@@ -482,6 +499,7 @@ export class TelegramAssistanceJob implements IJob {
       action: session.action,
       sessionId: session.sessionId,
       correlationId: session.correlationId,
+      deliveryId,
       lang: session.lang,
       deliveryType,
       message,
@@ -657,7 +675,18 @@ export class TelegramAssistanceJob implements IJob {
       this.logger.error("telegram.assistance.failure_state_persist_failed", {
         ...telegramLogContext(session),
         error: logErrorMessage(cacheError),
+        statePersisted: false,
+        notificationRecovery: "unavailable",
+        recoveryGuaranteed: false,
+        originalRetryable: retryable,
+        originalErrorCode:
+          normalized instanceof GloriaAssistanceError
+            ? normalized.assistanceCode
+            : undefined,
       })
+      if (!retryable || finalAttempt) {
+        return new TelegramUnrecoverableError(normalized)
+      }
       return normalized
     }
 
@@ -695,7 +724,9 @@ export class TelegramAssistanceJob implements IJob {
       })
     }
 
-    if (!retryable) return new TelegramUnrecoverableError(normalized)
+    if (!retryable || finalAttempt) {
+      return new TelegramUnrecoverableError(normalized)
+    }
     return normalized
   }
 
@@ -727,42 +758,47 @@ export class TelegramAssistanceJob implements IJob {
     session: TelegramSession,
     result: GloriaAssistanceResponse,
     options: TelegramOption[],
-    text: ReturnType<typeof telegramFlowText>
+    text: ReturnType<typeof telegramFlowText>,
+    persistedOperation?: TelegramPendingOperation
   ): Promise<void> {
     const context = telegramLogContext(session)
-    const now = Date.now()
-    const pendingOperation: TelegramPendingOperation = {
-      sessionId: session.sessionId,
-      requestId: result.requestId,
-      operationType: session.action,
-      churchId: session.churchId,
-      userId: session.userId,
-      chatId: session.chatId,
-      telegramUserId: session.telegramUserId,
-      memberId: session.memberId,
-      costCenterId: session.data.costCenterId!,
-      availabilityAccountId: session.data.availabilityAccountId!,
-      description: session.data.description!.trim(),
-      attachments: session.data.attachments,
-      assistanceResponse: result,
-      options,
-      status: "PENDING",
-      revision: 0,
-      page: 0,
-      createdAt: now,
-      expiresAt: now + RESULT_TTL_SECONDS * 1000,
-    }
+    const pendingOperation =
+      persistedOperation ??
+      this.buildPendingConceptOperation(session, result, options)
 
-    const created = await this.deps.pendingOperations.create(pendingOperation)
-    const activeOp = created
-      ? pendingOperation
-      : ((await this.deps.pendingOperations.get(session.sessionId)) ??
-        pendingOperation)
+    let created: boolean
+    let existing: TelegramPendingOperation | undefined
+    try {
+      created = await this.deps.pendingOperations.create(pendingOperation)
+      if (!created) {
+        existing = await this.deps.pendingOperations.get(session.sessionId)
+      }
+    } catch (cause) {
+      throw new TelegramPostGenerationError(cause)
+    }
+    if (!created && !existing) {
+      throw new TelegramPostGenerationError(
+        new Error("Telegram pending operation was not available after creation")
+      )
+    }
+    const activeOp = created ? pendingOperation : existing!
 
     if (activeOp.status === "RESOLVED" || activeOp.status === "CANCELLED") {
       this.logger.info("telegram.assistance.pending_already_handled", {
         ...context,
         status: activeOp.status,
+      })
+      return
+    }
+    if (activeOp.expiresAt <= Date.now()) {
+      await markTelegramNotificationStatus(
+        this.deps.cache,
+        this.resultKey(session),
+        "SUPPRESSED"
+      )
+      this.logger.warn("telegram.assistance.manual_prompt_suppressed", {
+        ...context,
+        reason: "pending_operation_expired",
       })
       return
     }
@@ -800,7 +836,36 @@ export class TelegramAssistanceJob implements IJob {
         "DELIVERED"
       )
     } catch (cause) {
-      throw new TelegramNotificationDeliveryError(cause)
+      throw new TelegramPostGenerationError(cause)
+    }
+  }
+
+  private buildPendingConceptOperation(
+    session: TelegramSession,
+    result: GloriaAssistanceResponse,
+    options: TelegramOption[]
+  ): TelegramPendingOperation {
+    const now = Date.now()
+    return {
+      sessionId: session.sessionId,
+      requestId: result.requestId,
+      operationType: session.action,
+      churchId: session.churchId,
+      userId: session.userId,
+      chatId: session.chatId,
+      telegramUserId: session.telegramUserId,
+      memberId: session.memberId,
+      costCenterId: session.data.costCenterId!,
+      availabilityAccountId: session.data.availabilityAccountId!,
+      description: session.data.description!.trim(),
+      attachments: session.data.attachments,
+      assistanceResponse: result,
+      options,
+      status: "PENDING",
+      revision: 0,
+      page: 0,
+      createdAt: now,
+      expiresAt: now + RESULT_TTL_SECONDS * 1000,
     }
   }
 
@@ -892,6 +957,19 @@ class TelegramNotificationDeliveryError extends Error {
     super("Telegram notification delivery failed")
     this.name = "TelegramNotificationDeliveryError"
     this.cause = cause
+  }
+}
+
+class TelegramPostGenerationError extends UnrecoverableError {
+  override readonly cause: Error
+
+  constructor(cause: unknown) {
+    const normalized =
+      cause instanceof Error ? cause : new Error(logErrorMessage(cause))
+    super(normalized.message)
+    this.name = "UnrecoverableError"
+    Object.setPrototypeOf(this, new.target.prototype)
+    this.cause = normalized
   }
 }
 

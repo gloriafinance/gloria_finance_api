@@ -15,7 +15,6 @@
     "format:check": "prettier --check \"src/**/*.ts\"",
     "copy-static-assets": "bun src/copyStaticAssets.ts",
     "jwt:create": "bun run scripts/setup-signing-private-jwt.ts",
-    "migrate:telegram-assistance-state": "bun scripts/migrate-telegram-assistance-state-v3.ts",
     "docs:generate": "bun scripts/generate-openapi.ts",
     "docs:check": "bun scripts/generate-openapi.ts --check"
   },

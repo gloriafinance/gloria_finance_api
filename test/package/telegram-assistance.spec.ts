@@ -1,4 +1,5 @@
 import { describe, expect, it, jest } from "bun:test"
+import { UnrecoverableError } from "bullmq"
 import type Redis from "ioredis"
 import {
   TelegramAssistanceJob,
@@ -62,6 +63,7 @@ const cachedSuccess = JSON.stringify({
     action: "PURCHASE",
     sessionId: "session-1",
     correlationId: "session-1",
+    deliveryId: "assistance-1",
     lang: "es",
     deliveryType: "MESSAGE",
     message:
@@ -106,6 +108,8 @@ function fixture(
     cached?: string | null
     concepts?: typeof defaultConcepts
     notify?: TelegramAssistanceDependencies["notify"]
+    cacheWriteError?: Error
+    pendingOperationError?: Error
   } = {}
 ) {
   const messages: string[] = []
@@ -124,6 +128,7 @@ function fixture(
   const cache = {
     get: jest.fn(async () => cachedValue),
     set: jest.fn(async (_key: string, value: string) => {
+      if (options.cacheWriteError) throw options.cacheWriteError
       cachedValue = value
       return "OK"
     }),
@@ -131,7 +136,10 @@ function fixture(
   const isFinalAttempt = jest.fn(async () => false)
   const can = jest.fn(async () => options.allowed ?? true)
 
-  const createPendingOperation = jest.fn(async () => true)
+  const createPendingOperation = jest.fn(async () => {
+    if (options.pendingOperationError) throw options.pendingOperationError
+    return true
+  })
   const getPendingOperation = jest.fn(async () => undefined)
   const sendOptions = jest.fn(async (_chatId: string, message: string) => {
     messages.push(message)
@@ -521,12 +529,43 @@ describe("TelegramAssistanceJob", () => {
       })
     )
 
-    await expect(f.job.handle(session())).rejects.toMatchObject({
-      name: "UnrecoverableError",
-    })
+    await expect(f.job.handle(session())).rejects.toBeInstanceOf(
+      UnrecoverableError
+    )
     expect(f.generate).toHaveBeenCalledTimes(1)
     expect(f.messages.at(-1)).toContain("No fue posible interpretar")
     expect(f.messages.at(-1)).toContain("Referencia: session-1")
+  })
+
+  it("keeps a definitive failure unrecoverable when Redis cannot persist it", async () => {
+    const f = fixture({ cacheWriteError: new Error("Redis unavailable") })
+    f.generate.mockRejectedValueOnce(
+      new GloriaAssistanceError({
+        message: "invalid model response",
+        erpRequestId: "erp-request-1",
+        correlationId: "session-1",
+        category: "assistance_error",
+        retryable: false,
+        httpStatus: 502,
+        assistance: {
+          requestId: "assistance-error-no-state",
+          error: {
+            code: "INVALID_MODEL_RESPONSE",
+            message: "invalid model response",
+            field: null,
+            imageIndex: null,
+            retryable: false,
+          },
+        },
+      })
+    )
+
+    await expect(f.job.handle(session())).rejects.toMatchObject({
+      name: "UnrecoverableError",
+      assistanceCode: "INVALID_MODEL_RESPONSE",
+      correlationId: "session-1",
+    })
+    expect(f.generate).toHaveBeenCalledTimes(1)
   })
 
   it("persists a terminal failure before a notification enqueue failure", async () => {
@@ -616,6 +655,29 @@ describe("TelegramAssistanceJob", () => {
     )
     expect(f.generate).not.toHaveBeenCalled()
     expect(JSON.parse((await f.cache.get(RESULT_KEY))!).kind).toBe("SUCCESS")
+  })
+
+  it("keeps SUCCESS recoverable when pending-operation creation fails after persistence", async () => {
+    const f = fixture({
+      pendingOperationError: new Error("Redis pending operation unavailable"),
+    })
+    f.generate.mockResolvedValueOnce({
+      ...assistanceResult,
+      financialConcept: {
+        financialConceptId: null,
+        status: "UNDEFINED",
+      },
+    })
+
+    await expect(f.job.handle(session())).rejects.toMatchObject({
+      name: "UnrecoverableError",
+    })
+    expect(f.generate).toHaveBeenCalledTimes(1)
+    const stored = JSON.parse((await f.cache.get(RESULT_KEY))!)
+    expect(stored.kind).toBe("SUCCESS")
+    expect(stored.pendingOperation.options).toEqual([
+      { id: "concept-1", label: "Compra operativa" },
+    ])
   })
 
   it("defers a retryable Assistance failure until BullMQ exhausts attempts", async () => {
