@@ -3,7 +3,6 @@ import { UnrecoverableError } from "bullmq"
 import type { IJob } from "@/package/queue/domain"
 import { Logger } from "@/Shared/adapter"
 import { readRedisConnectionOptions } from "@/Shared/helpers/ReadRedisConnectionOptions.helper"
-import { QueueRegistry } from "@/package/queue/infrastructure/QueueRegistry"
 import { TelegramChatBotService } from "../services/ChatBot.service"
 import { validateGloriaAssistanceResponse } from "../services/GloriaAssistance.client"
 import { buildTelegramAccess } from "../services/TelegramFlow.factory"
@@ -19,7 +18,6 @@ import {
 import {
   markTelegramNotificationStatus,
   parseTelegramAssistanceState,
-  TELEGRAM_ASSISTANCE_STATE_VERSION,
   type TelegramAssistanceCache,
   type ParsedTelegramAssistanceState,
 } from "../services/TelegramAssistanceState"
@@ -28,13 +26,6 @@ import type { TelegramPendingOperation } from "../types/TelegramPendingOperation
 
 export const TELEGRAM_ASSISTANCE_NOTIFICATION_JOB =
   "TelegramAssistanceNotificationJob"
-const TELEGRAM_ASSISTANCE_STATE_KEY_PREFIX = "telegram:assistance:state:v4"
-const RECOVERY_KIND = "RECOVER_PENDING"
-const DELIVERING_LEASE_MS = 60_000
-
-type TelegramAssistanceNotificationCache = TelegramAssistanceCache & {
-  scan?: Redis["scan"]
-}
 
 export class TelegramAssistanceNotificationJob
   extends TelegramChatBotService
@@ -44,7 +35,7 @@ export class TelegramAssistanceNotificationJob
   private readonly pendingOperations?: TelegramPendingOperationStore
 
   constructor(
-    private readonly cache: TelegramAssistanceNotificationCache = new Redis({
+    private readonly cache: TelegramAssistanceCache = new Redis({
       ...readRedisConnectionOptions(),
       maxRetriesPerRequest: 1,
     }),
@@ -59,10 +50,6 @@ export class TelegramAssistanceNotificationJob
   }
 
   async handle(args: unknown): Promise<void> {
-    if (isRecoveryPayload(args)) {
-      await this.recoverPendingNotifications()
-      return
-    }
     if (!isTelegramAssistanceNotificationPayload(args)) {
       throw new UnrecoverableError(
         "Invalid Telegram Assistance notification payload"
@@ -96,12 +83,12 @@ export class TelegramAssistanceNotificationJob
       state.notification.status === "SUPPRESSED"
     )
       return
-    if (!canDeliverTelegramAssistanceNotification(state)) {
+    if (state.notification.status !== "PENDING") {
       this.logger.warn("telegram.assistance.notification_skipped", {
         sessionId: state.notification.sessionId,
         correlationId: state.notification.correlationId,
         stateKey: args.stateKey,
-        generationStatus: state.generationStatus,
+        status: state.notification.status,
       })
       return
     }
@@ -129,17 +116,6 @@ export class TelegramAssistanceNotificationJob
         reason: "permission_revoked",
       })
       return
-    }
-
-    const markedDelivering = await markTelegramNotificationStatus(
-      this.cache,
-      args.stateKey,
-      "DELIVERING"
-    )
-    if (!markedDelivering) {
-      throw new Error(
-        "Telegram Assistance notification state could not be updated"
-      )
     }
 
     if (state.notification.deliveryType === "MANUAL_CONCEPT_PROMPT") {
@@ -268,99 +244,6 @@ export class TelegramAssistanceNotificationJob
       throw new Error("Telegram pending operation identity does not match")
     }
   }
-
-  private async recoverPendingNotifications(): Promise<void> {
-    const scan = this.cache.scan
-    if (!scan) return
-
-    const queue = QueueRegistry.getInstance().getQueue(
-      TELEGRAM_ASSISTANCE_NOTIFICATION_JOB
-    )
-    if (!queue)
-      throw new Error("Telegram Assistance notification queue unavailable")
-
-    let cursor = "0"
-    do {
-      const [nextCursor, keys] = await this.cache.scan!(
-        cursor,
-        "MATCH",
-        `${TELEGRAM_ASSISTANCE_STATE_KEY_PREFIX}:*`,
-        "COUNT",
-        "100"
-      )
-      cursor = nextCursor
-      for (const stateKey of keys) {
-        const raw = await this.cache.get(stateKey)
-        if (!raw) continue
-        let parsed: unknown
-        try {
-          parsed = JSON.parse(raw)
-        } catch {
-          continue
-        }
-        const state = parseTelegramAssistanceState(parsed)
-        if (!state || state.version !== TELEGRAM_ASSISTANCE_STATE_VERSION) {
-          continue
-        }
-        if (!canDeliverTelegramAssistanceNotification(state)) continue
-        if (!isNotificationPendingRecovery(state)) continue
-        await this.enqueue(stateKey, state)
-      }
-    } while (cursor !== "0")
-  }
-
-  private async enqueue(
-    stateKey: string,
-    state: Extract<ParsedTelegramAssistanceState, { version: 4 }>
-  ): Promise<void> {
-    if (state.version !== TELEGRAM_ASSISTANCE_STATE_VERSION) return
-    const queue = QueueRegistry.getInstance().getQueue(
-      TELEGRAM_ASSISTANCE_NOTIFICATION_JOB
-    )
-    if (!queue)
-      throw new Error("Telegram Assistance notification queue unavailable")
-
-    const payload: TelegramAssistanceNotificationPayload = {
-      ...state.notification,
-      stateKey,
-    }
-    const jobId = buildTelegramAssistanceNotificationJobId(
-      state.notification.sessionId
-    )
-    const existing = await queue.getJob(jobId)
-    if (existing) {
-      const currentState = await existing.getState()
-      if (
-        currentState === "waiting" ||
-        currentState === "active" ||
-        currentState === "delayed" ||
-        currentState === "prioritized"
-      ) {
-        return
-      }
-      if (currentState === "completed") {
-        const existingData = existing.data as {
-          stateKey?: unknown
-          deliveryId?: unknown
-        }
-        if (
-          existingData.stateKey === stateKey &&
-          existingData.deliveryId === state.notification.deliveryId
-        ) {
-          return
-        }
-        await existing.remove()
-      }
-      if (currentState === "failed") await existing.remove()
-    }
-    await queue.add(TELEGRAM_ASSISTANCE_NOTIFICATION_JOB, payload, {
-      jobId,
-      attempts: 3,
-      backoff: { type: "exponential", delay: 5000 },
-      removeOnComplete: { age: 172800 },
-      removeOnFail: { age: 604800 },
-    })
-  }
 }
 
 export type TelegramAssistanceNotificationPayload = {
@@ -383,33 +266,6 @@ export function buildTelegramAssistanceNotificationJobId(
   sessionId: string
 ): string {
   return `telegram-notification-${sessionId}`
-}
-
-function isRecoveryPayload(value: unknown): boolean {
-  return (
-    value === undefined ||
-    value === null ||
-    (isRecord(value) && value.kind === RECOVERY_KIND) ||
-    (isRecord(value) && Object.keys(value).length === 0)
-  )
-}
-
-function isNotificationPendingRecovery(
-  state: Extract<ParsedTelegramAssistanceState, { version: 4 }>
-): boolean {
-  return (
-    state.notification.status === "PENDING" ||
-    (state.notification.status === "DELIVERING" &&
-      Date.now() - state.notification.updatedAt >= DELIVERING_LEASE_MS)
-  )
-}
-
-export function canDeliverTelegramAssistanceNotification(
-  state: Extract<ParsedTelegramAssistanceState, { version: 4 }>
-): boolean {
-  return state.kind === "SUCCESS"
-    ? state.generationStatus === "COMPLETED"
-    : state.generationStatus === "TERMINAL"
 }
 
 function isTelegramAssistanceNotificationPayload(

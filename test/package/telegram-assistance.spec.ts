@@ -45,7 +45,6 @@ const assistanceResult: GloriaAssistanceResponse = {
 const cachedSuccess = JSON.stringify({
   version: 4,
   kind: "SUCCESS",
-  generationStatus: "COMPLETED",
   result: assistanceResult,
   financialConcepts: [
     {
@@ -109,7 +108,6 @@ function fixture(
     concepts?: typeof defaultConcepts
     notify?: TelegramAssistanceDependencies["notify"]
     cacheWriteError?: Error
-    pendingOperationError?: Error
   } = {}
 ) {
   const messages: string[] = []
@@ -136,10 +134,7 @@ function fixture(
   const isFinalAttempt = jest.fn(async () => false)
   const can = jest.fn(async () => options.allowed ?? true)
 
-  const createPendingOperation = jest.fn(async () => {
-    if (options.pendingOperationError) throw options.pendingOperationError
-    return true
-  })
+  const createPendingOperation = jest.fn(async () => true)
   const getPendingOperation = jest.fn(async () => undefined)
   const sendOptions = jest.fn(async (_chatId: string, message: string) => {
     messages.push(message)
@@ -149,6 +144,12 @@ function fixture(
       messages.push(message)
     }
   )
+  const notify =
+    options.notify ??
+    jest.fn(async (payload: { message: string }) => {
+      messages.push(payload.message)
+      return { queued: false, confirmed: true }
+    })
 
   const deps = {
     bot: {
@@ -170,7 +171,7 @@ function fixture(
     assistance: { generate },
     cache: cache as unknown as Pick<Redis, "get" | "set">,
     isFinalAttempt,
-    notify: options.notify,
+    notify,
     pendingOperations: {
       get: getPendingOperation,
       create: createPendingOperation,
@@ -197,6 +198,7 @@ function fixture(
     getPendingOperation,
     sendOptions,
     sendTelegramMessage,
+    notify,
   }
 }
 
@@ -273,8 +275,11 @@ describe("TelegramAssistanceJob", () => {
 
     await f.job.handle(session())
 
-    expect(f.createPendingOperation).toHaveBeenCalledTimes(1)
-    expect(f.sendOptions).toHaveBeenCalledTimes(1)
+    expect(f.createPendingOperation).not.toHaveBeenCalled()
+    expect(f.sendOptions).not.toHaveBeenCalled()
+    expect(
+      JSON.parse((await f.cache.get(RESULT_KEY))!).pendingOperation
+    ).toEqual(expect.objectContaining({ status: "PENDING" }))
     expect(JSON.parse((await f.cache.get(RESULT_KEY))!).notification).toEqual(
       expect.objectContaining({
         deliveryType: "MANUAL_CONCEPT_PROMPT",
@@ -494,14 +499,18 @@ describe("TelegramAssistanceJob", () => {
     f.isFinalAttempt.mockResolvedValueOnce(true)
 
     await expect(f.job.handle(session())).rejects.toThrow("Assistance down")
-    expect(f.messages).toHaveLength(0)
+    expect(f.can).toHaveBeenCalledTimes(1)
+    expect(f.messages).toHaveLength(1)
   })
 
   it("rethrows the original error when the failure notification itself fails", async () => {
-    const f = fixture()
+    const f = fixture({
+      notify: jest.fn(async () => {
+        throw new Error("Telegram down")
+      }),
+    })
     f.generate.mockRejectedValueOnce(new Error("Assistance down"))
     f.isFinalAttempt.mockResolvedValueOnce(true)
-    f.sendTelegramMessage.mockRejectedValueOnce(new Error("Telegram down"))
 
     await expect(f.job.handle(session())).rejects.toThrow("Assistance down")
   })
@@ -598,7 +607,6 @@ describe("TelegramAssistanceJob", () => {
       name: "UnrecoverableError",
     })
     const stored = JSON.parse((await f.cache.get(RESULT_KEY))!)
-    expect(stored.generationStatus).toBe("TERMINAL")
     expect(stored.retryable).toBe(false)
     expect(stored.notification.status).toBe("PENDING")
 
@@ -636,9 +644,7 @@ describe("TelegramAssistanceJob", () => {
     await expect(f.job.handle(session())).rejects.toMatchObject({
       assistanceCode: "AI_PROVIDER_UNAVAILABLE",
     })
-    expect(JSON.parse((await f.cache.get(RESULT_KEY))!).generationStatus).toBe(
-      "TERMINAL"
-    )
+    expect(JSON.parse((await f.cache.get(RESULT_KEY))!).kind).toBe("FAILURE")
     f.generate.mockClear()
     await f.job.handle(session())
     expect(f.generate).not.toHaveBeenCalled()
@@ -657,15 +663,17 @@ describe("TelegramAssistanceJob", () => {
     expect(JSON.parse((await f.cache.get(RESULT_KEY))!).kind).toBe("SUCCESS")
   })
 
-  it("keeps SUCCESS recoverable when pending-operation creation fails after persistence", async () => {
+  it("keeps SUCCESS when notification dispatch fails after persistence", async () => {
     const f = fixture({
-      pendingOperationError: new Error("Redis pending operation unavailable"),
+      notify: jest.fn(async () => {
+        throw new Error("notification queue unavailable")
+      }),
     })
     f.generate.mockResolvedValueOnce({
       ...assistanceResult,
       financialConcept: {
-        financialConceptId: null,
-        status: "UNDEFINED",
+        financialConceptId: "concept-1",
+        status: "MATCHED",
       },
     })
 
@@ -675,9 +683,7 @@ describe("TelegramAssistanceJob", () => {
     expect(f.generate).toHaveBeenCalledTimes(1)
     const stored = JSON.parse((await f.cache.get(RESULT_KEY))!)
     expect(stored.kind).toBe("SUCCESS")
-    expect(stored.pendingOperation.options).toEqual([
-      { id: "concept-1", label: "Compra operativa" },
-    ])
+    expect(stored.notification.status).toBe("PENDING")
   })
 
   it("defers a retryable Assistance failure until BullMQ exhausts attempts", async () => {

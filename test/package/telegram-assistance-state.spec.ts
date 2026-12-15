@@ -29,7 +29,6 @@ describe("TelegramAssistanceState", () => {
       parseTelegramAssistanceState({
         version: 4,
         kind: "SUCCESS",
-        generationStatus: "COMPLETED",
         result,
         financialConcepts: [],
         notification,
@@ -37,7 +36,6 @@ describe("TelegramAssistanceState", () => {
     ).toEqual({
       version: 4,
       kind: "SUCCESS",
-      generationStatus: "COMPLETED",
       result,
       financialConcepts: [],
       notification,
@@ -54,11 +52,23 @@ describe("TelegramAssistanceState", () => {
     ).toBeUndefined()
   })
 
+  it("rejects removed generation state fields from the v4 contract", () => {
+    expect(
+      parseTelegramAssistanceState({
+        version: 4,
+        kind: "SUCCESS",
+        generationStatus: "COMPLETED",
+        result: {},
+        financialConcepts: [],
+        notification,
+      })
+    ).toBeUndefined()
+  })
+
   it("parses failure metadata and rejects invalid optional fields", () => {
     const state = parseTelegramAssistanceState({
       version: 4,
       kind: "FAILURE",
-      generationStatus: "RETRYABLE",
       failureCategory: "timeout",
       retryable: true,
       requestId: "erp-request-1",
@@ -72,7 +82,6 @@ describe("TelegramAssistanceState", () => {
     expect(state).toEqual({
       version: 4,
       kind: "FAILURE",
-      generationStatus: "RETRYABLE",
       failureCategory: "timeout",
       retryable: true,
       requestId: "erp-request-1",
@@ -87,7 +96,6 @@ describe("TelegramAssistanceState", () => {
       parseTelegramAssistanceState({
         version: 4,
         kind: "FAILURE",
-        generationStatus: "TERMINAL",
         failureCategory: "timeout",
         retryable: true,
         requestId: "erp-request-1",
@@ -102,7 +110,6 @@ describe("TelegramAssistanceState", () => {
     let stored = JSON.stringify({
       version: 4,
       kind: "FAILURE",
-      generationStatus: "TERMINAL",
       failureCategory: "document",
       retryable: false,
       requestId: "erp-request-1",

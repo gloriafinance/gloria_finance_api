@@ -8,8 +8,7 @@ import type { TelegramPendingOperation } from "../types/TelegramPendingOperation
 
 export const TELEGRAM_ASSISTANCE_STATE_VERSION = 4
 
-export type TelegramNotificationStatus =
-  "PENDING" | "DELIVERING" | "DELIVERED" | "SUPPRESSED"
+export type TelegramNotificationStatus = "PENDING" | "DELIVERED" | "SUPPRESSED"
 
 export type TelegramNotificationDeliveryType =
   "MESSAGE" | "MANUAL_CONCEPT_PROMPT"
@@ -38,7 +37,6 @@ export type TelegramAssistanceFailureCategory =
 export type TelegramAssistanceSuccessState = {
   version: 4
   kind: "SUCCESS"
-  generationStatus: "COMPLETED"
   result: GloriaAssistanceResponse
   financialConcepts: GloriaAssistanceFinancialConcept[]
   pendingOperation?: TelegramPendingOperation
@@ -48,7 +46,6 @@ export type TelegramAssistanceSuccessState = {
 export type TelegramAssistanceFailureState = {
   version: 4
   kind: "FAILURE"
-  generationStatus: "RETRYABLE" | "TERMINAL"
   failureCategory: TelegramAssistanceFailureCategory
   /** Evidence copied from the provider envelope; not the execution decision. */
   retryable: boolean
@@ -119,7 +116,7 @@ function parseSuccessState(
   value: VersionedRecord
 ): ParsedTelegramAssistanceSuccessState | undefined {
   if (value.kind !== "SUCCESS" || !("result" in value)) return undefined
-  if (value.generationStatus !== "COMPLETED") return undefined
+  if ("generationStatus" in value) return undefined
 
   const notification = parseNotification(value.notification)
   const financialConcepts = value.financialConcepts
@@ -144,7 +141,6 @@ function parseSuccessState(
   return {
     version: TELEGRAM_ASSISTANCE_STATE_VERSION,
     kind: "SUCCESS",
-    generationStatus: "COMPLETED",
     result: value.result,
     financialConcepts,
     ...(pendingOperation !== undefined ? { pendingOperation } : {}),
@@ -156,9 +152,9 @@ function parseFailureState(
   value: VersionedRecord
 ): TelegramAssistanceFailureState | undefined {
   if (value.kind !== "FAILURE") return undefined
+  if ("generationStatus" in value) return undefined
 
   const failureCategory = value.failureCategory
-  const generationStatus = value.generationStatus
   const retryable = value.retryable
   const requestId = value.requestId
   const correlationId = value.correlationId
@@ -169,7 +165,6 @@ function parseFailureState(
 
   if (
     !isFailureCategory(failureCategory) ||
-    (generationStatus !== "RETRYABLE" && generationStatus !== "TERMINAL") ||
     typeof retryable !== "boolean" ||
     !isNonEmptyString(requestId) ||
     !isNonEmptyString(correlationId) ||
@@ -184,7 +179,6 @@ function parseFailureState(
   return {
     version: TELEGRAM_ASSISTANCE_STATE_VERSION,
     kind: "FAILURE",
-    generationStatus,
     failureCategory,
     retryable,
     requestId,
@@ -291,12 +285,7 @@ function isOptionalHttpStatus(value: unknown): value is number | undefined {
 function isNotificationStatus(
   value: unknown
 ): value is TelegramNotificationStatus {
-  return (
-    value === "PENDING" ||
-    value === "DELIVERING" ||
-    value === "DELIVERED" ||
-    value === "SUPPRESSED"
-  )
+  return value === "PENDING" || value === "DELIVERED" || value === "SUPPRESSED"
 }
 
 function isNotificationDeliveryType(

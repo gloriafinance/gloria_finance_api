@@ -64,10 +64,6 @@ export const Queues = (): IListQueue[] => [
     name: TelegramAssistanceNotificationJob.name,
     useClass: TelegramAssistanceNotificationJob,
     delay: 4,
-    scheduler: {
-      pattern: "*/1 * * * *",
-      tz: "UTC",
-    },
   },
   {
     name: TELEGRAM_ASSISTANCE_JOB,
