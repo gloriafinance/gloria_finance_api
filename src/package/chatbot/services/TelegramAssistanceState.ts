@@ -6,10 +6,12 @@ import type {
 import type { TelegramAction, TelegramActor } from "../types/TelegramFlow.type"
 
 export const TELEGRAM_ASSISTANCE_STATE_VERSION = 4
-export const TELEGRAM_ASSISTANCE_LEGACY_STATE_VERSION = 3
 
 export type TelegramNotificationStatus =
   "PENDING" | "DELIVERING" | "DELIVERED" | "SUPPRESSED"
+
+export type TelegramNotificationDeliveryType =
+  "MESSAGE" | "MANUAL_CONCEPT_PROMPT"
 
 export type TelegramNotificationTarget = Pick<
   TelegramActor,
@@ -18,6 +20,8 @@ export type TelegramNotificationTarget = Pick<
   action: TelegramAction
   sessionId: string
   correlationId: string
+  lang: string
+  deliveryType: TelegramNotificationDeliveryType
   message: string
 }
 
@@ -56,55 +60,23 @@ export type TelegramAssistanceFailureState = {
 export type TelegramAssistanceState =
   TelegramAssistanceSuccessState | TelegramAssistanceFailureState
 
-type ParsedTelegramAssistanceSuccessState = Omit<
+export type ParsedTelegramAssistanceSuccessState = Omit<
   TelegramAssistanceSuccessState,
   "result"
 > & {
   result: unknown
 }
 
-export type LegacyTelegramAssistanceState =
-  | {
-      version: 3
-      kind: "SUCCESS"
-      result: unknown
-      notification: LegacyTelegramNotification
-    }
-  | ({
-      version: 3
-      kind: "FAILURE"
-      failureCategory: TelegramAssistanceFailureCategory
-      retryable: boolean
-      requestId: string
-      correlationId: string
-      assistanceRequestId?: string
-      httpStatus?: number
-      errorCode?: string
-      notification: LegacyTelegramNotification
-    } & Record<string, unknown>)
-
-type LegacyTelegramNotification = {
-  status: TelegramNotificationStatus
-  updatedAt: number
-}
-
 export type ParsedTelegramAssistanceState =
-  | ParsedTelegramAssistanceSuccessState
-  | TelegramAssistanceFailureState
-  | LegacyTelegramAssistanceState
+  ParsedTelegramAssistanceSuccessState | TelegramAssistanceFailureState
 
-export type TelegramAssistanceCache = Pick<Redis, "get" | "set"> & {
-  del?: Redis["del"]
-}
+export type TelegramAssistanceCache = Pick<Redis, "get" | "set">
 
 export function parseTelegramAssistanceState(
   value: unknown
 ): ParsedTelegramAssistanceState | undefined {
   if (!isRecord(value)) return undefined
 
-  if (value.version === TELEGRAM_ASSISTANCE_LEGACY_STATE_VERSION) {
-    return parseLegacyState(value)
-  }
   if (!isVersionedRecord(value)) return undefined
 
   if (value.kind === "SUCCESS") return parseSuccessState(value)
@@ -131,14 +103,10 @@ export async function markTelegramNotificationStatus(
   const state = parseTelegramAssistanceState(parsed)
   if (!state) return false
 
-  if (state.version === TELEGRAM_ASSISTANCE_LEGACY_STATE_VERSION) {
-    state.notification = { status, updatedAt: Date.now() }
-  } else {
-    state.notification = {
-      ...state.notification,
-      status,
-      updatedAt: Date.now(),
-    }
+  state.notification = {
+    ...state.notification,
+    status,
+    updatedAt: Date.now(),
   }
   await cache.set(key, JSON.stringify(state), "EX", 172800)
   return true
@@ -227,6 +195,8 @@ function parseNotification(value: unknown): TelegramNotification | undefined {
   const action = value.action
   const sessionId = value.sessionId
   const correlationId = value.correlationId
+  const lang = value.lang
+  const deliveryType = value.deliveryType
   const message = value.message
   if (
     !isNonEmptyString(churchId) ||
@@ -237,6 +207,8 @@ function parseNotification(value: unknown): TelegramNotification | undefined {
     !isTelegramAction(action) ||
     !isNonEmptyString(sessionId) ||
     !isNonEmptyString(correlationId) ||
+    !isNonEmptyString(lang) ||
+    !isNotificationDeliveryType(deliveryType) ||
     !isNonEmptyString(message)
   ) {
     return undefined
@@ -253,6 +225,8 @@ function parseNotification(value: unknown): TelegramNotification | undefined {
     action,
     sessionId,
     correlationId,
+    lang,
+    deliveryType,
     message,
   }
 }
@@ -303,10 +277,10 @@ function isNotificationStatus(
   )
 }
 
-function isLegacyNotificationStatus(
+function isNotificationDeliveryType(
   value: unknown
-): value is LegacyTelegramNotification["status"] {
-  return isNotificationStatus(value)
+): value is TelegramNotificationDeliveryType {
+  return value === "MESSAGE" || value === "MANUAL_CONCEPT_PROMPT"
 }
 
 function isFailureCategory(
@@ -338,67 +312,4 @@ function isFinancialConcepts(
           typeof concept.description === "string")
     )
   )
-}
-
-function parseLegacyState(
-  value: Record<string, unknown>
-): LegacyTelegramAssistanceState | undefined {
-  if (value.kind === "SUCCESS") {
-    const notification = parseLegacyNotification(value.notification)
-    return notification && "result" in value
-      ? {
-          version: TELEGRAM_ASSISTANCE_LEGACY_STATE_VERSION,
-          kind: "SUCCESS",
-          result: value.result,
-          notification,
-        }
-      : undefined
-  }
-
-  if (value.kind !== "FAILURE") return undefined
-  const notification = parseLegacyNotification(value.notification)
-  const failureCategory = value.failureCategory
-  const retryable = value.retryable
-  const requestId = value.requestId
-  const correlationId = value.correlationId
-  if (
-    !notification ||
-    !isFailureCategory(failureCategory) ||
-    typeof retryable !== "boolean" ||
-    !isNonEmptyString(requestId) ||
-    !isNonEmptyString(correlationId) ||
-    !isOptionalNonEmptyString(value.assistanceRequestId) ||
-    !isOptionalHttpStatus(value.httpStatus) ||
-    !isOptionalNonEmptyString(value.errorCode)
-  ) {
-    return undefined
-  }
-  return {
-    version: TELEGRAM_ASSISTANCE_LEGACY_STATE_VERSION,
-    kind: "FAILURE",
-    failureCategory,
-    retryable,
-    requestId,
-    correlationId,
-    ...(value.assistanceRequestId !== undefined
-      ? { assistanceRequestId: value.assistanceRequestId }
-      : {}),
-    ...(value.httpStatus !== undefined ? { httpStatus: value.httpStatus } : {}),
-    ...(value.errorCode !== undefined ? { errorCode: value.errorCode } : {}),
-    notification,
-  }
-}
-
-function parseLegacyNotification(
-  value: unknown
-): LegacyTelegramNotification | undefined {
-  if (!isRecord(value)) return undefined
-  if (
-    !isLegacyNotificationStatus(value.status) ||
-    typeof value.updatedAt !== "number" ||
-    !Number.isFinite(value.updatedAt)
-  ) {
-    return undefined
-  }
-  return { status: value.status, updatedAt: value.updatedAt }
 }

@@ -18,16 +18,35 @@ function createCache(initial: unknown) {
 const payload = {
   chatId: "100",
   message: "Resultado",
-  stateKey: "telegram:assistance:state:v3:church:user:session",
+  stateKey: "telegram:assistance:state:v4:church:user:session",
   sessionId: "session-1",
   correlationId: "session-1",
+  lang: "es",
+  deliveryType: "MESSAGE" as const,
 }
 
 const state = {
-  version: 3,
+  version: 4,
   kind: "SUCCESS",
+  generationStatus: "COMPLETED",
   result: {},
-  notification: { status: "PENDING", updatedAt: 0 },
+  financialConcepts: [],
+  notification: {
+    ...{
+      status: "PENDING",
+      updatedAt: 0,
+      churchId: "church-1",
+      userId: "user-1",
+      chatId: "100",
+      telegramUserId: "100",
+      action: "PURCHASE",
+      sessionId: "session-1",
+      correlationId: "correlation-1",
+      lang: "es",
+      deliveryType: "MESSAGE",
+      message: "Resultado",
+    },
+  },
 }
 
 const deferredState = {
@@ -46,6 +65,8 @@ const deferredState = {
     action: "PURCHASE",
     sessionId: "session-1",
     correlationId: "correlation-1",
+    lang: "es",
+    deliveryType: "MESSAGE",
     message: "Resultado diferido",
   },
 }
@@ -53,7 +74,9 @@ const deferredState = {
 describe("TelegramAssistanceNotificationJob", () => {
   it("marks delivery only after Telegram confirms success", async () => {
     const cache = createCache(state)
-    const job = new TelegramAssistanceNotificationJob(cache)
+    const job = new TelegramAssistanceNotificationJob(cache, {
+      can: jest.fn(async () => true),
+    })
     const send = jest
       .spyOn(job, "sendTelegramMessage")
       .mockResolvedValueOnce(undefined)
@@ -66,7 +89,9 @@ describe("TelegramAssistanceNotificationJob", () => {
 
   it("keeps the notification non-delivered after a Telegram failure", async () => {
     const cache = createCache(state)
-    const job = new TelegramAssistanceNotificationJob(cache)
+    const job = new TelegramAssistanceNotificationJob(cache, {
+      can: jest.fn(async () => true),
+    })
     jest
       .spyOn(job, "sendTelegramMessage")
       .mockRejectedValueOnce(new Error("Telegram unavailable"))
@@ -124,6 +149,149 @@ describe("TelegramAssistanceNotificationJob", () => {
           jobId: "telegram-notification-session-1",
           attempts: 3,
         })
+      )
+    } finally {
+      getQueue.mockRestore()
+    }
+  })
+
+  it("does not recover a retryable generation failure while extraction can still retry", async () => {
+    const retryableState = {
+      ...deferredState,
+      kind: "FAILURE",
+      generationStatus: "RETRYABLE",
+      failureCategory: "unavailable",
+      retryable: true,
+      requestId: "erp-request-1",
+      errorCode: "AI_PROVIDER_UNAVAILABLE",
+    }
+    const baseCache = createCache(retryableState)
+    const scan = jest.fn(async () => ["0", [payload.stateKey]] as const)
+    const queue = {
+      getJob: jest.fn(async () => undefined),
+      add: jest.fn(async () => undefined),
+    }
+    const getQueue = jest
+      .spyOn(QueueRegistry.getInstance(), "getQueue")
+      .mockReturnValue(queue as never)
+    try {
+      await new TelegramAssistanceNotificationJob(
+        { ...baseCache, scan },
+        { can: jest.fn(async () => true) }
+      ).handle({})
+
+      expect(queue.add).not.toHaveBeenCalled()
+    } finally {
+      getQueue.mockRestore()
+    }
+  })
+
+  it("reconstructs the manual concept keyboard after prompt delivery retries", async () => {
+    const manualState = {
+      ...deferredState,
+      notification: {
+        ...deferredState.notification,
+        deliveryType: "MANUAL_CONCEPT_PROMPT",
+      },
+    }
+    const cache = createCache(manualState)
+    const pendingOperation = {
+      sessionId: "session-1",
+      requestId: "assistance-1",
+      operationType: "PURCHASE",
+      churchId: "church-1",
+      userId: "user-1",
+      chatId: "100",
+      telegramUserId: "100",
+      costCenterId: "cost-1",
+      availabilityAccountId: "account-1",
+      description: "Compra",
+      attachments: [],
+      assistanceResponse: {
+        requestId: "assistance-1",
+        operationType: "PURCHASE",
+        status: "VALID",
+        purchase: {
+          purchaseDate: null,
+          currency: "BRL",
+          total: "1",
+          tax: "0",
+          items: [{ name: "Item", quantity: "1", price: "1", total: "1" }],
+        },
+        issues: [],
+        financialConcept: {
+          financialConceptId: null,
+          status: "UNDEFINED",
+        },
+      },
+      options: [{ id: "concept-1", label: "Concepto" }],
+      status: "PENDING",
+      revision: 0,
+      page: 0,
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+    }
+    const sendOptions = jest.fn(async () => undefined)
+    const pendingOperations = {
+      get: jest.fn(async () => pendingOperation),
+      create: jest.fn(async () => true),
+      run: jest.fn(),
+    }
+    const job = new TelegramAssistanceNotificationJob(
+      cache,
+      { can: jest.fn(async () => true) },
+      pendingOperations as never
+    )
+    jest.spyOn(job, "sendOptions").mockImplementation(sendOptions)
+
+    await job.handle(payload)
+
+    expect(sendOptions).toHaveBeenCalledWith(
+      "100",
+      expect.stringContaining("Selecciona"),
+      expect.arrayContaining([
+        expect.arrayContaining([
+          expect.objectContaining({
+            callback_data: expect.stringContaining("c:session-1"),
+          }),
+        ]),
+      ])
+    )
+    expect(cache.read().notification.status).toBe("DELIVERED")
+  })
+
+  it("re-enqueues a manual prompt after its notification attempts are exhausted", async () => {
+    const staleManualState = {
+      ...deferredState,
+      notification: {
+        ...deferredState.notification,
+        status: "DELIVERING",
+        updatedAt: Date.now() - 61_000,
+        deliveryType: "MANUAL_CONCEPT_PROMPT",
+      },
+    }
+    const baseCache = createCache(staleManualState)
+    const scan = jest.fn(async () => ["0", [payload.stateKey]] as const)
+    const queue = {
+      getJob: jest.fn(async () => undefined),
+      add: jest.fn(async () => undefined),
+    }
+    const getQueue = jest
+      .spyOn(QueueRegistry.getInstance(), "getQueue")
+      .mockReturnValue(queue as never)
+    try {
+      await new TelegramAssistanceNotificationJob(
+        { ...baseCache, scan },
+        { can: jest.fn(async () => true) }
+      ).handle({})
+
+      expect(queue.add).toHaveBeenCalledWith(
+        "TelegramAssistanceNotificationJob",
+        expect.objectContaining({
+          deliveryType: "MANUAL_CONCEPT_PROMPT",
+          stateKey: payload.stateKey,
+        }),
+        expect.objectContaining({ attempts: 3 })
       )
     } finally {
       getQueue.mockRestore()

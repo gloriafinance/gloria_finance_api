@@ -5,7 +5,17 @@ import { Logger } from "@/Shared/adapter"
 import { readRedisConnectionOptions } from "@/Shared/helpers/ReadRedisConnectionOptions.helper"
 import { QueueRegistry } from "@/package/queue/infrastructure/QueueRegistry"
 import { TelegramChatBotService } from "../services/ChatBot.service"
+import { validateGloriaAssistanceResponse } from "../services/GloriaAssistance.client"
 import { buildTelegramAccess } from "../services/TelegramFlow.factory"
+import {
+  telegramFlowText,
+  telegramManualConceptSelectionMessage,
+} from "../localization/TelegramFlow.localization"
+import {
+  TelegramPendingOperationService,
+  buildPendingConceptKeyboard,
+  type TelegramPendingOperationStore,
+} from "../services/TelegramPendingOperation.service"
 import {
   markTelegramNotificationStatus,
   parseTelegramAssistanceState,
@@ -30,15 +40,21 @@ export class TelegramAssistanceNotificationJob
   implements IJob
 {
   private logger = Logger(TelegramAssistanceNotificationJob.name)
+  private readonly pendingOperations?: TelegramPendingOperationStore
 
   constructor(
     private readonly cache: TelegramAssistanceNotificationCache = new Redis({
       ...readRedisConnectionOptions(),
       maxRetriesPerRequest: 1,
     }),
-    private readonly access: Pick<TelegramAccess, "can"> = buildTelegramAccess()
+    private readonly access: Pick<
+      TelegramAccess,
+      "can"
+    > = buildTelegramAccess(),
+    pendingOperations?: TelegramPendingOperationStore
   ) {
     super()
+    this.pendingOperations = pendingOperations
   }
 
   async handle(args: unknown): Promise<void> {
@@ -80,31 +96,29 @@ export class TelegramAssistanceNotificationJob
     )
       return
 
-    if (state.version === TELEGRAM_ASSISTANCE_STATE_VERSION) {
-      const authorized = await this.access.can(
-        {
-          churchId: state.notification.churchId,
-          userId: state.notification.userId,
-          chatId: state.notification.chatId,
-          telegramUserId: state.notification.telegramUserId,
-          memberId: state.notification.memberId,
-        },
-        state.notification.action
+    const authorized = await this.access.can(
+      {
+        churchId: state.notification.churchId,
+        userId: state.notification.userId,
+        chatId: state.notification.chatId,
+        telegramUserId: state.notification.telegramUserId,
+        memberId: state.notification.memberId,
+      },
+      state.notification.action
+    )
+    if (!authorized) {
+      await markTelegramNotificationStatus(
+        this.cache,
+        args.stateKey,
+        "SUPPRESSED"
       )
-      if (!authorized) {
-        await markTelegramNotificationStatus(
-          this.cache,
-          args.stateKey,
-          "SUPPRESSED"
-        )
-        this.logger.warn("telegram.assistance.notification_suppressed", {
-          sessionId: state.notification.sessionId,
-          correlationId: state.notification.correlationId,
-          stateKey: args.stateKey,
-          reason: "permission_revoked",
-        })
-        return
-      }
+      this.logger.warn("telegram.assistance.notification_suppressed", {
+        sessionId: state.notification.sessionId,
+        correlationId: state.notification.correlationId,
+        stateKey: args.stateKey,
+        reason: "permission_revoked",
+      })
+      return
     }
 
     const markedDelivering = await markTelegramNotificationStatus(
@@ -118,11 +132,15 @@ export class TelegramAssistanceNotificationJob
       )
     }
 
-    const delivery =
-      state.version === TELEGRAM_ASSISTANCE_STATE_VERSION
-        ? state.notification
-        : args
-    await this.sendTelegramMessage(delivery.chatId, delivery.message)
+    if (state.notification.deliveryType === "MANUAL_CONCEPT_PROMPT") {
+      const delivered = await this.sendManualConceptPrompt(state, args.stateKey)
+      if (!delivered) return
+    } else {
+      await this.sendTelegramMessage(
+        state.notification.chatId,
+        state.notification.message
+      )
+    }
 
     const markedDelivered = await markTelegramNotificationStatus(
       this.cache,
@@ -140,6 +158,46 @@ export class TelegramAssistanceNotificationJob
       correlationId: args.correlationId,
       stateKey: args.stateKey,
     })
+  }
+
+  private async sendManualConceptPrompt(
+    state: Extract<ParsedTelegramAssistanceState, { version: 4 }>,
+    stateKey: string
+  ): Promise<boolean> {
+    const notification = state.notification
+    const operation = await (
+      this.pendingOperations ?? TelegramPendingOperationService.getInstance()
+    ).get(notification.sessionId)
+    if (
+      !operation ||
+      operation.status === "RESOLVED" ||
+      operation.status === "CANCELLED"
+    ) {
+      await markTelegramNotificationStatus(this.cache, stateKey, "SUPPRESSED")
+      this.logger.warn("telegram.assistance.manual_prompt_suppressed", {
+        sessionId: notification.sessionId,
+        correlationId: notification.correlationId,
+        reason: "pending_operation_missing",
+      })
+      return false
+    }
+
+    const response = validateGloriaAssistanceResponse(
+      operation.assistanceResponse,
+      operation.options.map((option) => option.id)
+    )
+    let message = telegramManualConceptSelectionMessage(
+      notification.lang,
+      response
+    )
+    const text = telegramFlowText(notification.lang)
+    if (!operation.options.length) message += "\n" + text.empty
+    await this.sendOptions(
+      notification.chatId,
+      message,
+      buildPendingConceptKeyboard(operation, text)
+    )
+    return true
   }
 
   private async recoverPendingNotifications(): Promise<void> {
@@ -229,6 +287,8 @@ export type TelegramAssistanceNotificationPayload = {
   stateKey: string
   sessionId: string
   correlationId: string
+  lang: string
+  deliveryType: "MESSAGE" | "MANUAL_CONCEPT_PROMPT"
   churchId?: string
   userId?: string
   telegramUserId?: string
@@ -254,6 +314,9 @@ function isRecoveryPayload(value: unknown): boolean {
 function isNotificationPendingRecovery(
   state: Extract<ParsedTelegramAssistanceState, { version: 4 }>
 ): boolean {
+  if (state.kind === "FAILURE" && state.generationStatus !== "TERMINAL") {
+    return false
+  }
   return (
     state.notification.status === "PENDING" ||
     (state.notification.status === "DELIVERING" &&
@@ -277,6 +340,10 @@ function isTelegramAssistanceNotificationPayload(
     payload.sessionId.length > 0 &&
     typeof payload.correlationId === "string" &&
     payload.correlationId.length > 0 &&
+    typeof payload.lang === "string" &&
+    payload.lang.length > 0 &&
+    (payload.deliveryType === "MESSAGE" ||
+      payload.deliveryType === "MANUAL_CONCEPT_PROMPT") &&
     (payload.churchId === undefined ||
       (typeof payload.churchId === "string" && payload.churchId.length > 0)) &&
     (payload.userId === undefined ||

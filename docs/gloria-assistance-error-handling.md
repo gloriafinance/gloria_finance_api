@@ -20,13 +20,18 @@ por un problema de Telegram.
 
 ## Entrega recuperable
 
-El envelope v4 persiste el mensaje, destinatario, acción, identificadores de
-iglesia/usuario y `sessionId`/`correlationId` junto con el resultado o fallo.
+El envelope v4 persiste el mensaje, destinatario, acción, locale, tipo de
+entrega, identificadores de iglesia/usuario y `sessionId`/`correlationId`
+junto con el resultado o fallo. Un resultado que requiere clasificación manual
+usa `MANUAL_CONCEPT_PROMPT`; su recuperación carga la operación pendiente y
+reconstruye el teclado, no envía solamente el resumen.
 `TelegramAssistanceNotificationJob` reintenta el envío con tres intentos y
 backoff exponencial. La misma cola tiene un scheduler cada minuto que escanea
 los estados v4 `PENDING` y los `DELIVERING` cuyo lease expiró, y vuelve a
-encolar la entrega. Si el job fallido quedó retenido en BullMQ, se retira antes
-de reencolarlo con el mismo ID `telegram-notification-<sessionId>`.
+encolar la entrega. Solo recupera fallos de generación `TERMINAL`; un estado
+`RETRYABLE` permanece reservado para la siguiente extracción. Si el job fallido
+quedó retenido en BullMQ, se retira antes de reencolarlo con el mismo ID
+`telegram-notification-<sessionId>`.
 
 Antes de entregar una notificación diferida se vuelven a comprobar el usuario,
 la vinculación de Telegram, la iglesia y el permiso de la acción. Si el permiso
@@ -38,21 +43,28 @@ vez. Si Telegram acepta el mensaje pero se pierde la respuesta antes de marcar
 podría recibir un duplicado. No se afirma exactamente una vez mientras Telegram
 no ofrezca una confirmación idempotente verificable.
 
-## Compatibilidad de estados existentes
+## Migración de estados existentes
 
-Los estados Redis v3 y los trabajos BullMQ con los IDs anteriores se siguen
-leyendo explícitamente. Cuando un job de extracción encuentra un estado v3,
-lo valida, lo migra al envelope v4 y retira la clave v3 después de persistir la
-nueva clave. El catálogo activo se usa para la autorización y disponibilidad de
-la operación; el catálogo enviado originalmente se guarda en v4 y se usa para
+El runtime v4 no contiene un fallback v3 ni un parser legado. Antes de desplegar
+este contrato se deben pausar los workers de Assistance y notificaciones y
+ejecutar, una sola vez o de forma repetida si fuera necesario:
+
+```text
+bun run migrate:telegram-assistance-state
+```
+
+El comando escanea y retira de forma idempotente las claves
+`telegram:assistance:state:v3:*`. El envelope v3 no contiene destinatario,
+locale, acción ni catálogo histórico suficientes para reconstruir de manera
+segura una notificación v4. Los jobs BullMQ conservan sus IDs; los que sigan
+disponibles regeneran el estado v4 al ejecutarse. Los estados v3 sin job
+asociado se retiran al no poder garantizar una entrega correcta con datos
+incompletos.
+
+El catálogo activo se usa para la autorización y disponibilidad de la
+operación; el catálogo enviado originalmente se guarda en v4 y se usa para
 validar una clasificación histórica. Desactivar posteriormente un concepto no
 convierte una extracción ya exitosa en un fallo técnico.
-
-Un estado v3 que ya no tenga un job de extracción asociado no contiene todos los
-datos necesarios para reconstruir de forma segura una notificación diferida;
-por eso la recuperación periódica solo encola envelopes v4. Esos estados v3
-expiran con el TTL existente de 48 horas y deben revisarse antes del despliegue
-si contienen trabajos fallidos pendientes.
 
 ## Contrato de respuesta
 

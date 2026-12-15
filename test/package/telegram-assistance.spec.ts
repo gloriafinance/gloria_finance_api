@@ -62,6 +62,8 @@ const cachedSuccess = JSON.stringify({
     action: "PURCHASE",
     sessionId: "session-1",
     correlationId: "session-1",
+    lang: "es",
+    deliveryType: "MESSAGE",
     message:
       "✅ Factura procesada correctamente (VALID)\nTotal: 10.00 BRL\nÍtems: 1\nConcepto: Compra operativa (MATCHED)",
   },
@@ -265,6 +267,12 @@ describe("TelegramAssistanceJob", () => {
 
     expect(f.createPendingOperation).toHaveBeenCalledTimes(1)
     expect(f.sendOptions).toHaveBeenCalledTimes(1)
+    expect(JSON.parse((await f.cache.get(RESULT_KEY))!).notification).toEqual(
+      expect.objectContaining({
+        deliveryType: "MANUAL_CONCEPT_PROMPT",
+        lang: "es",
+      })
+    )
     const prompt = f.messages.at(-1)!
     expect(prompt).toContain("Compra procesada correctamente")
     expect(prompt).toContain(

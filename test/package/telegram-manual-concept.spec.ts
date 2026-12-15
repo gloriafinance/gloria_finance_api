@@ -376,12 +376,30 @@ describe("Telegram Manual Financial Concept Selection", () => {
           if (options.cached == null) return null
           try {
             const parsed = JSON.parse(options.cached)
-            if (parsed?.version === 3) return options.cached
+            if (parsed?.version === 4) return options.cached
             return JSON.stringify({
-              version: 3,
+              version: 4,
               kind: "SUCCESS",
+              generationStatus: "COMPLETED",
               result: parsed,
-              notification: { status: "PENDING", updatedAt: 0 },
+              financialConcepts: concepts.map((concept) => ({
+                financialConceptId: concept.id,
+                name: concept.label,
+              })),
+              notification: {
+                status: "PENDING",
+                updatedAt: 0,
+                churchId: "church-1",
+                userId: "user-1",
+                chatId: "100",
+                telegramUserId: "100",
+                action: "PURCHASE",
+                sessionId: "session-1",
+                correlationId: "session-1",
+                lang: "es",
+                deliveryType: "MANUAL_CONCEPT_PROMPT",
+                message: "prompt",
+              },
             })
           } catch {
             return options.cached
