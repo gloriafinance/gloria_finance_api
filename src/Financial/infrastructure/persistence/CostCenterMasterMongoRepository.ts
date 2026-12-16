@@ -68,7 +68,10 @@ export class CostCenterMasterMongoRepository
       params.operation === "subtract" ? -params.amount : params.amount
 
     await collection.updateOne(
-      { costCenterMasterId },
+      {
+        churchId: params.churchId,
+        costCenterMasterId,
+      },
       {
         $inc: { total: delta },
         $set: { lastMove: params.lastMove },
@@ -89,12 +92,14 @@ export class CostCenterMasterMongoRepository
 
   async findById(
     costCenterMasterId: string,
+    churchId: string,
     transaction?: MongoTransaction
   ): Promise<CostCenterMaster | undefined> {
     const collection = await this.collection()
     const session = MongoTransaction.sessionFor(transaction)
     const document = await collection.findOne(
       {
+        churchId,
         costCenterMasterId,
       },
       session ? { session } : undefined
@@ -250,6 +255,7 @@ export class CostCenterMasterMongoRepository
       for (const doc of docs) {
         await masterCollection.updateOne(
           {
+            churchId: doc.churchId,
             costCenterMasterId: doc.costCenterMasterId,
           },
           {
@@ -323,7 +329,7 @@ export class CostCenterMasterMongoRepository
 
   protected async ensureIndexes(collection: Collection): Promise<void> {
     await collection.createIndex(
-      { costCenterMasterId: 1 },
+      { churchId: 1, costCenterMasterId: 1 },
       {
         unique: true,
         name: "idx_cost_center_master_id_unique",

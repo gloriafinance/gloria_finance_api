@@ -77,6 +77,27 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     registry.add("availability_accounts_master")
     registry.add("cost_centers_master")
 
+    for (const [collectionName, indexName] of [
+      [
+        "availability_accounts_master",
+        "idx_availability_account_master_id_unique",
+      ],
+      ["cost_centers_master", "idx_cost_center_master_id_unique"],
+    ]) {
+      const collectionExists = await db
+        .listCollections({ name: collectionName }, { nameOnly: true })
+        .hasNext()
+      if (collectionExists) {
+        const existingIndexes = await db
+          .collection(collectionName)
+          .listIndexes()
+          .toArray()
+        if (existingIndexes.some((index) => index.name === indexName)) {
+          await db.collection(collectionName).dropIndex(indexName)
+        }
+      }
+    }
+
     await db.collection("availability_accounts_master").createIndex(
       { availabilityAccountMasterId: 1 },
       {
@@ -88,7 +109,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       }
     )
     await db.collection("cost_centers_master").createIndex(
-      { costCenterMasterId: 1 },
+      { churchId: 1, costCenterMasterId: 1 },
       {
         unique: true,
         name: "idx_cost_center_master_id_unique",
@@ -1246,6 +1267,59 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     ).toMatchObject({
       total: amount * operations,
     })
+  })
+
+  it("isolates concurrent cost center masters by church and rejects same-church duplicates", async () => {
+    const repository = CostCenterMasterMongoRepository.getInstance()
+    const period = { year: 2026, month: 10 }
+    const operations = 8
+    const lastMove = new Date("2026-10-15T00:00:00.000Z")
+
+    await Promise.all(
+      ["church-a", "church-b"].flatMap((churchId) =>
+        Array.from({ length: operations }, () =>
+          repository.incrementTotal({
+            churchId,
+            costCenterId: "shared-cost-center",
+            costCenterName: "Shared cost center",
+            symbol: "R$",
+            amount: 10,
+            period,
+            lastMove,
+          })
+        )
+      )
+    )
+
+    const masters = await db
+      .collection("cost_centers_master")
+      .find({ costCenterMasterId: "10-2026-shared-cost-center-R$" })
+      .sort({ churchId: 1 })
+      .toArray()
+
+    expect(masters).toHaveLength(2)
+    expect(masters).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ churchId: "church-a", total: 80 }),
+        expect.objectContaining({ churchId: "church-b", total: 80 }),
+      ])
+    )
+
+    await expect(
+      db.collection("cost_centers_master").insertOne({
+        churchId: "church-a",
+        costCenterMasterId: "10-2026-shared-cost-center-R$",
+        costCenter: {
+          costCenterId: "shared-cost-center",
+          costCenterName: "Shared cost center",
+        },
+        month: 10,
+        year: 2026,
+        total: 80,
+        lastMove,
+        symbol: "R$",
+      })
+    ).rejects.toThrow()
   })
 
   it("rolls back every persistence stage completely", async () => {
