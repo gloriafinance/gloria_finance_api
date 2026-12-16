@@ -207,12 +207,28 @@ describe("PayAccountReceivable", () => {
     )
   })
 
-  it("does not mutate installments or debt when the financial record already exists", async () => {
-    financialRecordRepository.one.mockResolvedValueOnce({
+  const existingReceivableRecord = (overrides?: {
+    churchId?: string
+    amount?: number
+    reference?: { type: string; entityId: string }
+  }) =>
+    ({
       getFinancialRecordId: () => "tx-1",
-    } as never)
+      getChurchId: () => overrides?.churchId ?? "church-1",
+      getAmount: () => overrides?.amount ?? 100,
+      getReference: () =>
+        overrides?.reference ?? {
+          type: "AccountReceivable",
+          entityId: "receivable-1 installments installment-1",
+        },
+    }) as never
 
-    await useCase.execute(createRequest())
+  it("does not mutate installments or debt when the financial record already exists", async () => {
+    financialRecordRepository.one.mockResolvedValueOnce(
+      existingReceivableRecord()
+    )
+
+    await expect(useCase.execute(createRequest())).resolves.toBe(false)
 
     expect(financialRecordRepository.one).toHaveBeenCalledWith(
       { financialRecordId: "tx-1" },
@@ -222,4 +238,32 @@ describe("PayAccountReceivable", () => {
     expect(accountReceivableRepository.upsert).not.toHaveBeenCalled()
     expect(createFinancialRecord.execute).not.toHaveBeenCalled()
   })
+
+  it.each([
+    ["church", { churchId: "church-2" }],
+    ["amount", { amount: 99 }],
+    [
+      "receivable reference",
+      {
+        reference: {
+          type: "AccountReceivable",
+          entityId: "receivable-2 installments installment-1",
+        },
+      },
+    ],
+  ])(
+    "rejects an existing financial record whose %s does not match the settlement",
+    async (_label, overrides) => {
+      financialRecordRepository.one.mockResolvedValueOnce(
+        existingReceivableRecord(overrides)
+      )
+
+      await expect(useCase.execute(createRequest())).rejects.toThrow(
+        "does not match the requested receivable settlement"
+      )
+      expect(accountReceivableRepository.one).not.toHaveBeenCalled()
+      expect(accountReceivableRepository.upsert).not.toHaveBeenCalled()
+      expect(createFinancialRecord.execute).not.toHaveBeenCalled()
+    }
+  )
 })

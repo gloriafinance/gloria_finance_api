@@ -11,6 +11,7 @@ import {
 } from "../../domain"
 import type { ICostCenterMasterRepository } from "../../domain/interfaces"
 import { Logger } from "@/Shared/adapter"
+import { GenericException } from "@/Shared/domain"
 import { Collection } from "mongodb"
 import MasterBalanceIdentifier from "../../applications/helpers/MasterBalanceIdentifier"
 
@@ -181,7 +182,7 @@ export class CostCenterMasterMongoRepository
           costCenterId: "$costCenter.costCenterId",
           amount: { $abs: "$amount" },
           date: "$date",
-          symbol: { $ifNull: ["$availabilityAccount.symbol", "R$"] },
+          symbol: "$availabilityAccount.symbol",
         },
       },
       {
@@ -219,6 +220,17 @@ export class CostCenterMasterMongoRepository
       return
     }
 
+    if (
+      aggregated.some(
+        (item) =>
+          typeof item.symbol !== "string" || item.symbol.trim().length === 0
+      )
+    ) {
+      throw new GenericException(
+        "Cannot rebuild cost centers master: financial record without currency"
+      )
+    }
+
     // 2) Escribir en cost_centers_master
     const masterCollection = await this.collection()
 
@@ -231,7 +243,7 @@ export class CostCenterMasterMongoRepository
     await masterCollection.deleteMany(deleteFilter)
 
     const docsToInsert = aggregated.map((item) => {
-      const symbol = item.symbol ?? "R$"
+      const symbol = item.symbol
       const doc: any = {
         churchId,
         costCenter: {

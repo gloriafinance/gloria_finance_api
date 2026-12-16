@@ -969,6 +969,43 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     ).toBe(2)
   })
 
+  it("does not assign R$ when rebuilding cost centers from records without currency", async () => {
+    await db.collection("financial_records").insertOne({
+      financialRecordId: "urn:financialRecord:rebuild-without-currency",
+      churchId: CHURCH_ID,
+      amount: 100,
+      date: new Date("2026-10-15T00:00:00.000Z"),
+      status: FinancialRecordStatus.CLEARED,
+      type: FinancialRecordType.OUTGO,
+      costCenter: { costCenterId: COST_CENTER_ID, name: "Cost Center" },
+      availabilityAccount: {
+        availabilityAccountId: "account-legacy",
+        accountName: "Legacy",
+        accountType: "BANK",
+      },
+      financialConcept: {
+        affectsResult: true,
+        affectsBalance: false,
+      },
+    })
+
+    await expect(
+      CostCenterMasterMongoRepository.getInstance().rebuildCostCentersMaster({
+        churchId: CHURCH_ID,
+        year: 2026,
+        month: 10,
+      })
+    ).rejects.toThrow("without currency")
+
+    expect(
+      await db.collection("cost_centers_master").countDocuments({
+        churchId: CHURCH_ID,
+        month: 10,
+        year: 2026,
+      })
+    ).toBe(0)
+  })
+
   it("books a recurring payment in its accounting competence period and closes the payment in the same transaction", async () => {
     await db.collection("recurringPayments").insertOne({
       recurringPaymentId: "recurring-1",

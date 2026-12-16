@@ -15,6 +15,32 @@ export class FinancialMonthValidator {
     params: { churchId: string; month?: number; year?: number },
     transaction?: DatabaseTransactionContext
   ) {
+    const { financialMonth, currentMonth, currentYear, churchId } =
+      await this.find(params, transaction)
+
+    if (financialMonth.isClosed()) {
+      this.logger.info(`Financial month is closed`, financialMonth)
+      throw new FinancialMonthIsClosed()
+    }
+  }
+
+  async validateClosed(
+    params: { churchId: string; month?: number; year?: number },
+    transaction?: DatabaseTransactionContext
+  ) {
+    const { financialMonth } = await this.find(params, transaction)
+
+    if (!financialMonth.isClosed()) {
+      throw new GenericException(
+        "Financial month must be closed before rebuilding masters"
+      )
+    }
+  }
+
+  private async find(
+    params: { churchId: string; month?: number; year?: number },
+    transaction?: DatabaseTransactionContext
+  ) {
     const { churchId, year, month } = params
 
     const currentYear = year ? year : new Date().getFullYear()
@@ -42,9 +68,6 @@ export class FinancialMonthValidator {
       throw new GenericException("Financial month not found")
     }
 
-    if (financialMonth.isClosed()) {
-      this.logger.info(`Financial month is closed`, financialMonth)
-      throw new FinancialMonthIsClosed()
-    }
+    return { financialMonth, currentMonth, currentYear, churchId }
   }
 }

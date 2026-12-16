@@ -24,7 +24,7 @@ import {
 } from "@/Financial/domain"
 import type { IFinancialRecordRepository } from "@/Financial/domain/interfaces"
 import { PayInstallment } from "@/Shared/applications"
-import { PaymentAmountExceedsPending } from "@/Shared/domain"
+import { GenericException, PaymentAmountExceedsPending } from "@/Shared/domain"
 import { SearchAvailabilityAccount } from "@/FinanceConfig/applications"
 import { StorageProviderService } from "@/Shared/infrastructure"
 import type { CreateFinancialRecord } from "@/Financial/applications/financeRecord/CreateFinancialRecord"
@@ -43,7 +43,7 @@ export class PayAccountReceivable {
   async execute(
     req: PayAccountReceivableRequest,
     transaction?: DatabaseTransactionContext
-  ) {
+  ): Promise<boolean> {
     this.logger.info(`Start Pay Account Receivable`, req)
 
     let uploadedVoucher: string | undefined
@@ -59,13 +59,13 @@ export class PayAccountReceivable {
       const run = async (tx: DatabaseTransactionContext) =>
         this.executeInTransaction(req, voucher, tx)
 
-      if (transaction) {
-        await run(transaction)
-      } else {
-        await DatabaseTransaction.run(run)
-      }
+      const processed = transaction
+        ? await run(transaction)
+        : await DatabaseTransaction.run(run)
 
       this.logger.info(`Finished Pay Account Receivable`)
+
+      return processed
     } catch (e: any) {
       if (uploadedVoucher) {
         await StorageProviderService.getInstance()
@@ -81,7 +81,7 @@ export class PayAccountReceivable {
     req: PayAccountReceivableRequest,
     voucher: string | undefined,
     transaction: DatabaseTransactionContext
-  ): Promise<void> {
+  ): Promise<boolean> {
     const existingFinancialRecord = await this.financialRecordRepository.one(
       {
         financialRecordId: req.financialTransactionId,
@@ -90,10 +90,24 @@ export class PayAccountReceivable {
     )
 
     if (existingFinancialRecord) {
+      const reference = existingFinancialRecord.getReference()
+      const expectedReferenceEntityId = `${req.accountReceivableId} installments ${req.installmentIds.join(",")}`
+      const matches =
+        existingFinancialRecord.getChurchId() === req.churchId &&
+        existingFinancialRecord.getAmount() === req.amount.getValue() &&
+        reference?.type === ACCOUNTS_RECEIVABLE_REFERENCE_TYPE &&
+        reference.entityId === expectedReferenceEntityId
+
+      if (!matches) {
+        throw new GenericException(
+          `Financial record ${req.financialTransactionId} does not match the requested receivable settlement`
+        )
+      }
+
       this.logger.info(
         `Financial record ${req.financialTransactionId} already exists; skipping receivable settlement`
       )
-      return
+      return false
     }
 
     const accountReceivable: AccountReceivable | null =
@@ -170,6 +184,8 @@ export class PayAccountReceivable {
       },
       transaction
     )
+
+    return true
   }
 
   private async financialConcept(

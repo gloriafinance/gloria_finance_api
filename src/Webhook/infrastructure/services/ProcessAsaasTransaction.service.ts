@@ -280,7 +280,7 @@ export class ProcessAsaasTransactionService {
     )
 
     await DatabaseTransaction.run(async (transaction) => {
-      await new PayAccountReceivable(
+      const processed = await new PayAccountReceivable(
         this.financialConceptRepository,
         this.availabilityAccountRepository,
         AccountsReceivableMongoRepository.getInstance(),
@@ -307,6 +307,10 @@ export class ProcessAsaasTransactionService {
         },
         transaction
       )
+
+      if (!processed) {
+        return
+      }
 
       await this.recordHistoryInContributions(
         {

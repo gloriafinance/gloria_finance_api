@@ -120,6 +120,7 @@ export class FinancialRecordController {
       churchId: req.auth.churchId,
     }
     let confirmed = false
+    let uploadedVoucher: string | undefined
 
     try {
       const financialConcept =
@@ -157,9 +158,10 @@ export class FinancialRecordController {
       }
 
       if (req?.files?.file) {
-        request.voucher = await StorageProviderService.getInstance().uploadFile(
+        uploadedVoucher = await StorageProviderService.getInstance().uploadFile(
           req?.files?.file
         )
+        request.voucher = uploadedVoucher
       }
 
       await new CreateFinancialRecordJob(createCreateFinancialRecord()).handle({
@@ -177,9 +179,9 @@ export class FinancialRecordController {
         message: "successful financial record registration",
       })
     } catch (e) {
-      if (!confirmed && request.voucher) {
+      if (!confirmed && uploadedVoucher) {
         await StorageProviderService.getInstance()
-          .deleteFile(request.voucher)
+          .deleteFile(uploadedVoucher)
           .catch(() => undefined)
       }
 
