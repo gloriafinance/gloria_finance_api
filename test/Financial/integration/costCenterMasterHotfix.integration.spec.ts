@@ -5,7 +5,7 @@ const testMongoUri = process.env.MONGO_TEST_URI
 const suite = testMongoUri ? describe : describe.skip
 
 const migration =
-  require("../../../migrations/20261216120000-add-financial-master-unique-indexes.js") as {
+  require("../../../migrations/20261216130000-repair-financial-master-unique-indexes.js") as {
     up: (
       db: ReturnType<MongoClient["db"]>,
       client: MongoClient
@@ -138,7 +138,7 @@ suite("Cost center master hotfix migration (MongoDB)", () => {
     ).rejects.toThrow()
   })
 
-  it("replaces an existing global unique index after validating data", async () => {
+  it("repairs a database where the original migration was already recorded", async () => {
     const collection = db.collection("cost_centers_master")
     await collection.insertOne(costCenterMaster())
     await collection.createIndex(

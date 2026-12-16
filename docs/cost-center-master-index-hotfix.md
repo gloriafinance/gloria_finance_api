@@ -1,6 +1,7 @@
 # Hotfix de maestros de centros de costo
 
-La migración `20261216120000-add-financial-master-unique-indexes.js` sanea
+Las migraciones `20261216120000-add-financial-master-unique-indexes.js` y
+`20261216130000-repair-financial-master-unique-indexes.js` sanean
 duplicados equivalentes de `cost_centers_master`, conserva los documentos
 eliminados en `cost_centers_master_migration_backup`, normaliza `month` y
 `year`, y crea el índice único `{ churchId: 1, costCenterMasterId: 1 }`.
@@ -24,5 +25,7 @@ eliminados en `cost_centers_master_migration_backup`, normaliza `month` y
    datos.
 
 La migración no se ejecutó contra producción como parte de este cambio. El
-despliegue debe tomar un respaldo operativo de MongoDB y ejecutar la migración
-con el procedimiento habitual de `migrate-mongo`.
+despliegue debe tomar un respaldo operativo de MongoDB y ejecutar ambas
+migraciones pendientes con el procedimiento habitual de `migrate-mongo`. La
+segunda migración existe porque `useFileHash: false` no vuelve a ejecutar un
+archivo cuyo nombre ya figura en el changelog.
