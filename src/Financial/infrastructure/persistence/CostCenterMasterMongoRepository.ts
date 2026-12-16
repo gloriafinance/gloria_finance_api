@@ -10,7 +10,7 @@ import {
   FinancialRecordStatus,
 } from "../../domain"
 import type { ICostCenterMasterRepository } from "../../domain/interfaces"
-import { Logger } from "@/Shared/adapter"
+import { DatabaseTransaction, Logger } from "@/Shared/adapter"
 import { GenericException } from "@/Shared/domain"
 import { Collection } from "mongodb"
 import MasterBalanceIdentifier from "../../applications/helpers/MasterBalanceIdentifier"
@@ -130,9 +130,10 @@ export class CostCenterMasterMongoRepository
   }
 
   /**
-   * Reconstrucción destructiva del periodo: debe ejecutarse con las escrituras
-   * financieras pausadas para la iglesia/periodo (o con el mes cerrado). No
-   * incorpora locks ni coordinación distribuida por diseño.
+   * Reconstrucción transaccional del periodo: relee y agrega dentro de la
+   * misma transacción que escribe los maestros. El mecanismo nativo de
+   * reintentos de `withTransaction` repite la reconstrucción completa ante
+   * conflictos transitorios con operaciones financieras concurrentes.
    */
   async rebuildCostCentersMaster(filter: {
     churchId: string
@@ -149,6 +150,7 @@ export class CostCenterMasterMongoRepository
 
     // 1) Fuente: financial_records
     const financialRecordsCollection = await this.financialRecordsCollection()
+    const masterCollection = await this.collection()
 
     const startDate = month
       ? new Date(Date.UTC(year, month - 1, 1))
@@ -209,66 +211,76 @@ export class CostCenterMasterMongoRepository
       },
     ]
 
-    const aggregated = await financialRecordsCollection
-      .aggregate(pipeline)
-      .toArray()
+    await DatabaseTransaction.run(async (transaction) => {
+      const session = MongoTransaction.sessionFor(transaction)!
+      const aggregated = await financialRecordsCollection
+        .aggregate(pipeline, { session })
+        .toArray()
 
-    if (!aggregated.length) {
-      this.logger.info(
-        `No cost centers found to rebuild for churchId=${churchId}, year=${year}, month=${month}`
-      )
-      return
-    }
-
-    if (
-      aggregated.some(
-        (item) =>
-          typeof item.symbol !== "string" || item.symbol.trim().length === 0
-      )
-    ) {
-      throw new GenericException(
-        "Cannot rebuild cost centers master: financial record without currency"
-      )
-    }
-
-    // 2) Escribir en cost_centers_master
-    const masterCollection = await this.collection()
-
-    const deleteFilter: any = {
-      churchId,
-      month,
-      year,
-    }
-
-    await masterCollection.deleteMany(deleteFilter)
-
-    const docsToInsert = aggregated.map((item) => {
-      const symbol = item.symbol
-      const doc: any = {
-        churchId,
-        costCenter: {
-          costCenterName: item.costCenter.name,
-          costCenterId: item.costCenter.costCenterId,
-        },
-
-        costCenterMasterId: `${month ?? 0}-${year}-${item.costCenter.costCenterId}-${symbol}`,
-        total: item.total ?? 0,
-        lastMove: item.lastMove ?? new Date(),
-        month,
-        year,
-        symbol,
+      if (
+        aggregated.some(
+          (item) =>
+            typeof item.symbol !== "string" || item.symbol.trim().length === 0
+        )
+      ) {
+        throw new GenericException(
+          "Cannot rebuild cost centers master: financial record without currency"
+        )
       }
 
-      return doc
+      const docs = aggregated.map((item) => {
+        const symbol = item.symbol
+        return {
+          churchId,
+          costCenter: {
+            costCenterName: item.costCenter.name,
+            costCenterId: item.costCenter.costCenterId,
+          },
+          costCenterMasterId: `${month ?? 0}-${year}-${item.costCenter.costCenterId}-${symbol}`,
+          total: item.total ?? 0,
+          lastMove: item.lastMove ?? new Date(),
+          month,
+          year,
+          symbol,
+        }
+      })
+
+      for (const doc of docs) {
+        await masterCollection.updateOne(
+          {
+            costCenterMasterId: doc.costCenterMasterId,
+          },
+          {
+            $set: {
+              churchId: doc.churchId,
+              costCenter: doc.costCenter,
+              total: doc.total,
+              lastMove: doc.lastMove,
+              month: doc.month,
+              year: doc.year,
+              symbol: doc.symbol,
+            },
+          },
+          { upsert: true, session }
+        )
+      }
+
+      const deleteFilter: any = {
+        churchId,
+        month,
+        year,
+      }
+      if (docs.length > 0) {
+        deleteFilter.costCenterMasterId = {
+          $nin: docs.map((doc) => doc.costCenterMasterId),
+        }
+      }
+      await masterCollection.deleteMany(deleteFilter, { session })
+
+      this.logger.info(
+        `Rebuilt cost_centers_master with ${docs.length} docs for churchId=${churchId}, year=${year}, month=${month}`
+      )
     })
-
-    if (docsToInsert.length > 0) {
-      await masterCollection.insertMany(docsToInsert)
-    }
-
-    this.logger.info(
-      `Rebuilt cost_centers_master with ${docsToInsert.length} docs for churchId=${churchId}, year=${year}, month=${month}`
-    )
   }
 
   async fetchCostCenters(filter: {

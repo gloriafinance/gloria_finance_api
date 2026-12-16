@@ -10,7 +10,7 @@ import {
   MongoRepository,
   MongoTransaction,
 } from "@abejarano/ts-mongodb-criteria"
-import { Logger } from "@/Shared/adapter"
+import { DatabaseTransaction, Logger } from "@/Shared/adapter"
 import { Collection } from "mongodb"
 import IdentifyAvailabilityAccountMaster from "../../applications/helpers/MasterBalanceIdentifier"
 
@@ -156,9 +156,10 @@ export class AvailabilityAccountMasterMongoRepository
   }
 
   /**
-   * Reconstrucción destructiva del periodo: debe ejecutarse con las escrituras
-   * financieras pausadas para la iglesia/periodo (o con el mes cerrado). No
-   * incorpora locks ni coordinación distribuida por diseño.
+   * Reconstrucción transaccional del periodo: relee y agrega dentro de la
+   * misma transacción que escribe los maestros. El mecanismo nativo de
+   * reintentos de `withTransaction` repite la reconstrucción completa ante
+   * conflictos transitorios con operaciones financieras concurrentes.
    */
   async rebuildAvailabilityAccountsMaster(filter: {
     churchId: string
@@ -175,6 +176,7 @@ export class AvailabilityAccountMasterMongoRepository
 
     // 1) Fuente: financial_records
     const financialRecordsCollection = await this.financialRecordsCollection()
+    const masterCollection = await this.collection()
 
     const startDate = month
       ? new Date(Date.UTC(year, month - 1, 1))
@@ -248,53 +250,59 @@ export class AvailabilityAccountMasterMongoRepository
       },
     ]
 
-    const aggregated = await financialRecordsCollection
-      .aggregate(pipeline)
-      .toArray()
+    await DatabaseTransaction.run(async (transaction) => {
+      const session = MongoTransaction.sessionFor(transaction)!
+      const aggregated = await financialRecordsCollection
+        .aggregate(pipeline, { session })
+        .toArray()
 
-    if (!aggregated.length) {
-      this.logger.info(
-        `No availability accounts found to rebuild for churchId=${churchId}, year=${year}, month=${month}`
-      )
-      return
-    }
-
-    // 2) Escribir en availability_accounts_master
-    const masterCollection = await this.collection()
-
-    const deleteFilter: any = {
-      churchId,
-      year,
-    }
-    if (month !== undefined) {
-      deleteFilter.month = month
-    }
-
-    await masterCollection.deleteMany(deleteFilter)
-
-    const docsToInsert = aggregated.map((item) => {
-      const masterId = `${month ?? 0}-${year}-${item.availabilityAccountId}`
-
-      const doc: any = {
-        availabilityAccountMasterId: masterId,
+      const docs = aggregated.map((item) => ({
+        availabilityAccountMasterId: `${month ?? 0}-${year}-${item.availabilityAccountId}`,
         availabilityAccount: item.availabilityAccount,
         churchId,
         month,
         year,
         totalInput: item.totalInput ?? 0,
         totalOutput: item.totalOutput ?? 0,
+      }))
+
+      for (const doc of docs) {
+        await masterCollection.updateOne(
+          {
+            availabilityAccountMasterId: doc.availabilityAccountMasterId,
+          },
+          {
+            $set: {
+              availabilityAccount: doc.availabilityAccount,
+              churchId: doc.churchId,
+              month: doc.month,
+              year: doc.year,
+              totalInput: doc.totalInput,
+              totalOutput: doc.totalOutput,
+            },
+          },
+          { upsert: true, session }
+        )
       }
 
-      return doc
+      const deleteFilter: any = {
+        churchId,
+        year,
+      }
+      if (month !== undefined) {
+        deleteFilter.month = month
+      }
+      if (docs.length > 0) {
+        deleteFilter.availabilityAccountMasterId = {
+          $nin: docs.map((doc) => doc.availabilityAccountMasterId),
+        }
+      }
+      await masterCollection.deleteMany(deleteFilter, { session })
+
+      this.logger.info(
+        `Rebuilt availability_accounts_master with ${docs.length} docs for churchId=${churchId}, year=${year}, month=${month}`
+      )
     })
-
-    if (docsToInsert.length > 0) {
-      await masterCollection.insertMany(docsToInsert)
-    }
-
-    this.logger.info(
-      `Rebuilt availability_accounts_master with ${docsToInsert.length} docs for churchId=${churchId}, year=${year}, month=${month}`
-    )
   }
 
   async fetchAvailableAccounts(filter: {

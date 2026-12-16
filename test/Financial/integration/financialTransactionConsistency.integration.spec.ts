@@ -1420,4 +1420,617 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     await updateUseCase.execute(updateArgs)
     expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 1075 })
   })
+
+  it("keeps master totals consistent when rebuild runs concurrently with two financial operations", async () => {
+    for (let index = 0; index < 10; index++) {
+      await createFinancialRecord({
+        financialRecordId: `urn:financialRecord:rebuild-initial-${index}`,
+        amount: 1000,
+        financialRecordType: FinancialRecordType.OUTGO,
+        financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+        costCenter: {
+          costCenterId: COST_CENTER_ID,
+          name: "Cost Center",
+        } as never,
+      })
+    }
+
+    await Promise.all([
+      createFinancialRecord({
+        financialRecordId: "urn:financialRecord:rebuild-operation-a",
+        amount: 500,
+        financialRecordType: FinancialRecordType.OUTGO,
+        financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+        costCenter: {
+          costCenterId: COST_CENTER_ID,
+          name: "Cost Center",
+        } as never,
+      }),
+      createFinancialRecord({
+        financialRecordId: "urn:financialRecord:rebuild-operation-b",
+        amount: 500,
+        financialRecordType: FinancialRecordType.OUTGO,
+        financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+        costCenter: {
+          costCenterId: COST_CENTER_ID,
+          name: "Cost Center",
+        } as never,
+      }),
+      AvailabilityAccountMasterMongoRepository.getInstance().rebuildAvailabilityAccountsMaster(
+        {
+          churchId: CHURCH_ID,
+          year: 2026,
+          month: 10,
+        }
+      ),
+      CostCenterMasterMongoRepository.getInstance().rebuildCostCentersMaster({
+        churchId: CHURCH_ID,
+        year: 2026,
+        month: 10,
+      }),
+    ])
+
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      totalInput: 0,
+      totalOutput: 11000,
+    })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      total: 11000,
+    })
+    expect(await db.collection("financial_records").countDocuments()).toBe(12)
+    expect(await db.collection("movement_bank").countDocuments()).toBe(12)
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({
+      balance: -10000,
+    })
+  })
+
+  it("keeps existing masters consistent under concurrent financial operations", async () => {
+    await createFinancialRecord({
+      financialRecordId: "urn:financialRecord:existing-master-initial",
+      amount: 1000,
+      financialRecordType: FinancialRecordType.OUTGO,
+      financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+      costCenter: {
+        costCenterId: COST_CENTER_ID,
+        name: "Cost Center",
+      } as never,
+    })
+
+    await Promise.all(
+      Array.from({ length: 6 }, (_, index) =>
+        createFinancialRecord({
+          financialRecordId: `urn:financialRecord:existing-master-${index}`,
+          amount: 100,
+          financialRecordType: FinancialRecordType.OUTGO,
+          financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+          costCenter: {
+            costCenterId: COST_CENTER_ID,
+            name: "Cost Center",
+          } as never,
+        })
+      )
+    )
+
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      totalOutput: 1600,
+    })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      total: 1600,
+    })
+  })
+
+  it("handles concurrent creation of missing masters with currency grouping", async () => {
+    await db.collection("financial_records").insertOne({
+      financialRecordId: "urn:financialRecord:concurrent-master-seed",
+      churchId: CHURCH_ID,
+      amount: 100,
+      date: new Date("2026-10-15T00:00:00.000Z"),
+      status: FinancialRecordStatus.CLEARED,
+      type: FinancialRecordType.OUTGO,
+      costCenter: { costCenterId: COST_CENTER_ID, name: "Cost Center" },
+      availabilityAccount: {
+        availabilityAccountId: ACCOUNT_USD_ID,
+        accountName: ACCOUNT_USD_ID,
+        accountType: AccountType.BANK,
+        symbol: "US$",
+      },
+      financialConcept: {
+        affectsCashFlow: true,
+        affectsResult: true,
+        affectsBalance: false,
+      },
+    })
+
+    const usdAccount = accountFrom(ACCOUNT_USD_ID, {
+      type: AccountType.BANK,
+      symbol: "US$",
+      bankId: BANK_ID,
+    })
+
+    await Promise.all([
+      AvailabilityAccountMasterMongoRepository.getInstance().rebuildAvailabilityAccountsMaster(
+        {
+          churchId: CHURCH_ID,
+          year: 2026,
+          month: 10,
+        }
+      ),
+      CostCenterMasterMongoRepository.getInstance().rebuildCostCentersMaster({
+        churchId: CHURCH_ID,
+        year: 2026,
+        month: 10,
+      }),
+      createFinancialRecord({
+        financialRecordId: "urn:financialRecord:concurrent-master-a",
+        amount: 500,
+        financialRecordType: FinancialRecordType.OUTGO,
+        financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+        availabilityAccount: usdAccount,
+        costCenter: {
+          costCenterId: COST_CENTER_ID,
+          name: "Cost Center",
+        } as never,
+      }),
+      createFinancialRecord({
+        financialRecordId: "urn:financialRecord:concurrent-master-b",
+        amount: 500,
+        financialRecordType: FinancialRecordType.OUTGO,
+        financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+        availabilityAccount: usdAccount,
+        costCenter: {
+          costCenterId: COST_CENTER_ID,
+          name: "Cost Center",
+        } as never,
+      }),
+    ])
+
+    expect(
+      await getMaster(ACCOUNT_USD_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      totalOutput: 1100,
+    })
+    expect(
+      await getCostCenterMaster(
+        COST_CENTER_ID,
+        { year: 2026, month: 10 },
+        "US$"
+      )
+    ).toMatchObject({
+      total: 1100,
+      symbol: "US$",
+    })
+    expect(
+      await db.collection("availability_accounts_master").countDocuments({
+        availabilityAccountMasterId: `10-2026-${ACCOUNT_USD_ID}`,
+      })
+    ).toBe(1)
+    expect(
+      await db.collection("cost_centers_master").countDocuments({
+        costCenterMasterId: `10-2026-${COST_CENTER_ID}-US$`,
+      })
+    ).toBe(1)
+  })
+
+  it("does not lose a master created concurrently while rebuilding an empty period", async () => {
+    await Promise.all([
+      AvailabilityAccountMasterMongoRepository.getInstance().rebuildAvailabilityAccountsMaster(
+        {
+          churchId: CHURCH_ID,
+          year: 2026,
+          month: 10,
+        }
+      ),
+      CostCenterMasterMongoRepository.getInstance().rebuildCostCentersMaster({
+        churchId: CHURCH_ID,
+        year: 2026,
+        month: 10,
+      }),
+      createFinancialRecord({
+        financialRecordId: "urn:financialRecord:empty-rebuild-concurrent",
+        amount: 500,
+        financialRecordType: FinancialRecordType.OUTGO,
+        financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+        costCenter: {
+          costCenterId: COST_CENTER_ID,
+          name: "Cost Center",
+        } as never,
+      }),
+    ])
+
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      totalOutput: 500,
+    })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      total: 500,
+    })
+    expect(await db.collection("financial_records").countDocuments()).toBe(1)
+  })
+
+  it("supports two concurrent rebuilds of the same period", async () => {
+    await db.collection("financial_records").insertMany([
+      {
+        financialRecordId: "urn:financialRecord:double-rebuild-1",
+        churchId: CHURCH_ID,
+        amount: 300,
+        date: new Date("2026-10-15T00:00:00.000Z"),
+        status: FinancialRecordStatus.CLEARED,
+        type: FinancialRecordType.OUTGO,
+        financialConcept: {
+          affectsCashFlow: true,
+          affectsResult: true,
+          affectsBalance: false,
+        },
+        costCenter: { costCenterId: COST_CENTER_ID, name: "Cost Center" },
+        availabilityAccount: {
+          availabilityAccountId: ACCOUNT_BANK_ID,
+          accountName: ACCOUNT_BANK_ID,
+          accountType: AccountType.BANK,
+          symbol: "R$",
+        },
+      },
+      {
+        financialRecordId: "urn:financialRecord:double-rebuild-2",
+        churchId: CHURCH_ID,
+        amount: 200,
+        date: new Date("2026-10-15T00:00:00.000Z"),
+        status: FinancialRecordStatus.CLEARED,
+        type: FinancialRecordType.OUTGO,
+        financialConcept: {
+          affectsCashFlow: true,
+          affectsResult: true,
+          affectsBalance: false,
+        },
+        costCenter: { costCenterId: COST_CENTER_ID, name: "Cost Center" },
+        availabilityAccount: {
+          availabilityAccountId: ACCOUNT_BANK_ID,
+          accountName: ACCOUNT_BANK_ID,
+          accountType: AccountType.BANK,
+          symbol: "R$",
+        },
+      },
+    ])
+
+    await Promise.all([
+      AvailabilityAccountMasterMongoRepository.getInstance().rebuildAvailabilityAccountsMaster(
+        {
+          churchId: CHURCH_ID,
+          year: 2026,
+          month: 10,
+        }
+      ),
+      AvailabilityAccountMasterMongoRepository.getInstance().rebuildAvailabilityAccountsMaster(
+        {
+          churchId: CHURCH_ID,
+          year: 2026,
+          month: 10,
+        }
+      ),
+      CostCenterMasterMongoRepository.getInstance().rebuildCostCentersMaster({
+        churchId: CHURCH_ID,
+        year: 2026,
+        month: 10,
+      }),
+      CostCenterMasterMongoRepository.getInstance().rebuildCostCentersMaster({
+        churchId: CHURCH_ID,
+        year: 2026,
+        month: 10,
+      }),
+    ])
+
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      totalOutput: 500,
+    })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      total: 500,
+    })
+    expect(
+      await db.collection("availability_accounts_master").countDocuments({
+        availabilityAccountMasterId: `10-2026-${ACCOUNT_BANK_ID}`,
+      })
+    ).toBe(1)
+    expect(
+      await db.collection("cost_centers_master").countDocuments({
+        costCenterMasterId: `10-2026-${COST_CENTER_ID}-R$`,
+      })
+    ).toBe(1)
+  })
+
+  it("rolls back availability master rebuilds when a write fails mid-transaction", async () => {
+    const repo = AvailabilityAccountMasterMongoRepository.getInstance()
+    const realCollection = await (repo as any).collection()
+    await db.collection("availability_accounts_master").insertMany([
+      {
+        availabilityAccountMasterId: `10-2026-${ACCOUNT_BANK_ID}`,
+        availabilityAccount: {
+          availabilityAccountId: ACCOUNT_BANK_ID,
+          accountName: ACCOUNT_BANK_ID,
+          symbol: "R$",
+        },
+        churchId: CHURCH_ID,
+        month: 10,
+        year: 2026,
+        totalInput: 0,
+        totalOutput: 5,
+      },
+      {
+        availabilityAccountMasterId: `10-2026-${ACCOUNT_CASH_ID}`,
+        availabilityAccount: {
+          availabilityAccountId: ACCOUNT_CASH_ID,
+          accountName: ACCOUNT_CASH_ID,
+          symbol: "R$",
+        },
+        churchId: CHURCH_ID,
+        month: 10,
+        year: 2026,
+        totalInput: 0,
+        totalOutput: 6,
+      },
+    ])
+    await db.collection("financial_records").insertMany([
+      {
+        financialRecordId: "urn:financialRecord:rollback-availability-1",
+        churchId: CHURCH_ID,
+        amount: 100,
+        date: new Date("2026-10-15T00:00:00.000Z"),
+        status: FinancialRecordStatus.CLEARED,
+        type: FinancialRecordType.OUTGO,
+        financialConcept: { affectsCashFlow: true },
+        availabilityAccount: {
+          availabilityAccountId: ACCOUNT_BANK_ID,
+          accountName: ACCOUNT_BANK_ID,
+          accountType: AccountType.BANK,
+          symbol: "R$",
+        },
+      },
+      {
+        financialRecordId: "urn:financialRecord:rollback-availability-2",
+        churchId: CHURCH_ID,
+        amount: 200,
+        date: new Date("2026-10-15T00:00:00.000Z"),
+        status: FinancialRecordStatus.CLEARED,
+        type: FinancialRecordType.OUTGO,
+        financialConcept: { affectsCashFlow: true },
+        availabilityAccount: {
+          availabilityAccountId: ACCOUNT_CASH_ID,
+          accountName: ACCOUNT_CASH_ID,
+          accountType: AccountType.CASH,
+          symbol: "R$",
+        },
+      },
+    ])
+    let updates = 0
+    const failingCollection = {
+      updateOne: async (...args: any[]) => {
+        updates++
+        if (updates === 2) throw new Error("rebuild write failed")
+        return (realCollection as any).updateOne(...args)
+      },
+      deleteMany: (...args: any[]) =>
+        (realCollection as any).deleteMany(...args),
+    }
+    ;(repo as any).collection = async () => failingCollection
+    try {
+      await expect(
+        repo.rebuildAvailabilityAccountsMaster({
+          churchId: CHURCH_ID,
+          year: 2026,
+          month: 10,
+        })
+      ).rejects.toThrow("rebuild write failed")
+    } finally {
+      delete (repo as any).collection
+    }
+
+    expect(
+      await db.collection("availability_accounts_master").findOne({
+        availabilityAccountMasterId: `10-2026-${ACCOUNT_BANK_ID}`,
+      })
+    ).toMatchObject({ totalOutput: 5 })
+    expect(
+      await db.collection("availability_accounts_master").findOne({
+        availabilityAccountMasterId: `10-2026-${ACCOUNT_CASH_ID}`,
+      })
+    ).toMatchObject({ totalOutput: 6 })
+  })
+
+  it("rolls back cost center master rebuilds when a write fails mid-transaction", async () => {
+    const repo = CostCenterMasterMongoRepository.getInstance()
+    const realCollection = await (repo as any).collection()
+    await db.collection("cost_centers_master").insertMany([
+      {
+        costCenterMasterId: `10-2026-${COST_CENTER_ID}-R$`,
+        churchId: CHURCH_ID,
+        costCenter: {
+          costCenterId: COST_CENTER_ID,
+          costCenterName: "Cost Center",
+        },
+        month: 10,
+        year: 2026,
+        total: 5,
+        lastMove: new Date("2026-10-01T00:00:00.000Z"),
+        symbol: "R$",
+      },
+      {
+        costCenterMasterId: "10-2026-cost-center-2-R$",
+        churchId: CHURCH_ID,
+        costCenter: {
+          costCenterId: "cost-center-2",
+          costCenterName: "Cost Center 2",
+        },
+        month: 10,
+        year: 2026,
+        total: 6,
+        lastMove: new Date("2026-10-01T00:00:00.000Z"),
+        symbol: "R$",
+      },
+    ])
+    await db.collection("financial_records").insertMany([
+      {
+        financialRecordId: "urn:financialRecord:rollback-cc-1",
+        churchId: CHURCH_ID,
+        amount: 100,
+        date: new Date("2026-10-15T00:00:00.000Z"),
+        status: FinancialRecordStatus.CLEARED,
+        type: FinancialRecordType.OUTGO,
+        financialConcept: { affectsResult: true },
+        costCenter: { costCenterId: COST_CENTER_ID, name: "Cost Center" },
+        availabilityAccount: { symbol: "R$" },
+      },
+      {
+        financialRecordId: "urn:financialRecord:rollback-cc-2",
+        churchId: CHURCH_ID,
+        amount: 200,
+        date: new Date("2026-10-15T00:00:00.000Z"),
+        status: FinancialRecordStatus.CLEARED,
+        type: FinancialRecordType.OUTGO,
+        financialConcept: { affectsResult: true },
+        costCenter: { costCenterId: "cost-center-2", name: "Cost Center 2" },
+        availabilityAccount: { symbol: "R$" },
+      },
+    ])
+    let updates = 0
+    const failingCollection = {
+      updateOne: async (...args: any[]) => {
+        updates++
+        if (updates === 2) throw new Error("rebuild write failed")
+        return (realCollection as any).updateOne(...args)
+      },
+      deleteMany: (...args: any[]) =>
+        (realCollection as any).deleteMany(...args),
+    }
+    ;(repo as any).collection = async () => failingCollection
+    try {
+      await expect(
+        repo.rebuildCostCentersMaster({
+          churchId: CHURCH_ID,
+          year: 2026,
+          month: 10,
+        })
+      ).rejects.toThrow("rebuild write failed")
+    } finally {
+      delete (repo as any).collection
+    }
+
+    expect(
+      await db.collection("cost_centers_master").findOne({
+        costCenterMasterId: `10-2026-${COST_CENTER_ID}-R$`,
+      })
+    ).toMatchObject({ total: 5 })
+    expect(
+      await db.collection("cost_centers_master").findOne({
+        costCenterMasterId: "10-2026-cost-center-2-R$",
+      })
+    ).toMatchObject({ total: 6 })
+  })
+
+  it("deletes obsolete masters even when the aggregation returns no records", async () => {
+    await db.collection("availability_accounts_master").insertMany([
+      {
+        availabilityAccountMasterId: `10-2026-${ACCOUNT_BANK_ID}`,
+        availabilityAccount: {
+          availabilityAccountId: ACCOUNT_BANK_ID,
+          accountName: ACCOUNT_BANK_ID,
+          symbol: "R$",
+        },
+        churchId: CHURCH_ID,
+        month: 10,
+        year: 2026,
+        totalInput: 10,
+        totalOutput: 0,
+      },
+      {
+        availabilityAccountMasterId: `9-2026-${ACCOUNT_BANK_ID}`,
+        availabilityAccount: {
+          availabilityAccountId: ACCOUNT_BANK_ID,
+          accountName: ACCOUNT_BANK_ID,
+          symbol: "R$",
+        },
+        churchId: CHURCH_ID,
+        month: 9,
+        year: 2026,
+        totalInput: 10,
+        totalOutput: 0,
+      },
+    ])
+    await db.collection("cost_centers_master").insertMany([
+      {
+        costCenterMasterId: `10-2026-${COST_CENTER_ID}-R$`,
+        churchId: CHURCH_ID,
+        costCenter: {
+          costCenterId: COST_CENTER_ID,
+          costCenterName: "Cost Center",
+        },
+        month: 10,
+        year: 2026,
+        total: 10,
+        lastMove: new Date("2026-10-01T00:00:00.000Z"),
+        symbol: "R$",
+      },
+      {
+        costCenterMasterId: `9-2026-${COST_CENTER_ID}-R$`,
+        churchId: CHURCH_ID,
+        costCenter: {
+          costCenterId: COST_CENTER_ID,
+          costCenterName: "Cost Center",
+        },
+        month: 9,
+        year: 2026,
+        total: 10,
+        lastMove: new Date("2026-09-01T00:00:00.000Z"),
+        symbol: "R$",
+      },
+    ])
+
+    await AvailabilityAccountMasterMongoRepository.getInstance().rebuildAvailabilityAccountsMaster(
+      { churchId: CHURCH_ID, year: 2026, month: 10 }
+    )
+    await CostCenterMasterMongoRepository.getInstance().rebuildCostCentersMaster(
+      { churchId: CHURCH_ID, year: 2026, month: 10 }
+    )
+
+    expect(
+      await db.collection("availability_accounts_master").countDocuments({
+        churchId: CHURCH_ID,
+        year: 2026,
+        month: 10,
+      })
+    ).toBe(0)
+    expect(
+      await db.collection("availability_accounts_master").countDocuments({
+        churchId: CHURCH_ID,
+        year: 2026,
+        month: 9,
+      })
+    ).toBe(1)
+    expect(
+      await db.collection("cost_centers_master").countDocuments({
+        churchId: CHURCH_ID,
+        year: 2026,
+        month: 10,
+      })
+    ).toBe(0)
+    expect(
+      await db.collection("cost_centers_master").countDocuments({
+        churchId: CHURCH_ID,
+        year: 2026,
+        month: 9,
+      })
+    ).toBe(1)
+  })
 })
