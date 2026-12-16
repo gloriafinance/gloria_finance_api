@@ -64,6 +64,13 @@ los trabajos con las mismas claves. Los trabajos ya aplicados quedan protegidos
 por sus marcadores atómicos; los trabajos faltantes se ejecutan. El voucher no
 se elimina cuando el registro financiero ya fue persistido.
 
+La ruta HTTP de compras identifica primero una recuperación autorizada mediante
+`financialRecordId`, `operationId` y `operationFingerprint`. Sólo en ese caso
+omite la validación del período de la compra original; una compra nueva, o una
+huella incompatible, continúa pasando por `FinancialMonthValidator`. Si el
+registro persistido está en `VOID`, la solicitud se reconoce sin recrear la
+compra y el comprobante recién cargado se elimina.
+
 Si el job financiero determinista ya existe en estado `failed`, el dispatcher
 lo recupera con `retry("failed")` en lugar de intentar crear un duplicado que
 BullMQ ignoraría. Si el job principal está `completed` pero pudo faltar un
@@ -124,6 +131,13 @@ La ruta del voucher no forma parte de la huella de idempotencia: el almacenamien
 puede generar una ruta UUID distinta al reintentar el mismo multipart. La huella
 usa los datos financieros y de negocio estables, mientras que el registro
 persistido conserva el voucher de la primera operación.
+
+El `bankId` no se copia al registro financiero porque la cuenta de disponibilidad
+no permite cambiar su fuente: el caso de uso de actualización sólo acepta nombre
+y estado activo, y las cuentas con movimientos no pueden eliminarse. Por la
+misma razón la recuperación usa la cuenta actual por su identidad estable. Las
+cancelaciones mantienen el flujo de `main`; sus efectos usan la fecha de reversión
+y no se añadió idempotencia global para cancelaciones.
 
 Las compras manuales sin `sessionId` mantienen su identidad aleatoria y su
 comportamiento histórico. La idempotencia durable por operación está preparada

@@ -3,6 +3,12 @@ import type { RecordPurchaseRequest } from "../domain/requests"
 
 import type { IQueueService } from "@/package/queue/domain"
 import type { IStorageService } from "@/Shared/domain"
+import {
+  FinancialRecordOperationConflict,
+  FinancialRecordStatus,
+} from "@/Financial/domain"
+import type { IFinancialRecordRepository } from "@/Financial/domain/interfaces"
+import { buildPurchaseOperation } from "@/Purchases/domain"
 import { SearchAvailabilityAccount } from "@/FinanceConfig/applications"
 import type {
   IAvailabilityAccountRepository,
@@ -18,7 +24,8 @@ export class RecordPurchase extends BasePurchaseRecord {
     financialConfigurationRepository: IFinancialConfigurationRepository,
     financialConcept: IFinancialConceptRepository,
     queueService: IQueueService,
-    storage?: IStorageService
+    storage?: IStorageService,
+    private readonly financialRecordRepository?: IFinancialRecordRepository
   ) {
     super(
       purchaseRepository,
@@ -29,7 +36,37 @@ export class RecordPurchase extends BasePurchaseRecord {
     )
   }
 
-  async execute(request: RecordPurchaseRequest) {
+  async execute(request: RecordPurchaseRequest): Promise<void> {
+    const requestedOperation = buildPurchaseOperation(request)
+    if (requestedOperation && this.financialRecordRepository) {
+      const existingFinancialRecord = await this.financialRecordRepository.one({
+        churchId: request.churchId,
+        financialRecordId: requestedOperation.financialRecordId,
+      })
+
+      if (existingFinancialRecord) {
+        if (
+          existingFinancialRecord.getOperationId() !==
+            requestedOperation.operationId ||
+          existingFinancialRecord.getOperationFingerprint() !==
+            requestedOperation.fingerprint
+        ) {
+          throw new FinancialRecordOperationConflict(
+            requestedOperation.operationId
+          )
+        }
+
+        if (
+          existingFinancialRecord.getStatus() === FinancialRecordStatus.VOID
+        ) {
+          if (this.storage && request.invoice) {
+            await this.storage.deleteFile(request.invoice)
+          }
+          return
+        }
+      }
+    }
+
     const account = await new SearchAvailabilityAccount(
       this.availabilityAccountRepository
     ).execute({ availabilityAccountId: request.availabilityAccountId! })

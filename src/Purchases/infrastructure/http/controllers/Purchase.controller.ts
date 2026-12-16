@@ -30,7 +30,10 @@ import {
   FinancialConceptMongoRepository,
   FinancialConfigurationMongoRepository,
 } from "@/FinanceConfig/infrastructure/presistence"
-import { AvailabilityAccountMongoRepository } from "@/Financial/infrastructure/persistence"
+import {
+  AvailabilityAccountMongoRepository,
+  FinanceRecordMongoRepository,
+} from "@/Financial/infrastructure/persistence"
 import { QueueService } from "@/package/queue/infrastructure/QueueService.ts"
 import CreditPurchaseValidator from "@/Purchases/infrastructure/http/validators/CreditPurchase.validator.ts"
 import { mergePdfFilesService } from "@/Purchases/infrastructure/services/MergePdfFiles.service.ts"
@@ -48,6 +51,7 @@ import {
   RegisterCreditPurchases,
   SearchPurchase,
 } from "../../../applications"
+import { buildPurchaseOperation } from "../../../domain"
 import { PurchaseMongoRepository } from "../../persistence/PurchaseMongoRepository"
 import PurchasePaginateDto from "../dto/PurchasePaginate.dto"
 import PurchaseValidator from "../validators/Purchase.validator"
@@ -81,7 +85,8 @@ export class PurchaseController {
         FinancialConfigurationMongoRepository.getInstance(),
         FinancialConceptMongoRepository.getInstance(),
         QueueService.getInstance(),
-        StorageProviderService.getInstance()
+        StorageProviderService.getInstance(),
+        FinanceRecordMongoRepository.getInstance()
       ).execute(request)
 
       res.status(HttpStatus.CREATED).send({ message: "Purchase recorded" })
@@ -204,13 +209,27 @@ export class PurchaseController {
     }
     const date = new Date(request.purchaseDate)
 
-    await new FinancialMonthValidator(
-      FinancialYearMongoRepository.getInstance()
-    ).validate({
-      churchId: request.churchId,
-      month: date.getUTCMonth() + 1,
-      year: date.getFullYear(),
-    })
+    const operation = buildPurchaseOperation(request)
+    const existingFinancialRecord = operation
+      ? await FinanceRecordMongoRepository.getInstance().one({
+          churchId: request.churchId,
+          financialRecordId: operation.financialRecordId,
+        })
+      : undefined
+    const isAuthorizedRecovery =
+      existingFinancialRecord?.getOperationId() === operation?.operationId &&
+      existingFinancialRecord?.getOperationFingerprint() ===
+        operation?.fingerprint
+
+    if (!isAuthorizedRecovery) {
+      await new FinancialMonthValidator(
+        FinancialYearMongoRepository.getInstance()
+      ).validate({
+        churchId: request.churchId,
+        month: date.getUTCMonth() + 1,
+        year: date.getFullYear(),
+      })
+    }
 
     request.invoice =
       await StorageProviderService.getInstance().uploadFile(invoiceFile)

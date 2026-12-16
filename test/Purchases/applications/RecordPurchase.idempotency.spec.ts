@@ -2,9 +2,12 @@ import { RecordPurchase } from "@/Purchases/applications/RecordPurchase"
 import { Job, type MinimalQueue } from "bullmq"
 import { AccountType, AvailabilityAccount } from "@/FinanceConfig/domain"
 import {
+  buildPurchaseOperation,
   PurchaseOperationConflict,
   type IPurchaseRepository,
 } from "@/Purchases/domain"
+import { FinancialRecordStatus } from "@/Financial/domain"
+import type { IFinancialRecordRepository } from "@/Financial/domain/interfaces"
 import type {
   IAvailabilityAccountRepository,
   IFinancialConceptRepository,
@@ -104,11 +107,15 @@ describe("RecordPurchase idempotency", () => {
   const storage = {
     deleteFile: jest.fn().mockResolvedValue(undefined),
   }
+  const financialRecordRepository = {
+    one: jest.fn().mockResolvedValue(null),
+  } as unknown as jest.Mocked<IFinancialRecordRepository>
 
   beforeEach(() => {
     stored.clear()
     jobs.clear()
     jest.clearAllMocks()
+    financialRecordRepository.one.mockResolvedValue(null)
   })
 
   const execute = (input = request()) =>
@@ -118,7 +125,8 @@ describe("RecordPurchase idempotency", () => {
       financialConfigurationRepository,
       financialConceptRepository,
       queueService,
-      storage as any
+      storage as any,
+      financialRecordRepository
     ).execute(input)
 
   it("keeps one purchase and one financial job for concurrent retries", async () => {
@@ -188,5 +196,22 @@ describe("RecordPurchase idempotency", () => {
 
     expect(storage.deleteFile).toHaveBeenCalledWith("new-upload.pdf")
     expect([...stored.values()][0].getInvoiceFile()).toBe("invoice-1.pdf")
+  })
+
+  it("does not recreate a purchase whose financial record was voided", async () => {
+    const input = request({ sessionId: "cancelled-session" })
+    const operation = buildPurchaseOperation(input)!
+    financialRecordRepository.one.mockResolvedValue({
+      getOperationId: () => operation.operationId,
+      getOperationFingerprint: () => operation.fingerprint,
+      getStatus: () => FinancialRecordStatus.VOID,
+    } as any)
+
+    await expect(execute(input)).resolves.toBeUndefined()
+
+    expect(stored.size).toBe(0)
+    expect(storage.deleteFile).toHaveBeenCalledWith("invoice-1.pdf")
+    expect(queueService.dispatch).not.toHaveBeenCalled()
+    expect(queueService.dispatchConfirmed).not.toHaveBeenCalled()
   })
 })
