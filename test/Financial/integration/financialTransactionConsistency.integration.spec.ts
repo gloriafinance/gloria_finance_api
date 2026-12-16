@@ -1,0 +1,2085 @@
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+} from "bun:test"
+import {
+  MongoClientFactory,
+  MongoRepository,
+} from "@abejarano/ts-mongodb-criteria"
+import { FinancialYearMongoRepository } from "@/ConsolidatedFinancial/infrastructure"
+import { FinanceRecordMongoRepository } from "@/Financial/infrastructure/persistence/FinanceRecordMongoRepository"
+import { AvailabilityAccountMongoRepository } from "@/FinanceConfig/infrastructure/presistence/AvailabilityAccountMongoRepository"
+import { AvailabilityAccountMasterMongoRepository } from "@/Financial/infrastructure/persistence/AvailabilityAccountMasterMongoRepository"
+import { CostCenterMasterMongoRepository } from "@/Financial/infrastructure/persistence/CostCenterMasterMongoRepository"
+import { FinancialConfigurationMongoRepository } from "@/FinanceConfig/infrastructure/presistence/FinancialConfigurationMongoRepository"
+import { FinancialConceptMongoRepository } from "@/FinanceConfig/infrastructure/presistence/FinancialConceptMongoRepository"
+import { UpdateAvailabilityAccount } from "@/FinanceConfig/applications"
+import { MovementBankMongoRepository } from "@/Banking/infrastructure/persistence/MovementBankMongoRepository"
+import { BankMongoRepository } from "@/Banking/infrastructure/persistence/BankMongoRepository"
+import { RecurringPaymentsMongoRepository } from "@/Financial/infrastructure/persistence/RecurringPaymentsMongoRepository"
+import { AccountsPayableMongoRepository } from "@/AccountsPayable/infrastructure/persistence/AccountsPayableMongoRepository"
+import { AccountsReceivableMongoRepository } from "@/AccountsReceivable/infrastructure/persistence/AccountsReceivableMongoRepository"
+import { PurchaseMongoRepository } from "@/Purchases/infrastructure/persistence/PurchaseMongoRepository"
+import { ApplyFinancialRecordEffects } from "@/Financial/applications/financeRecord/ApplyFinancialRecordEffects"
+import { CreateFinancialRecord } from "@/Financial/applications/financeRecord/CreateFinancialRecord"
+import { UpdateFinancialRecord } from "@/Financial/applications/financeRecord/UpdateFinancialRecord"
+import { CancelFinancialRecord } from "@/Financial/applications/financeRecord/CancelFinancialRecord"
+import { CreateInternalTransfer } from "@/Financial/applications/financeRecord/CreateInternalTransfer"
+import { ReverseInternalTransfer } from "@/Financial/applications/financeRecord/ReverseInternalTransfer"
+import { RecordPurchase } from "@/Purchases/applications/RecordPurchase"
+import { PayAccountPayable } from "@/AccountsPayable/applications/PayAccountPayable"
+import { PayAccountReceivable } from "@/AccountsReceivable/applications/PayAccountReceivable"
+import {
+  AccountType,
+  ConceptType,
+  FinancialConcept,
+  FinancialRecordSource,
+  FinancialRecordStatus,
+  FinancialRecordType,
+  StatementCategory,
+} from "@/Financial/domain"
+import type { FinancialRecordCreateQueue } from "@/Financial/domain"
+import type { IQueueService } from "@/package/queue/domain"
+import { AmountValue } from "@/Shared/domain"
+import { DateBR } from "@/Shared/helpers"
+
+const testMongoUri = process.env.MONGO_TEST_URI
+
+if (testMongoUri) {
+  process.env.MONGO_URI = testMongoUri
+}
+
+const CHURCH_ID = "church-1"
+const BANK_ID = "bank-1"
+const COST_CENTER_ID = "cost-center-1"
+const ACCOUNT_BANK_ID = "account-bank"
+const ACCOUNT_CASH_ID = "account-cash"
+const ACCOUNT_USD_ID = "account-usd"
+
+const suite = testMongoUri ? describe : describe.skip
+
+suite("Financial transaction consistency (MongoDB replica set)", () => {
+  let db: ReturnType<
+    Awaited<ReturnType<typeof MongoClientFactory.createClient>>["db"]
+  >
+
+  beforeAll(async () => {
+    process.env.MONGO_URI = testMongoUri!
+    const client = await MongoClientFactory.createClient()
+    db = client.db()
+
+    const registry = (MongoRepository as any).indexRegistry
+    registry.add("availability_accounts_master")
+    registry.add("cost_centers_master")
+
+    await db.collection("availability_accounts_master").createIndex(
+      { availabilityAccountMasterId: 1 },
+      {
+        unique: true,
+        name: "idx_availability_account_master_id_unique",
+        partialFilterExpression: {
+          availabilityAccountMasterId: { $exists: true },
+        },
+      }
+    )
+    await db.collection("cost_centers_master").createIndex(
+      { costCenterMasterId: 1 },
+      {
+        unique: true,
+        name: "idx_cost_center_master_id_unique",
+        partialFilterExpression: { costCenterMasterId: { $exists: true } },
+      }
+    )
+  })
+
+  afterAll(async () => {
+    await MongoClientFactory.closeClient()
+  })
+
+  beforeEach(async () => {
+    const collections = await db.listCollections().toArray()
+    for (const collection of collections) {
+      await db.collection(collection.name).deleteMany({})
+    }
+    await seedStandardMonths()
+    await db.collection("churches").insertOne({
+      churchId: CHURCH_ID,
+      name: "Church",
+      costCenters: [
+        {
+          costCenterId: COST_CENTER_ID,
+          name: "Cost Center",
+          churchId: CHURCH_ID,
+          active: true,
+          category: "ESPECIAL_PROJECT",
+          description: "",
+          createdAt: new Date("2026-01-01T00:00:00.000Z"),
+          responsible: {
+            memberId: "member-1",
+            name: "Responsible",
+            email: "r@example.com",
+            phone: "555",
+          },
+        },
+      ],
+      banks: [
+        {
+          bankId: BANK_ID,
+          churchId: CHURCH_ID,
+          name: "Bank",
+          tag: "BANK",
+          active: true,
+          accountType: "CHECKING",
+          addressInstancePayment: "",
+          bankInstruction: "",
+        },
+      ],
+    })
+    await seedAccount(ACCOUNT_BANK_ID, {
+      accountType: AccountType.BANK,
+      balance: 1000,
+      symbol: "R$",
+      bankId: BANK_ID,
+    })
+    await seedAccount(ACCOUNT_CASH_ID, {
+      accountType: AccountType.CASH,
+      balance: 1000,
+      symbol: "R$",
+    })
+    await seedAccount(ACCOUNT_USD_ID, {
+      accountType: AccountType.BANK,
+      balance: 1000,
+      symbol: "US$",
+      bankId: BANK_ID,
+    })
+  })
+
+  async function seedStandardMonths() {
+    const currentYear = new Date().getUTCFullYear()
+    const years = Array.from(new Set([2026, currentYear]))
+    for (const year of years) {
+      for (let month = 1; month <= 12; month++) {
+        await db.collection("financial_months").updateOne(
+          { financialMonthId: `${year}-${month}:${CHURCH_ID}` },
+          {
+            $set: {
+              financialMonthId: `${year}-${month}:${CHURCH_ID}`,
+              churchId: CHURCH_ID,
+              month,
+              year,
+              closed: false,
+            },
+          },
+          { upsert: true }
+        )
+      }
+    }
+  }
+
+  async function seedAccount(
+    availabilityAccountId: string,
+    options: {
+      accountType: AccountType
+      balance: number
+      symbol: string
+      bankId?: string
+    }
+  ) {
+    await db.collection("availability_accounts").insertOne({
+      churchId: CHURCH_ID,
+      availabilityAccountId,
+      accountName: availabilityAccountId,
+      balance: options.balance,
+      active: true,
+      accountType: options.accountType,
+      lastUpdate: new Date("2026-01-01T00:00:00.000Z"),
+      createdAt: new Date("2026-01-01T00:00:00.000Z"),
+      source: options.bankId ? { bankId: options.bankId } : undefined,
+      symbol: options.symbol,
+    })
+  }
+
+  function buildConcept(overrides: Record<string, unknown> = {}) {
+    return FinancialConcept.fromPrimitives({
+      financialConceptId: "concept-1",
+      name: "Concept",
+      description: "Concept description",
+      active: true,
+      type: ConceptType.INCOME,
+      statementCategory: StatementCategory.REVENUE,
+      churchId: CHURCH_ID,
+      createdAt: new Date("2026-01-01T00:00:00.000Z"),
+      affectsCashFlow: true,
+      affectsResult: true,
+      affectsBalance: false,
+      isOperational: true,
+      ...overrides,
+    })
+  }
+
+  function recordArgs(
+    overrides: Partial<FinancialRecordCreateQueue> = {}
+  ): FinancialRecordCreateQueue {
+    return {
+      financialRecordId: "urn:financialRecord:record-1",
+      churchId: CHURCH_ID,
+      amount: 100,
+      description: "Movement",
+      date: new Date("2026-10-15T00:00:00.000Z"),
+      financialRecordType: FinancialRecordType.INCOME,
+      source: FinancialRecordSource.MANUAL,
+      status: FinancialRecordStatus.CLEARED,
+      financialConcept: buildConcept(),
+      availabilityAccount: accountFrom("account-bank", {
+        type: AccountType.BANK,
+        symbol: "R$",
+        bankId: BANK_ID,
+      }),
+      createdBy: "user-1",
+      ...overrides,
+    }
+  }
+
+  function accountFrom(
+    id: string,
+    options: {
+      type: AccountType
+      symbol: string
+      bankId?: string
+      balance?: number
+    }
+  ) {
+    return {
+      churchId: CHURCH_ID,
+      availabilityAccountId: id,
+      accountName: id,
+      balance: options.balance ?? 1000,
+      active: true,
+      accountType: options.type,
+      lastUpdate: new Date("2026-01-01T00:00:00.000Z"),
+      createdAt: new Date("2026-01-01T00:00:00.000Z"),
+      source: options.bankId ? { bankId: options.bankId } : undefined,
+      symbol: options.symbol,
+      aggregateId: id,
+    }
+  }
+
+  function createUseCaseWithOverrides(overrides: {
+    financialRecordRepository?: any
+    availabilityAccountRepository?: any
+    availabilityAccountMasterRepository?: any
+    costCenterMasterRepository?: any
+    movementBankRepository?: any
+    bankRepository?: any
+  }) {
+    const effects = new ApplyFinancialRecordEffects(
+      overrides.availabilityAccountRepository ??
+        AvailabilityAccountMongoRepository.getInstance(),
+      overrides.availabilityAccountMasterRepository ??
+        AvailabilityAccountMasterMongoRepository.getInstance(),
+      FinancialConfigurationMongoRepository.getInstance(),
+      overrides.costCenterMasterRepository ??
+        CostCenterMasterMongoRepository.getInstance(),
+      overrides.movementBankRepository ??
+        MovementBankMongoRepository.getInstance(),
+      overrides.bankRepository ?? BankMongoRepository.getInstance()
+    )
+
+    return new CreateFinancialRecord(
+      FinancialYearMongoRepository.getInstance(),
+      overrides.financialRecordRepository ??
+        FinanceRecordMongoRepository.getInstance(),
+      effects,
+      RecurringPaymentsMongoRepository.getInstance()
+    )
+  }
+
+  function createStandardUseCase() {
+    return createUseCaseWithOverrides({})
+  }
+
+  function createFinancialRecord(
+    overrides: Partial<FinancialRecordCreateQueue> = {}
+  ) {
+    return createStandardUseCase().execute(recordArgs(overrides))
+  }
+
+  async function getAccount(id: string) {
+    return db
+      .collection("availability_accounts")
+      .findOne({ availabilityAccountId: id })
+  }
+
+  async function getMaster(
+    accountId: string,
+    period: { year: number; month: number }
+  ) {
+    return db.collection("availability_accounts_master").findOne({
+      availabilityAccountMasterId: `${period.month}-${period.year}-${accountId}`,
+    })
+  }
+
+  async function getCostCenterMaster(
+    costCenterId: string,
+    period: { year: number; month: number },
+    symbol = "R$"
+  ) {
+    return db.collection("cost_centers_master").findOne({
+      costCenterMasterId: `${period.month}-${period.year}-${costCenterId}-${symbol}`,
+    })
+  }
+
+  it("registers an income financial record with account, master and bank movement atomically", async () => {
+    await createFinancialRecord({
+      amount: 200,
+      financialConcept: buildConcept({ type: ConceptType.INCOME }),
+    })
+
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({
+      balance: 1200,
+    })
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      totalInput: 200,
+      totalOutput: 0,
+      month: 10,
+      year: 2026,
+    })
+    expect(
+      await db.collection("financial_records").countDocuments({
+        financialRecordId: "urn:financialRecord:record-1",
+      })
+    ).toBe(1)
+    expect(await db.collection("movement_bank").countDocuments()).toBe(1)
+    const movement = await db.collection("movement_bank").findOne({})
+    expect(movement).toMatchObject({
+      amount: 200,
+      operationType: "DEPOSIT",
+      bankId: BANK_ID,
+    })
+  })
+
+  it("registers an outgo financial record without a cost center and with a decimal amount", async () => {
+    await createFinancialRecord({
+      financialRecordId: "urn:financialRecord:outgo-1",
+      amount: 150.75,
+      financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+      financialRecordType: FinancialRecordType.OUTGO,
+    })
+
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({
+      balance: 849.25,
+    })
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      totalInput: 0,
+      totalOutput: 150.75,
+    })
+    expect(await db.collection("cost_centers_master").countDocuments()).toBe(0)
+  })
+
+  it("records a purchase with a bank account atomically with its financial record", async () => {
+    const concept = buildConcept({
+      financialConceptId: "concept-purchase",
+      type: ConceptType.PURCHASE,
+      statementCategory: StatementCategory.OPEX,
+    })
+    await db.collection("financial_concepts").insertOne(concept.toPrimitives())
+
+    await new RecordPurchase(
+      PurchaseMongoRepository.getInstance(),
+      AvailabilityAccountMongoRepository.getInstance(),
+      FinancialConfigurationMongoRepository.getInstance(),
+      FinancialConceptMongoRepository.getInstance(),
+      createStandardUseCase()
+    ).execute({
+      churchId: CHURCH_ID,
+      financialConceptId: "concept-purchase",
+      purchaseDate: "2026-10-15",
+      total: 300,
+      tax: 0,
+      description: "Purchase",
+      invoice: "voucher-key",
+      items: [{ quantity: 1, price: 300, name: "Item" }],
+      availabilityAccountId: ACCOUNT_BANK_ID,
+      costCenterId: COST_CENTER_ID,
+      createdBy: "user-1",
+    })
+
+    expect(await db.collection("purchases").countDocuments()).toBe(1)
+    expect(await db.collection("financial_records").countDocuments()).toBe(1)
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 700 })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      total: 300,
+    })
+    expect(await db.collection("movement_bank").countDocuments()).toBe(1)
+  })
+
+  it("records a cash purchase with realized status and no bank movement", async () => {
+    const concept = buildConcept({
+      financialConceptId: "concept-purchase",
+      type: ConceptType.PURCHASE,
+      statementCategory: StatementCategory.OPEX,
+    })
+    await db.collection("financial_concepts").insertOne(concept.toPrimitives())
+
+    await new RecordPurchase(
+      PurchaseMongoRepository.getInstance(),
+      AvailabilityAccountMongoRepository.getInstance(),
+      FinancialConfigurationMongoRepository.getInstance(),
+      FinancialConceptMongoRepository.getInstance(),
+      createStandardUseCase()
+    ).execute({
+      churchId: CHURCH_ID,
+      financialConceptId: "concept-purchase",
+      purchaseDate: "2026-10-15",
+      total: 125,
+      tax: 0,
+      description: "Cash purchase",
+      invoice: "voucher-key",
+      items: [{ quantity: 1, price: 125, name: "Item" }],
+      availabilityAccountId: ACCOUNT_CASH_ID,
+      costCenterId: COST_CENTER_ID,
+      createdBy: "user-1",
+    })
+
+    const record = await db.collection("financial_records").findOne({})
+    expect(record?.status).toBe(FinancialRecordStatus.RECONCILED)
+    expect(await getAccount(ACCOUNT_CASH_ID)).toMatchObject({ balance: 875 })
+    expect(await db.collection("movement_bank").countDocuments()).toBe(0)
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      total: 125,
+    })
+  })
+
+  it("moves balances between accounts in a single internal transfer transaction", async () => {
+    const transferConcept = buildConcept({
+      financialConceptId: "concept-transfer",
+      name: "Transferencia Interna",
+      tag: "TRANSFER_INTERNAL",
+    })
+    await db
+      .collection("financial_concepts")
+      .insertOne(transferConcept.toPrimitives())
+
+    const result = await new CreateInternalTransfer(
+      FinancialYearMongoRepository.getInstance(),
+      FinanceRecordMongoRepository.getInstance(),
+      AvailabilityAccountMongoRepository.getInstance(),
+      FinancialConceptMongoRepository.getInstance(),
+      new ApplyFinancialRecordEffects(
+        AvailabilityAccountMongoRepository.getInstance(),
+        AvailabilityAccountMasterMongoRepository.getInstance(),
+        FinancialConfigurationMongoRepository.getInstance(),
+        CostCenterMasterMongoRepository.getInstance(),
+        MovementBankMongoRepository.getInstance(),
+        BankMongoRepository.getInstance()
+      )
+    ).execute({
+      churchId: CHURCH_ID,
+      fromAvailabilityAccountId: ACCOUNT_BANK_ID,
+      toAvailabilityAccountId: ACCOUNT_CASH_ID,
+      amount: 250,
+      date: new Date("2026-10-15T00:00:00.000Z"),
+      createdBy: "user-1",
+    })
+
+    expect(result.transferId).toBeDefined()
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 750 })
+    expect(await getAccount(ACCOUNT_CASH_ID)).toMatchObject({ balance: 1250 })
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      totalOutput: 250,
+    })
+    expect(
+      await getMaster(ACCOUNT_CASH_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      totalInput: 250,
+    })
+    expect(await db.collection("financial_records").countDocuments()).toBe(2)
+    expect(await db.collection("movement_bank").countDocuments()).toBe(1)
+  })
+
+  it("reverses an internal transfer in one transaction and is idempotent on re-execution", async () => {
+    const transferConcept = buildConcept({
+      financialConceptId: "concept-transfer",
+      name: "Transferencia Interna",
+      tag: "TRANSFER_INTERNAL",
+      type: ConceptType.OUTGO,
+      statementCategory: StatementCategory.OTHER,
+    })
+    await db
+      .collection("financial_concepts")
+      .insertOne(transferConcept.toPrimitives())
+    const transfer = await new CreateInternalTransfer(
+      FinancialYearMongoRepository.getInstance(),
+      FinanceRecordMongoRepository.getInstance(),
+      AvailabilityAccountMongoRepository.getInstance(),
+      FinancialConceptMongoRepository.getInstance(),
+      new ApplyFinancialRecordEffects(
+        AvailabilityAccountMongoRepository.getInstance(),
+        AvailabilityAccountMasterMongoRepository.getInstance(),
+        FinancialConfigurationMongoRepository.getInstance(),
+        CostCenterMasterMongoRepository.getInstance(),
+        MovementBankMongoRepository.getInstance(),
+        BankMongoRepository.getInstance()
+      )
+    ).execute({
+      churchId: CHURCH_ID,
+      fromAvailabilityAccountId: ACCOUNT_BANK_ID,
+      toAvailabilityAccountId: ACCOUNT_CASH_ID,
+      amount: 100,
+      date: new Date("2026-10-15T00:00:00.000Z"),
+      createdBy: "user-1",
+    })
+
+    const queueService = { dispatch: jest.fn() } as unknown as IQueueService
+    await new ReverseInternalTransfer(
+      FinancialYearMongoRepository.getInstance(),
+      FinanceRecordMongoRepository.getInstance(),
+      AvailabilityAccountMongoRepository.getInstance(),
+      queueService,
+      { one: jest.fn(), upsert: jest.fn() } as never,
+      new ApplyFinancialRecordEffects(
+        AvailabilityAccountMongoRepository.getInstance(),
+        AvailabilityAccountMasterMongoRepository.getInstance(),
+        FinancialConfigurationMongoRepository.getInstance(),
+        CostCenterMasterMongoRepository.getInstance(),
+        MovementBankMongoRepository.getInstance(),
+        BankMongoRepository.getInstance()
+      )
+    ).execute({
+      churchId: CHURCH_ID,
+      transferId: transfer.transferId,
+      createdBy: "user-1",
+    })
+
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 1000 })
+    expect(await getAccount(ACCOUNT_CASH_ID)).toMatchObject({ balance: 1000 })
+    expect(
+      await db.collection("financial_records").countDocuments({
+        status: FinancialRecordStatus.VOID,
+      })
+    ).toBeGreaterThanOrEqual(2)
+  })
+
+  it("cancels a financial record with its reversal effects inside the same transaction and is idempotent", async () => {
+    await createFinancialRecord({
+      financialRecordId: "urn:financialRecord:outgo-cancel",
+      amount: 100,
+      financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+      financialRecordType: FinancialRecordType.OUTGO,
+      costCenter: {
+        costCenterId: COST_CENTER_ID,
+        name: "Cost Center",
+      } as never,
+      date: new Date("2026-10-15T00:00:00.000Z"),
+    })
+
+    const effects = new ApplyFinancialRecordEffects(
+      AvailabilityAccountMongoRepository.getInstance(),
+      AvailabilityAccountMasterMongoRepository.getInstance(),
+      FinancialConfigurationMongoRepository.getInstance(),
+      CostCenterMasterMongoRepository.getInstance(),
+      MovementBankMongoRepository.getInstance(),
+      BankMongoRepository.getInstance()
+    )
+    const cancel = new CancelFinancialRecord(
+      FinancialYearMongoRepository.getInstance(),
+      FinanceRecordMongoRepository.getInstance(),
+      AvailabilityAccountMongoRepository.getInstance(),
+      { dispatch: jest.fn() } as unknown as IQueueService,
+      { one: jest.fn(), upsert: jest.fn() } as never,
+      effects
+    )
+
+    await cancel.execute({
+      financialRecordId: "urn:financialRecord:outgo-cancel",
+      churchId: CHURCH_ID,
+      createdBy: "user-1",
+    })
+    await cancel.execute({
+      financialRecordId: "urn:financialRecord:outgo-cancel",
+      churchId: CHURCH_ID,
+      createdBy: "user-1",
+    })
+
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 1000 })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      total: 100,
+    })
+    expect(
+      await db.collection("financial_records").countDocuments({
+        type: FinancialRecordType.REVERSAL,
+      })
+    ).toBe(1)
+    expect(
+      await db.collection("financial_records").countDocuments({
+        financialRecordId: "urn:financialRecord:outgo-cancel",
+        status: FinancialRecordStatus.VOID,
+      })
+    ).toBe(1)
+  })
+
+  it("settles an account payable and its financial record atomically", async () => {
+    await db.collection("financial_concepts").insertOne(
+      buildConcept({
+        financialConceptId: "concept-payable",
+        name: "Accounts to Pay",
+        tag: "Accounts to Pay",
+        type: ConceptType.OUTGO,
+        statementCategory: StatementCategory.OPEX,
+      }).toPrimitives()
+    )
+    await db.collection("accounts_payable").insertOne({
+      accountPayableId: "payable-1",
+      churchId: CHURCH_ID,
+      description: "Factura",
+      amountTotal: 100,
+      amountPaid: 0,
+      amountPending: 100,
+      status: "PENDING",
+      installments: [
+        {
+          installmentId: "installment-1",
+          amount: 100,
+          amountPaid: 0,
+          amountPending: 100,
+          dueDate: new Date("2026-10-31T00:00:00.000Z"),
+          status: "PENDING",
+        },
+      ],
+      supplier: {
+        supplierId: "supplier-1",
+        supplierType: "SUPPLIER",
+        supplierDNI: "123",
+        name: "Supplier",
+        phone: "555",
+      },
+      taxes: [],
+      taxAmountTotal: 0,
+      taxMetadata: { status: "EXEMPT", taxExempt: true },
+      taxDocument: {
+        type: "INVOICE",
+        date: new Date("2026-10-01T00:00:00.000Z"),
+      },
+      createdBy: "user-1",
+      symbol: "R$",
+      createdAt: new Date("2026-10-01T00:00:00.000Z"),
+      updatedAt: new Date("2026-10-01T00:00:00.000Z"),
+    })
+
+    const queue = { dispatch: jest.fn() } as unknown as IQueueService
+    await new PayAccountPayable(
+      AvailabilityAccountMongoRepository.getInstance(),
+      AccountsPayableMongoRepository.getInstance(),
+      queue,
+      FinancialConceptMongoRepository.getInstance(),
+      FinancialConfigurationMongoRepository.getInstance(),
+      createStandardUseCase()
+    ).execute({
+      accountPayableId: "payable-1",
+      costCenterId: COST_CENTER_ID,
+      installmentId: "installment-1",
+      installmentIds: ["installment-1"],
+      availabilityAccountId: ACCOUNT_BANK_ID,
+      amount: AmountValue.create(100),
+      createdBy: "user-1",
+    })
+
+    const payable = await db.collection("accounts_payable").findOne({
+      accountPayableId: "payable-1",
+    })
+    expect(payable?.status).toBe("PAID")
+    expect(await db.collection("financial_records").countDocuments()).toBe(1)
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 900 })
+    const now = new Date()
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, {
+        year: now.getUTCFullYear(),
+        month: now.getUTCMonth() + 1,
+      })
+    ).toMatchObject({
+      total: 100,
+    })
+    expect(queue.dispatch).toHaveBeenCalledTimes(1)
+  })
+
+  it("rolls back the account payable when its financial record cannot be persisted", async () => {
+    await db.collection("financial_concepts").insertOne(
+      buildConcept({
+        financialConceptId: "concept-payable",
+        name: "Accounts to Pay",
+        tag: "Accounts to Pay",
+        type: ConceptType.OUTGO,
+        statementCategory: StatementCategory.OPEX,
+      }).toPrimitives()
+    )
+    await db.collection("accounts_payable").insertOne({
+      accountPayableId: "payable-fail",
+      churchId: CHURCH_ID,
+      description: "Factura",
+      amountTotal: 100,
+      amountPaid: 0,
+      amountPending: 100,
+      status: "PENDING",
+      installments: [
+        {
+          installmentId: "installment-fail",
+          amount: 100,
+          amountPaid: 0,
+          amountPending: 100,
+          dueDate: new Date("2026-10-31T00:00:00.000Z"),
+          status: "PENDING",
+        },
+      ],
+      supplier: {
+        supplierId: "supplier-1",
+        supplierType: "SUPPLIER",
+        supplierDNI: "123",
+        name: "Supplier",
+        phone: "555",
+      },
+      taxes: [],
+      taxAmountTotal: 0,
+      taxMetadata: { status: "EXEMPT", taxExempt: true },
+      taxDocument: {
+        type: "INVOICE",
+        date: new Date("2026-10-01T00:00:00.000Z"),
+      },
+      createdBy: "user-1",
+      symbol: "R$",
+      createdAt: new Date("2026-10-01T00:00:00.000Z"),
+      updatedAt: new Date("2026-10-01T00:00:00.000Z"),
+    })
+
+    await expect(
+      new PayAccountPayable(
+        AvailabilityAccountMongoRepository.getInstance(),
+        AccountsPayableMongoRepository.getInstance(),
+        { dispatch: jest.fn() } as unknown as IQueueService,
+        FinancialConceptMongoRepository.getInstance(),
+        FinancialConfigurationMongoRepository.getInstance(),
+        {
+          execute: async () => {
+            throw new Error("record failure")
+          },
+        } as never
+      ).execute({
+        accountPayableId: "payable-fail",
+        costCenterId: COST_CENTER_ID,
+        installmentId: "installment-fail",
+        installmentIds: ["installment-fail"],
+        availabilityAccountId: ACCOUNT_BANK_ID,
+        amount: AmountValue.create(100),
+        createdBy: "user-1",
+      })
+    ).rejects.toThrow("record failure")
+
+    const payable = await db.collection("accounts_payable").findOne({
+      accountPayableId: "payable-fail",
+    })
+    expect(payable?.status).toBe("PENDING")
+    expect(payable?.amountPending).toBe(100)
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 1000 })
+    expect(await db.collection("financial_records").countDocuments()).toBe(0)
+  })
+
+  it("settles an account receivable and its financial record atomically", async () => {
+    const receivableConcept = buildConcept({
+      financialConceptId: "concept-receivable",
+      type: ConceptType.INCOME,
+    })
+    await db.collection("accounts_receivable").insertOne({
+      accountReceivableId: "receivable-1",
+      churchId: CHURCH_ID,
+      description: "Receivable",
+      amountTotal: 100,
+      amountPaid: 0,
+      amountPending: 100,
+      status: "PENDING",
+      installments: [
+        {
+          installmentId: "installment-r-1",
+          amount: 100,
+          amountPaid: 0,
+          amountPending: 100,
+          dueDate: new Date("2026-10-31T00:00:00.000Z"),
+          status: "PENDING",
+        },
+      ],
+      debtor: {
+        debtorType: "MEMBER",
+        debtorDNI: "123",
+        name: "Debtor",
+        phone: "555",
+        email: "d@example.com",
+        address: "Street",
+      },
+      token: "token",
+      type: "CONTRIBUTION",
+      financialConcept: receivableConcept.toPrimitives(),
+      createdBy: "user-1",
+      symbol: "R$",
+      createdAt: new Date("2026-10-01T00:00:00.000Z"),
+      updatedAt: new Date("2026-10-01T00:00:00.000Z"),
+    })
+
+    const payReceivable = new PayAccountReceivable(
+      FinancialConceptMongoRepository.getInstance(),
+      AvailabilityAccountMongoRepository.getInstance(),
+      AccountsReceivableMongoRepository.getInstance(),
+      FinanceRecordMongoRepository.getInstance(),
+      createStandardUseCase()
+    )
+    const receivableRequest = {
+      accountReceivableId: "receivable-1",
+      installmentId: "installment-r-1",
+      installmentIds: ["installment-r-1"],
+      financialTransactionId: "urn:financialRecord:receivable-payment",
+      availabilityAccountId: ACCOUNT_BANK_ID,
+      churchId: CHURCH_ID,
+      amount: AmountValue.create(100),
+      date: new Date("2026-10-15T00:00:00.000Z"),
+      voucher: "voucher-key",
+      concept: "Receivable concept",
+      createdBy: "user-1",
+      symbol: "R$",
+    }
+
+    await payReceivable.execute(receivableRequest)
+    await payReceivable.execute(receivableRequest)
+
+    const receivable = await db.collection("accounts_receivable").findOne({
+      accountReceivableId: "receivable-1",
+    })
+    expect(receivable?.status).toBe("PAID")
+    expect(receivable?.amountPaid).toBe(100)
+    expect(receivable?.amountPending).toBe(0)
+    expect(
+      await db.collection("financial_records").countDocuments({
+        financialRecordId: "urn:financialRecord:receivable-payment",
+      })
+    ).toBe(1)
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 1100 })
+  })
+
+  it("updates only administrative availability account fields without overwriting the balance", async () => {
+    await db
+      .collection("availability_accounts")
+      .updateOne(
+        { availabilityAccountId: ACCOUNT_BANK_ID },
+        { $set: { balance: 1234.56 } }
+      )
+
+    await new UpdateAvailabilityAccount(
+      AvailabilityAccountMongoRepository.getInstance()
+    ).execute({
+      availabilityAccountId: ACCOUNT_BANK_ID,
+      churchId: CHURCH_ID,
+      accountName: "Renamed account",
+      active: false,
+    })
+
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({
+      accountName: "Renamed account",
+      active: false,
+      balance: 1234.56,
+    })
+  })
+
+  it("rebuilds cost center masters grouped and identified by currency", async () => {
+    await createFinancialRecord({
+      financialRecordId: "urn:financialRecord:rebuild-brl",
+      amount: 100,
+      date: new Date("2026-10-15T00:00:00.000Z"),
+      availabilityAccount: accountFrom(ACCOUNT_BANK_ID, {
+        type: AccountType.BANK,
+        symbol: "R$",
+        bankId: BANK_ID,
+      }),
+      financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+      financialRecordType: FinancialRecordType.OUTGO,
+      costCenter: {
+        costCenterId: COST_CENTER_ID,
+        name: "Cost Center",
+      } as never,
+    })
+    await createFinancialRecord({
+      financialRecordId: "urn:financialRecord:rebuild-usd",
+      amount: 40,
+      date: new Date("2026-10-15T00:00:00.000Z"),
+      availabilityAccount: accountFrom(ACCOUNT_USD_ID, {
+        type: AccountType.BANK,
+        symbol: "US$",
+        bankId: BANK_ID,
+      }),
+      financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+      financialRecordType: FinancialRecordType.OUTGO,
+      costCenter: {
+        costCenterId: COST_CENTER_ID,
+        name: "Cost Center",
+      } as never,
+    })
+
+    await CostCenterMasterMongoRepository.getInstance().rebuildCostCentersMaster(
+      {
+        churchId: CHURCH_ID,
+        year: 2026,
+        month: 10,
+      }
+    )
+
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 }, "R$")
+    ).toMatchObject({
+      total: 100,
+      symbol: "R$",
+    })
+    expect(
+      await getCostCenterMaster(
+        COST_CENTER_ID,
+        { year: 2026, month: 10 },
+        "US$"
+      )
+    ).toMatchObject({
+      total: 40,
+      symbol: "US$",
+    })
+    expect(
+      await db.collection("cost_centers_master").countDocuments({
+        churchId: CHURCH_ID,
+        month: 10,
+        year: 2026,
+      })
+    ).toBe(2)
+  })
+
+  it("does not assign R$ when rebuilding cost centers from records without currency", async () => {
+    await db.collection("financial_records").insertOne({
+      financialRecordId: "urn:financialRecord:rebuild-without-currency",
+      churchId: CHURCH_ID,
+      amount: 100,
+      date: new Date("2026-10-15T00:00:00.000Z"),
+      status: FinancialRecordStatus.CLEARED,
+      type: FinancialRecordType.OUTGO,
+      costCenter: { costCenterId: COST_CENTER_ID, name: "Cost Center" },
+      availabilityAccount: {
+        availabilityAccountId: "account-legacy",
+        accountName: "Legacy",
+        accountType: "BANK",
+      },
+      financialConcept: {
+        affectsResult: true,
+        affectsBalance: false,
+      },
+    })
+
+    await expect(
+      CostCenterMasterMongoRepository.getInstance().rebuildCostCentersMaster({
+        churchId: CHURCH_ID,
+        year: 2026,
+        month: 10,
+      })
+    ).rejects.toThrow("without currency")
+
+    expect(
+      await db.collection("cost_centers_master").countDocuments({
+        churchId: CHURCH_ID,
+        month: 10,
+        year: 2026,
+      })
+    ).toBe(0)
+  })
+
+  it("books a recurring payment in its accounting competence period and closes the payment in the same transaction", async () => {
+    await db.collection("recurringPayments").insertOne({
+      recurringPaymentId: "recurring-1",
+      churchId: CHURCH_ID,
+      financialConceptId: "concept-outgo",
+      costCenterId: COST_CENTER_ID,
+      name: "Energy",
+      type: "FIXED",
+      amount: 100,
+      dayOfMonth: 10,
+      status: "ACTIVE",
+      currentPayment: {
+        competence: "2026-11",
+        externalReference: "urn:recurringPayment:recurring-1:2026-11",
+        amount: 100,
+        paymentMethod: "PIX",
+        bankId: BANK_ID,
+        availabilityAccountId: ACCOUNT_BANK_ID,
+        status: "PAID",
+        updatedAt: new Date("2026-11-04T12:00:00.000Z"),
+      },
+    })
+
+    await createFinancialRecord({
+      financialRecordId: "urn:financialRecord:recurring-1",
+      amount: 100,
+      date: new Date("2026-12-02T00:00:00.000Z"),
+      financialRecordType: FinancialRecordType.OUTGO,
+      status: FinancialRecordStatus.RECONCILED,
+      financialConcept: buildConcept({
+        financialConceptId: "concept-outgo",
+        type: ConceptType.OUTGO,
+      }),
+      costCenter: {
+        costCenterId: COST_CENTER_ID,
+        name: "Cost Center",
+      } as never,
+      recurringPaymentId: "recurring-1",
+      recurringCompetence: "2026-11",
+      bankingExternalReference: "urn:recurringPayment:recurring-1:2026-11",
+    })
+
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 12 })
+    ).toBeNull()
+
+    await createFinancialRecord({
+      financialRecordId: "urn:financialRecord:december-regular-1",
+      amount: 50,
+      date: new Date("2026-12-10T00:00:00.000Z"),
+      financialRecordType: FinancialRecordType.OUTGO,
+      financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+      costCenter: {
+        costCenterId: COST_CENTER_ID,
+        name: "Cost Center",
+      } as never,
+    })
+
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 11 })
+    ).toMatchObject({
+      totalOutput: 100,
+      totalInput: 0,
+    })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 11 })
+    ).toMatchObject({
+      total: 100,
+    })
+
+    await AvailabilityAccountMasterMongoRepository.getInstance().rebuildAvailabilityAccountsMaster(
+      { churchId: CHURCH_ID, year: 2026, month: 11 }
+    )
+    await AvailabilityAccountMasterMongoRepository.getInstance().rebuildAvailabilityAccountsMaster(
+      { churchId: CHURCH_ID, year: 2026, month: 12 }
+    )
+    await CostCenterMasterMongoRepository.getInstance().rebuildCostCentersMaster(
+      { churchId: CHURCH_ID, year: 2026, month: 11 }
+    )
+    await CostCenterMasterMongoRepository.getInstance().rebuildCostCentersMaster(
+      { churchId: CHURCH_ID, year: 2026, month: 12 }
+    )
+
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 11 })
+    ).toMatchObject({
+      totalOutput: 100,
+      totalInput: 0,
+    })
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 12 })
+    ).toMatchObject({
+      totalOutput: 50,
+      totalInput: 0,
+    })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 11 })
+    ).toMatchObject({
+      total: 100,
+    })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 12 })
+    ).toMatchObject({
+      total: 50,
+    })
+    const recurring = await db.collection("recurringPayments").findOne({
+      recurringPaymentId: "recurring-1",
+    })
+    expect(recurring?.currentPayment).toBeUndefined()
+  })
+
+  it("keeps availability and cost center accumulators separated by currency", async () => {
+    await createFinancialRecord({
+      financialRecordId: "urn:financialRecord:brl",
+      amount: 100,
+      date: new Date("2026-10-15T00:00:00.000Z"),
+      availabilityAccount: accountFrom(ACCOUNT_BANK_ID, {
+        type: AccountType.BANK,
+        symbol: "R$",
+        bankId: BANK_ID,
+      }),
+      financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+      financialRecordType: FinancialRecordType.OUTGO,
+      costCenter: {
+        costCenterId: COST_CENTER_ID,
+        name: "Cost Center",
+      } as never,
+    })
+    await createFinancialRecord({
+      financialRecordId: "urn:financialRecord:usd",
+      amount: 40,
+      date: new Date("2026-10-15T00:00:00.000Z"),
+      availabilityAccount: accountFrom(ACCOUNT_USD_ID, {
+        type: AccountType.BANK,
+        symbol: "US$",
+        bankId: BANK_ID,
+      }),
+      financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+      financialRecordType: FinancialRecordType.OUTGO,
+      costCenter: {
+        costCenterId: COST_CENTER_ID,
+        name: "Cost Center",
+      } as never,
+    })
+
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      totalOutput: 100,
+      availabilityAccount: { symbol: "R$" },
+    })
+    expect(
+      await getMaster(ACCOUNT_USD_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      totalOutput: 40,
+      availabilityAccount: { symbol: "US$" },
+    })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 }, "R$")
+    ).toMatchObject({ total: 100, symbol: "R$" })
+    expect(
+      await getCostCenterMaster(
+        COST_CENTER_ID,
+        { year: 2026, month: 10 },
+        "US$"
+      )
+    ).toMatchObject({ total: 40, symbol: "US$" })
+  })
+
+  it("does not lose amounts under concurrent operations on the same availability account", async () => {
+    const amount = 10
+    const operations = 8
+    const useCase = createStandardUseCase()
+
+    await Promise.all(
+      Array.from({ length: operations }, (_, index) =>
+        useCase.execute(
+          recordArgs({
+            financialRecordId: `urn:financialRecord:concurrent-account-${index}`,
+            amount,
+          })
+        )
+      )
+    )
+
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({
+      balance: 1000 + amount * operations,
+    })
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      totalInput: amount * operations,
+    })
+    expect(await db.collection("financial_records").countDocuments()).toBe(
+      operations
+    )
+  })
+
+  it("does not lose amounts under concurrent operations on the same cost center", async () => {
+    const amount = 10
+    const operations = 6
+    const accounts = Array.from({ length: operations }, (_, index) => {
+      const accountId = `account-concurrent-${index}`
+      return seedAccount(accountId, {
+        accountType: AccountType.BANK,
+        balance: 1000,
+        symbol: "R$",
+        bankId: BANK_ID,
+      }).then(() => accountId)
+    })
+    const accountIds = await Promise.all(accounts)
+    const useCase = createStandardUseCase()
+
+    await Promise.all(
+      accountIds.map((accountId, index) =>
+        useCase.execute(
+          recordArgs({
+            financialRecordId: `urn:financialRecord:concurrent-cc-${index}`,
+            amount,
+            financialRecordType: FinancialRecordType.OUTGO,
+            financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+            availabilityAccount: accountFrom(accountId, {
+              type: AccountType.BANK,
+              symbol: "R$",
+              bankId: BANK_ID,
+            }),
+            costCenter: {
+              costCenterId: COST_CENTER_ID,
+              name: "Cost Center",
+            } as never,
+          })
+        )
+      )
+    )
+
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      total: amount * operations,
+    })
+  })
+
+  it("rolls back every persistence stage completely", async () => {
+    const stages = [
+      {
+        name: "financial record",
+        repositories: () => ({
+          financialRecordRepository: Object.assign(
+            Object.create(FinanceRecordMongoRepository.getInstance()),
+            {
+              upsert: async () => {
+                throw new Error("stage:financialRecord")
+              },
+            }
+          ),
+        }),
+      },
+      {
+        name: "availability account balance",
+        repositories: () => ({
+          availabilityAccountRepository: Object.assign(
+            Object.create(AvailabilityAccountMongoRepository.getInstance()),
+            {
+              adjustBalance: async () => {
+                throw new Error("stage:balance")
+              },
+            }
+          ),
+        }),
+      },
+      {
+        name: "availability account master",
+        repositories: () => ({
+          availabilityAccountMasterRepository: Object.assign(
+            Object.create(
+              AvailabilityAccountMasterMongoRepository.getInstance()
+            ),
+            {
+              incrementMovement: async () => {
+                throw new Error("stage:availabilityMaster")
+              },
+            }
+          ),
+        }),
+      },
+      {
+        name: "cost center master",
+        repositories: () => ({
+          costCenterMasterRepository: Object.assign(
+            Object.create(CostCenterMasterMongoRepository.getInstance()),
+            {
+              incrementTotal: async () => {
+                throw new Error("stage:costCenterMaster")
+              },
+            }
+          ),
+        }),
+      },
+      {
+        name: "bank movement",
+        repositories: () => ({
+          movementBankRepository: Object.assign(
+            Object.create(MovementBankMongoRepository.getInstance()),
+            {
+              upsert: async () => {
+                throw new Error("stage:bankMovement")
+              },
+            }
+          ),
+        }),
+      },
+    ]
+
+    for (const stage of stages) {
+      await db.collection("financial_records").deleteMany({})
+      await db.collection("availability_accounts_master").deleteMany({})
+      await db.collection("cost_centers_master").deleteMany({})
+      await db.collection("movement_bank").deleteMany({})
+      await db
+        .collection("availability_accounts")
+        .updateOne(
+          { availabilityAccountId: ACCOUNT_BANK_ID },
+          { $set: { balance: 1000 } }
+        )
+
+      const useCase = createUseCaseWithOverrides(stage.repositories())
+
+      await expect(
+        useCase.execute(
+          recordArgs({
+            financialRecordId: `urn:financialRecord:stage-${stage.name}`,
+            amount: 100,
+            financialRecordType: FinancialRecordType.OUTGO,
+            financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+            costCenter: {
+              costCenterId: COST_CENTER_ID,
+              name: "Cost Center",
+            } as never,
+          })
+        )
+      ).rejects.toThrow(`stage:`)
+
+      expect(await db.collection("financial_records").countDocuments()).toBe(0)
+      expect(
+        await db.collection("availability_accounts_master").countDocuments()
+      ).toBe(0)
+      expect(await db.collection("cost_centers_master").countDocuments()).toBe(
+        0
+      )
+      expect(await db.collection("movement_bank").countDocuments()).toBe(0)
+      expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 1000 })
+    }
+  })
+
+  it("applies realization effects exactly once when a pending record is cleared and the update is retried", async () => {
+    await createFinancialRecord({
+      financialRecordId: "urn:financialRecord:pending-1",
+      amount: 100,
+      status: FinancialRecordStatus.PENDING,
+      financialRecordType: FinancialRecordType.OUTGO,
+      financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+      costCenter: {
+        costCenterId: COST_CENTER_ID,
+        name: "Cost Center",
+      } as never,
+    })
+
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 1000 })
+    expect(await db.collection("movement_bank").countDocuments()).toBe(0)
+
+    const updateUseCase = new UpdateFinancialRecord(
+      FinancialYearMongoRepository.getInstance(),
+      FinanceRecordMongoRepository.getInstance(),
+      AvailabilityAccountMongoRepository.getInstance(),
+      new ApplyFinancialRecordEffects(
+        AvailabilityAccountMongoRepository.getInstance(),
+        AvailabilityAccountMasterMongoRepository.getInstance(),
+        FinancialConfigurationMongoRepository.getInstance(),
+        CostCenterMasterMongoRepository.getInstance(),
+        MovementBankMongoRepository.getInstance(),
+        BankMongoRepository.getInstance()
+      )
+    )
+    const stored = await db.collection("financial_records").findOne({
+      financialRecordId: "urn:financialRecord:pending-1",
+    })
+    const updateArgs = {
+      financialRecord: { ...stored, id: stored?._id.toString() },
+      status: FinancialRecordStatus.CLEARED,
+    }
+
+    await updateUseCase.execute(updateArgs)
+    await updateUseCase.execute(updateArgs)
+
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 900 })
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      totalOutput: 100,
+      totalInput: 0,
+    })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 })
+    ).toMatchObject({ total: 100 })
+    expect(await db.collection("movement_bank").countDocuments()).toBe(1)
+  })
+
+  it("does not reapply financial effects when the same operation is re-executed after commit", async () => {
+    const useCase = createStandardUseCase()
+    const args = recordArgs({
+      financialRecordId: "urn:financialRecord:idempotent-1",
+      amount: 75,
+      costCenter: {
+        costCenterId: COST_CENTER_ID,
+        name: "Cost Center",
+      } as never,
+    })
+
+    await useCase.execute(args)
+    await useCase.execute(args)
+
+    expect(
+      await db.collection("financial_records").countDocuments({
+        financialRecordId: "urn:financialRecord:idempotent-1",
+      })
+    ).toBe(1)
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 1075 })
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      totalInput: 75,
+    })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      total: 75,
+    })
+    expect(await db.collection("movement_bank").countDocuments()).toBe(1)
+
+    const updateUseCase = new UpdateFinancialRecord(
+      FinancialYearMongoRepository.getInstance(),
+      FinanceRecordMongoRepository.getInstance(),
+      AvailabilityAccountMongoRepository.getInstance(),
+      new ApplyFinancialRecordEffects(
+        AvailabilityAccountMongoRepository.getInstance(),
+        AvailabilityAccountMasterMongoRepository.getInstance(),
+        FinancialConfigurationMongoRepository.getInstance(),
+        CostCenterMasterMongoRepository.getInstance(),
+        MovementBankMongoRepository.getInstance(),
+        BankMongoRepository.getInstance()
+      )
+    )
+    const stored = await db.collection("financial_records").findOne({
+      financialRecordId: "urn:financialRecord:idempotent-1",
+    })
+    const updateArgs = {
+      financialRecord: { ...stored },
+      status: FinancialRecordStatus.CLEARED,
+    }
+    await updateUseCase.execute(updateArgs)
+    await updateUseCase.execute(updateArgs)
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 1075 })
+  })
+
+  it("keeps master totals consistent when rebuild runs concurrently with two financial operations", async () => {
+    for (let index = 0; index < 10; index++) {
+      await createFinancialRecord({
+        financialRecordId: `urn:financialRecord:rebuild-initial-${index}`,
+        amount: 1000,
+        financialRecordType: FinancialRecordType.OUTGO,
+        financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+        costCenter: {
+          costCenterId: COST_CENTER_ID,
+          name: "Cost Center",
+        } as never,
+      })
+    }
+
+    await Promise.all([
+      createFinancialRecord({
+        financialRecordId: "urn:financialRecord:rebuild-operation-a",
+        amount: 500,
+        financialRecordType: FinancialRecordType.OUTGO,
+        financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+        costCenter: {
+          costCenterId: COST_CENTER_ID,
+          name: "Cost Center",
+        } as never,
+      }),
+      createFinancialRecord({
+        financialRecordId: "urn:financialRecord:rebuild-operation-b",
+        amount: 500,
+        financialRecordType: FinancialRecordType.OUTGO,
+        financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+        costCenter: {
+          costCenterId: COST_CENTER_ID,
+          name: "Cost Center",
+        } as never,
+      }),
+      AvailabilityAccountMasterMongoRepository.getInstance().rebuildAvailabilityAccountsMaster(
+        {
+          churchId: CHURCH_ID,
+          year: 2026,
+          month: 10,
+        }
+      ),
+      CostCenterMasterMongoRepository.getInstance().rebuildCostCentersMaster({
+        churchId: CHURCH_ID,
+        year: 2026,
+        month: 10,
+      }),
+    ])
+
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      totalInput: 0,
+      totalOutput: 11000,
+    })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      total: 11000,
+    })
+    expect(await db.collection("financial_records").countDocuments()).toBe(12)
+    expect(await db.collection("movement_bank").countDocuments()).toBe(12)
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({
+      balance: -10000,
+    })
+  })
+
+  it("keeps existing masters consistent under concurrent financial operations", async () => {
+    await createFinancialRecord({
+      financialRecordId: "urn:financialRecord:existing-master-initial",
+      amount: 1000,
+      financialRecordType: FinancialRecordType.OUTGO,
+      financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+      costCenter: {
+        costCenterId: COST_CENTER_ID,
+        name: "Cost Center",
+      } as never,
+    })
+
+    await Promise.all(
+      Array.from({ length: 6 }, (_, index) =>
+        createFinancialRecord({
+          financialRecordId: `urn:financialRecord:existing-master-${index}`,
+          amount: 100,
+          financialRecordType: FinancialRecordType.OUTGO,
+          financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+          costCenter: {
+            costCenterId: COST_CENTER_ID,
+            name: "Cost Center",
+          } as never,
+        })
+      )
+    )
+
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      totalOutput: 1600,
+    })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      total: 1600,
+    })
+  })
+
+  it("handles concurrent creation of missing masters with currency grouping", async () => {
+    await db.collection("financial_records").insertOne({
+      financialRecordId: "urn:financialRecord:concurrent-master-seed",
+      churchId: CHURCH_ID,
+      amount: 100,
+      date: new Date("2026-10-15T00:00:00.000Z"),
+      status: FinancialRecordStatus.CLEARED,
+      type: FinancialRecordType.OUTGO,
+      costCenter: { costCenterId: COST_CENTER_ID, name: "Cost Center" },
+      availabilityAccount: {
+        availabilityAccountId: ACCOUNT_USD_ID,
+        accountName: ACCOUNT_USD_ID,
+        accountType: AccountType.BANK,
+        symbol: "US$",
+      },
+      financialConcept: {
+        affectsCashFlow: true,
+        affectsResult: true,
+        affectsBalance: false,
+      },
+    })
+
+    const usdAccount = accountFrom(ACCOUNT_USD_ID, {
+      type: AccountType.BANK,
+      symbol: "US$",
+      bankId: BANK_ID,
+    })
+
+    await Promise.all([
+      AvailabilityAccountMasterMongoRepository.getInstance().rebuildAvailabilityAccountsMaster(
+        {
+          churchId: CHURCH_ID,
+          year: 2026,
+          month: 10,
+        }
+      ),
+      CostCenterMasterMongoRepository.getInstance().rebuildCostCentersMaster({
+        churchId: CHURCH_ID,
+        year: 2026,
+        month: 10,
+      }),
+      createFinancialRecord({
+        financialRecordId: "urn:financialRecord:concurrent-master-a",
+        amount: 500,
+        financialRecordType: FinancialRecordType.OUTGO,
+        financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+        availabilityAccount: usdAccount,
+        costCenter: {
+          costCenterId: COST_CENTER_ID,
+          name: "Cost Center",
+        } as never,
+      }),
+      createFinancialRecord({
+        financialRecordId: "urn:financialRecord:concurrent-master-b",
+        amount: 500,
+        financialRecordType: FinancialRecordType.OUTGO,
+        financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+        availabilityAccount: usdAccount,
+        costCenter: {
+          costCenterId: COST_CENTER_ID,
+          name: "Cost Center",
+        } as never,
+      }),
+    ])
+
+    expect(
+      await getMaster(ACCOUNT_USD_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      totalOutput: 1100,
+    })
+    expect(
+      await getCostCenterMaster(
+        COST_CENTER_ID,
+        { year: 2026, month: 10 },
+        "US$"
+      )
+    ).toMatchObject({
+      total: 1100,
+      symbol: "US$",
+    })
+    expect(
+      await db.collection("availability_accounts_master").countDocuments({
+        availabilityAccountMasterId: `10-2026-${ACCOUNT_USD_ID}`,
+      })
+    ).toBe(1)
+    expect(
+      await db.collection("cost_centers_master").countDocuments({
+        costCenterMasterId: `10-2026-${COST_CENTER_ID}-US$`,
+      })
+    ).toBe(1)
+  })
+
+  it("does not lose a master created concurrently while rebuilding an empty period", async () => {
+    await Promise.all([
+      AvailabilityAccountMasterMongoRepository.getInstance().rebuildAvailabilityAccountsMaster(
+        {
+          churchId: CHURCH_ID,
+          year: 2026,
+          month: 10,
+        }
+      ),
+      CostCenterMasterMongoRepository.getInstance().rebuildCostCentersMaster({
+        churchId: CHURCH_ID,
+        year: 2026,
+        month: 10,
+      }),
+      createFinancialRecord({
+        financialRecordId: "urn:financialRecord:empty-rebuild-concurrent",
+        amount: 500,
+        financialRecordType: FinancialRecordType.OUTGO,
+        financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+        costCenter: {
+          costCenterId: COST_CENTER_ID,
+          name: "Cost Center",
+        } as never,
+      }),
+    ])
+
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      totalOutput: 500,
+    })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      total: 500,
+    })
+    expect(await db.collection("financial_records").countDocuments()).toBe(1)
+  })
+
+  it("supports two concurrent rebuilds of the same period", async () => {
+    await db.collection("financial_records").insertMany([
+      {
+        financialRecordId: "urn:financialRecord:double-rebuild-1",
+        churchId: CHURCH_ID,
+        amount: 300,
+        date: new Date("2026-10-15T00:00:00.000Z"),
+        status: FinancialRecordStatus.CLEARED,
+        type: FinancialRecordType.OUTGO,
+        financialConcept: {
+          affectsCashFlow: true,
+          affectsResult: true,
+          affectsBalance: false,
+        },
+        costCenter: { costCenterId: COST_CENTER_ID, name: "Cost Center" },
+        availabilityAccount: {
+          availabilityAccountId: ACCOUNT_BANK_ID,
+          accountName: ACCOUNT_BANK_ID,
+          accountType: AccountType.BANK,
+          symbol: "R$",
+        },
+      },
+      {
+        financialRecordId: "urn:financialRecord:double-rebuild-2",
+        churchId: CHURCH_ID,
+        amount: 200,
+        date: new Date("2026-10-15T00:00:00.000Z"),
+        status: FinancialRecordStatus.CLEARED,
+        type: FinancialRecordType.OUTGO,
+        financialConcept: {
+          affectsCashFlow: true,
+          affectsResult: true,
+          affectsBalance: false,
+        },
+        costCenter: { costCenterId: COST_CENTER_ID, name: "Cost Center" },
+        availabilityAccount: {
+          availabilityAccountId: ACCOUNT_BANK_ID,
+          accountName: ACCOUNT_BANK_ID,
+          accountType: AccountType.BANK,
+          symbol: "R$",
+        },
+      },
+    ])
+
+    await Promise.all([
+      AvailabilityAccountMasterMongoRepository.getInstance().rebuildAvailabilityAccountsMaster(
+        {
+          churchId: CHURCH_ID,
+          year: 2026,
+          month: 10,
+        }
+      ),
+      AvailabilityAccountMasterMongoRepository.getInstance().rebuildAvailabilityAccountsMaster(
+        {
+          churchId: CHURCH_ID,
+          year: 2026,
+          month: 10,
+        }
+      ),
+      CostCenterMasterMongoRepository.getInstance().rebuildCostCentersMaster({
+        churchId: CHURCH_ID,
+        year: 2026,
+        month: 10,
+      }),
+      CostCenterMasterMongoRepository.getInstance().rebuildCostCentersMaster({
+        churchId: CHURCH_ID,
+        year: 2026,
+        month: 10,
+      }),
+    ])
+
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      totalOutput: 500,
+    })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      total: 500,
+    })
+    expect(
+      await db.collection("availability_accounts_master").countDocuments({
+        availabilityAccountMasterId: `10-2026-${ACCOUNT_BANK_ID}`,
+      })
+    ).toBe(1)
+    expect(
+      await db.collection("cost_centers_master").countDocuments({
+        costCenterMasterId: `10-2026-${COST_CENTER_ID}-R$`,
+      })
+    ).toBe(1)
+  })
+
+  it("rolls back availability master rebuilds when a write fails mid-transaction", async () => {
+    const repo = AvailabilityAccountMasterMongoRepository.getInstance()
+    const realCollection = await (repo as any).collection()
+    await db.collection("availability_accounts_master").insertMany([
+      {
+        availabilityAccountMasterId: `10-2026-${ACCOUNT_BANK_ID}`,
+        availabilityAccount: {
+          availabilityAccountId: ACCOUNT_BANK_ID,
+          accountName: ACCOUNT_BANK_ID,
+          symbol: "R$",
+        },
+        churchId: CHURCH_ID,
+        month: 10,
+        year: 2026,
+        totalInput: 0,
+        totalOutput: 5,
+      },
+      {
+        availabilityAccountMasterId: `10-2026-${ACCOUNT_CASH_ID}`,
+        availabilityAccount: {
+          availabilityAccountId: ACCOUNT_CASH_ID,
+          accountName: ACCOUNT_CASH_ID,
+          symbol: "R$",
+        },
+        churchId: CHURCH_ID,
+        month: 10,
+        year: 2026,
+        totalInput: 0,
+        totalOutput: 6,
+      },
+    ])
+    await db.collection("financial_records").insertMany([
+      {
+        financialRecordId: "urn:financialRecord:rollback-availability-1",
+        churchId: CHURCH_ID,
+        amount: 100,
+        date: new Date("2026-10-15T00:00:00.000Z"),
+        status: FinancialRecordStatus.CLEARED,
+        type: FinancialRecordType.OUTGO,
+        financialConcept: { affectsCashFlow: true },
+        availabilityAccount: {
+          availabilityAccountId: ACCOUNT_BANK_ID,
+          accountName: ACCOUNT_BANK_ID,
+          accountType: AccountType.BANK,
+          symbol: "R$",
+        },
+      },
+      {
+        financialRecordId: "urn:financialRecord:rollback-availability-2",
+        churchId: CHURCH_ID,
+        amount: 200,
+        date: new Date("2026-10-15T00:00:00.000Z"),
+        status: FinancialRecordStatus.CLEARED,
+        type: FinancialRecordType.OUTGO,
+        financialConcept: { affectsCashFlow: true },
+        availabilityAccount: {
+          availabilityAccountId: ACCOUNT_CASH_ID,
+          accountName: ACCOUNT_CASH_ID,
+          accountType: AccountType.CASH,
+          symbol: "R$",
+        },
+      },
+    ])
+    let updates = 0
+    const failingCollection = {
+      updateOne: async (...args: any[]) => {
+        updates++
+        if (updates === 2) throw new Error("rebuild write failed")
+        return (realCollection as any).updateOne(...args)
+      },
+      deleteMany: (...args: any[]) =>
+        (realCollection as any).deleteMany(...args),
+    }
+    ;(repo as any).collection = async () => failingCollection
+    try {
+      await expect(
+        repo.rebuildAvailabilityAccountsMaster({
+          churchId: CHURCH_ID,
+          year: 2026,
+          month: 10,
+        })
+      ).rejects.toThrow("rebuild write failed")
+    } finally {
+      delete (repo as any).collection
+    }
+
+    expect(
+      await db.collection("availability_accounts_master").findOne({
+        availabilityAccountMasterId: `10-2026-${ACCOUNT_BANK_ID}`,
+      })
+    ).toMatchObject({ totalOutput: 5 })
+    expect(
+      await db.collection("availability_accounts_master").findOne({
+        availabilityAccountMasterId: `10-2026-${ACCOUNT_CASH_ID}`,
+      })
+    ).toMatchObject({ totalOutput: 6 })
+  })
+
+  it("rolls back cost center master rebuilds when a write fails mid-transaction", async () => {
+    const repo = CostCenterMasterMongoRepository.getInstance()
+    const realCollection = await (repo as any).collection()
+    await db.collection("cost_centers_master").insertMany([
+      {
+        costCenterMasterId: `10-2026-${COST_CENTER_ID}-R$`,
+        churchId: CHURCH_ID,
+        costCenter: {
+          costCenterId: COST_CENTER_ID,
+          costCenterName: "Cost Center",
+        },
+        month: 10,
+        year: 2026,
+        total: 5,
+        lastMove: new Date("2026-10-01T00:00:00.000Z"),
+        symbol: "R$",
+      },
+      {
+        costCenterMasterId: "10-2026-cost-center-2-R$",
+        churchId: CHURCH_ID,
+        costCenter: {
+          costCenterId: "cost-center-2",
+          costCenterName: "Cost Center 2",
+        },
+        month: 10,
+        year: 2026,
+        total: 6,
+        lastMove: new Date("2026-10-01T00:00:00.000Z"),
+        symbol: "R$",
+      },
+    ])
+    await db.collection("financial_records").insertMany([
+      {
+        financialRecordId: "urn:financialRecord:rollback-cc-1",
+        churchId: CHURCH_ID,
+        amount: 100,
+        date: new Date("2026-10-15T00:00:00.000Z"),
+        status: FinancialRecordStatus.CLEARED,
+        type: FinancialRecordType.OUTGO,
+        financialConcept: { affectsResult: true },
+        costCenter: { costCenterId: COST_CENTER_ID, name: "Cost Center" },
+        availabilityAccount: { symbol: "R$" },
+      },
+      {
+        financialRecordId: "urn:financialRecord:rollback-cc-2",
+        churchId: CHURCH_ID,
+        amount: 200,
+        date: new Date("2026-10-15T00:00:00.000Z"),
+        status: FinancialRecordStatus.CLEARED,
+        type: FinancialRecordType.OUTGO,
+        financialConcept: { affectsResult: true },
+        costCenter: { costCenterId: "cost-center-2", name: "Cost Center 2" },
+        availabilityAccount: { symbol: "R$" },
+      },
+    ])
+    let updates = 0
+    const failingCollection = {
+      updateOne: async (...args: any[]) => {
+        updates++
+        if (updates === 2) throw new Error("rebuild write failed")
+        return (realCollection as any).updateOne(...args)
+      },
+      deleteMany: (...args: any[]) =>
+        (realCollection as any).deleteMany(...args),
+    }
+    ;(repo as any).collection = async () => failingCollection
+    try {
+      await expect(
+        repo.rebuildCostCentersMaster({
+          churchId: CHURCH_ID,
+          year: 2026,
+          month: 10,
+        })
+      ).rejects.toThrow("rebuild write failed")
+    } finally {
+      delete (repo as any).collection
+    }
+
+    expect(
+      await db.collection("cost_centers_master").findOne({
+        costCenterMasterId: `10-2026-${COST_CENTER_ID}-R$`,
+      })
+    ).toMatchObject({ total: 5 })
+    expect(
+      await db.collection("cost_centers_master").findOne({
+        costCenterMasterId: "10-2026-cost-center-2-R$",
+      })
+    ).toMatchObject({ total: 6 })
+  })
+
+  it("deletes obsolete masters even when the aggregation returns no records", async () => {
+    await db.collection("availability_accounts_master").insertMany([
+      {
+        availabilityAccountMasterId: `10-2026-${ACCOUNT_BANK_ID}`,
+        availabilityAccount: {
+          availabilityAccountId: ACCOUNT_BANK_ID,
+          accountName: ACCOUNT_BANK_ID,
+          symbol: "R$",
+        },
+        churchId: CHURCH_ID,
+        month: 10,
+        year: 2026,
+        totalInput: 10,
+        totalOutput: 0,
+      },
+      {
+        availabilityAccountMasterId: `9-2026-${ACCOUNT_BANK_ID}`,
+        availabilityAccount: {
+          availabilityAccountId: ACCOUNT_BANK_ID,
+          accountName: ACCOUNT_BANK_ID,
+          symbol: "R$",
+        },
+        churchId: CHURCH_ID,
+        month: 9,
+        year: 2026,
+        totalInput: 10,
+        totalOutput: 0,
+      },
+    ])
+    await db.collection("cost_centers_master").insertMany([
+      {
+        costCenterMasterId: `10-2026-${COST_CENTER_ID}-R$`,
+        churchId: CHURCH_ID,
+        costCenter: {
+          costCenterId: COST_CENTER_ID,
+          costCenterName: "Cost Center",
+        },
+        month: 10,
+        year: 2026,
+        total: 10,
+        lastMove: new Date("2026-10-01T00:00:00.000Z"),
+        symbol: "R$",
+      },
+      {
+        costCenterMasterId: `9-2026-${COST_CENTER_ID}-R$`,
+        churchId: CHURCH_ID,
+        costCenter: {
+          costCenterId: COST_CENTER_ID,
+          costCenterName: "Cost Center",
+        },
+        month: 9,
+        year: 2026,
+        total: 10,
+        lastMove: new Date("2026-09-01T00:00:00.000Z"),
+        symbol: "R$",
+      },
+    ])
+
+    await AvailabilityAccountMasterMongoRepository.getInstance().rebuildAvailabilityAccountsMaster(
+      { churchId: CHURCH_ID, year: 2026, month: 10 }
+    )
+    await CostCenterMasterMongoRepository.getInstance().rebuildCostCentersMaster(
+      { churchId: CHURCH_ID, year: 2026, month: 10 }
+    )
+
+    expect(
+      await db.collection("availability_accounts_master").countDocuments({
+        churchId: CHURCH_ID,
+        year: 2026,
+        month: 10,
+      })
+    ).toBe(0)
+    expect(
+      await db.collection("availability_accounts_master").countDocuments({
+        churchId: CHURCH_ID,
+        year: 2026,
+        month: 9,
+      })
+    ).toBe(1)
+    expect(
+      await db.collection("cost_centers_master").countDocuments({
+        churchId: CHURCH_ID,
+        year: 2026,
+        month: 10,
+      })
+    ).toBe(0)
+    expect(
+      await db.collection("cost_centers_master").countDocuments({
+        churchId: CHURCH_ID,
+        year: 2026,
+        month: 9,
+      })
+    ).toBe(1)
+  })
+})

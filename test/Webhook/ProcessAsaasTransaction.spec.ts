@@ -20,12 +20,11 @@ const { ProcessAsaasTransactionService } =
   await import("@/Webhook/infrastructure/services/ProcessAsaasTransaction.service")
 const {
   CancelFinancialRecord,
-  DispatchCreateFinancialRecord,
+  CreateFinancialRecord,
   RegisterContributionsOnline,
 } = await import("@/Financial/applications")
-const { FinancialConcept, FinancialRecordType } = await import(
-  "@/Financial/domain"
-)
+const { FinancialConcept, FinancialRecordType } =
+  await import("@/Financial/domain")
 const { MemberMongoRepository } = await import("@/Church/infrastructure")
 const { StorageProviderService } = await import("@/Shared/infrastructure")
 const { FinancialYearMongoRepository } =
@@ -35,6 +34,11 @@ const { AvailabilityAccountMongoRepository } =
 const { FinanceRecordMongoRepository, OnlineContributionsMongoRepository } =
   await import("@/Financial/infrastructure")
 const { QueueService } = await import("@/package/queue/infrastructure")
+const { AccountsReceivableMongoRepository } =
+  await import("@/AccountsReceivable/infrastructure/persistence/AccountsReceivableMongoRepository")
+const { PayAccountReceivable } =
+  await import("@/AccountsReceivable/applications/PayAccountReceivable")
+const { MongoTransaction } = await import("@abejarano/ts-mongodb-criteria")
 
 afterEach(() => {
   jest.restoreAllMocks()
@@ -210,11 +214,17 @@ describe("ProcessAsaasTransactionService received", () => {
     const availabilityAccounts = {
       one: jest
         .fn()
-        .mockResolvedValue({ getAvailabilityAccountId: () => "availability-1" }),
+        .mockResolvedValue({
+          getAvailabilityAccountId: () => "availability-1",
+        }),
     }
     const concepts = { one: jest.fn().mockResolvedValue(concept) }
     const financeRecords = { one: jest.fn().mockResolvedValue(undefined) }
-    const churches = { one: jest.fn().mockResolvedValue({}) }
+    const churches = {
+      one: jest.fn().mockResolvedValue({
+        getSymbolFormatMoney: () => "R$",
+      }),
+    }
 
     jest
       .spyOn(MemberMongoRepository, "getInstance")
@@ -230,11 +240,14 @@ describe("ProcessAsaasTransactionService received", () => {
       .mockReturnValue({} as never)
     jest.spyOn(QueueService, "getInstance").mockReturnValue({} as never)
 
+    jest
+      .spyOn(MongoTransaction, "run")
+      .mockImplementation(async (callback) => callback({} as MongoTransaction))
     const register = jest
       .spyOn(RegisterContributionsOnline.prototype, "execute")
       .mockResolvedValue(undefined)
     const dispatch = jest
-      .spyOn(DispatchCreateFinancialRecord.prototype, "execute")
+      .spyOn(CreateFinancialRecord.prototype, "execute")
       .mockResolvedValue(undefined)
 
     const service = new ProcessAsaasTransactionService(
@@ -273,6 +286,7 @@ describe("ProcessAsaasTransactionService received", () => {
       status: "PROCESSED",
       financialRecordId: record.financialRecordId,
     })
+    expect(ctx.dispatch.mock.calls[0]![1]).toEqual(expect.anything())
   })
 
   it("does not book the income when the contribution cannot be persisted", async () => {
@@ -284,5 +298,40 @@ describe("ProcessAsaasTransactionService received", () => {
     )
 
     expect(ctx.dispatch).not.toHaveBeenCalled()
+  })
+
+  it("does not duplicate contribution history when an installment payment was already processed", async () => {
+    const ctx = setupReceived()
+    const account = {
+      getAccountReceivableId: () => "receivable-1",
+      getAmountPending: () => 100,
+      getInstallments: () => [
+        {
+          installmentId: "inst-1",
+          status: "PENDING",
+          amount: 100,
+          amountPending: 100,
+        },
+      ],
+      getInstallment: (installmentId: string) => ({ installmentId }),
+      getFinancialConcept: () => ctx.concept,
+    }
+    jest
+      .spyOn(AccountsReceivableMongoRepository, "getInstance")
+      .mockReturnValue({
+        one: jest.fn().mockResolvedValue(account),
+      } as never)
+    const payReceivable = jest
+      .spyOn(PayAccountReceivable.prototype, "execute")
+      .mockResolvedValue(false)
+
+    await ctx.service.handle({
+      ...receivedOperation,
+      id: "evt-installment-1",
+      externalReference: "urn:installment:inst-1",
+    })
+
+    expect(payReceivable).toHaveBeenCalledTimes(1)
+    expect(ctx.register).not.toHaveBeenCalled()
   })
 })

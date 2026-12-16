@@ -46,6 +46,7 @@ import { Cache } from "@/Shared/decorators"
 import type { ISupplier } from "@/AccountsPayable/domain/interfaces/Supplier"
 import { Logger } from "@/Shared/adapter"
 import { AvailabilityAccountMongoRepository } from "@/Financial/infrastructure/persistence"
+import { createCreateFinancialRecord } from "@/Financial/infrastructure/factories/FinancialRecordUseCaseFactory"
 
 @Controller("/api/v1/account-payable")
 export class AccountPayableController {
@@ -102,7 +103,8 @@ export class AccountPayableController {
         AccountsPayableMongoRepository.getInstance(),
         QueueService.getInstance(),
         FinancialConceptMongoRepository.getInstance(),
-        FinancialConfigurationMongoRepository.getInstance()
+        FinancialConfigurationMongoRepository.getInstance(),
+        createCreateFinancialRecord()
       ).execute({
         ...body,
         createdBy: req.auth.name,

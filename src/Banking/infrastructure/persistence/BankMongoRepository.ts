@@ -1,4 +1,7 @@
-import { MongoRepository } from "@abejarano/ts-mongodb-criteria"
+import {
+  MongoRepository,
+  MongoTransaction,
+} from "@abejarano/ts-mongodb-criteria"
 import type { IBankRepository } from "@/Banking/domain/interfaces/BankRepository.interface"
 import { Bank } from "@/Banking/domain/Bank"
 import { Collection } from "mongodb"
@@ -35,12 +38,16 @@ export class BankMongoRepository
     )
   }
 
-  async findById(bankId: string): Promise<Bank | undefined> {
+  async findById(
+    bankId: string,
+    transaction?: MongoTransaction
+  ): Promise<Bank | undefined> {
     const collection = await this.collection()
+    const session = MongoTransaction.sessionFor(transaction)
 
     const result = await collection.findOne<any>(
       { "banks.bankId": bankId },
-      { projection: { _id: 1, churchId: 1, "banks.$": 1 } }
+      { projection: { _id: 1, churchId: 1, "banks.$": 1 }, session }
     )
 
     if (!result) {

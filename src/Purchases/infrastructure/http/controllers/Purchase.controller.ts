@@ -31,7 +31,7 @@ import {
   FinancialConfigurationMongoRepository,
 } from "@/FinanceConfig/infrastructure/presistence"
 import { AvailabilityAccountMongoRepository } from "@/Financial/infrastructure/persistence"
-import { QueueService } from "@/package/queue/infrastructure/QueueService.ts"
+import { createCreateFinancialRecord } from "@/Financial/infrastructure/factories/FinancialRecordUseCaseFactory"
 import CreditPurchaseValidator from "@/Purchases/infrastructure/http/validators/CreditPurchase.validator.ts"
 import { mergePdfFilesService } from "@/Purchases/infrastructure/services/MergePdfFiles.service.ts"
 import { readPurchaseFromPdfs } from "@/Purchases/infrastructure/services/ReadPDF.service.ts"
@@ -80,7 +80,7 @@ export class PurchaseController {
         AvailabilityAccountMongoRepository.getInstance(),
         FinancialConfigurationMongoRepository.getInstance(),
         FinancialConceptMongoRepository.getInstance(),
-        QueueService.getInstance()
+        createCreateFinancialRecord()
       ).execute(request)
 
       res.status(HttpStatus.CREATED).send({ message: "Purchase recorded" })

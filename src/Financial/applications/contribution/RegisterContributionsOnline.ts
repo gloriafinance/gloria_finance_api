@@ -9,7 +9,7 @@ import { Member } from "@/Church/domain"
 import type { IFinancialYearRepository } from "@/ConsolidatedFinancial/domain"
 import { FinancialMonthValidator } from "@/ConsolidatedFinancial/applications"
 import type { IOnlineContributionsRepository } from "../../domain/interfaces"
-import { Logger } from "@/Shared/adapter"
+import { type DatabaseTransactionContext, Logger } from "@/Shared/adapter"
 import { DateBR, StringToDate } from "@/Shared/helpers"
 
 export class RegisterContributionsOnline {
@@ -35,7 +35,8 @@ export class RegisterContributionsOnline {
     },
 
     member: Member,
-    financialConcept: FinancialConcept
+    financialConcept: FinancialConcept,
+    transaction?: DatabaseTransactionContext
   ) {
     this.logger.info(
       `RegisterContributionsOnline contributionRequest: ${JSON.stringify(params)} member: ${member.getName()} financialConcept: ${financialConcept.getName()}`
@@ -58,9 +59,12 @@ export class RegisterContributionsOnline {
     // booked. The contribution is unique per financial record, so a repeated
     // registration must not create a second row or fail on the unique index.
     if (financialRecordId) {
-      const existing = await this.contributionRepository.one({
-        financialRecordId,
-      })
+      const existing = await this.contributionRepository.one(
+        {
+          financialRecordId,
+        },
+        { transaction }
+      )
 
       if (existing) {
         this.logger.info(
@@ -70,11 +74,14 @@ export class RegisterContributionsOnline {
       }
     }
 
-    await new FinancialMonthValidator(this.financialYearRepository).validate({
-      churchId: member.getChurch().churchId,
-      month: new Date(paidAt).getUTCMonth() + 1,
-      year: date.getFullYear(),
-    })
+    await new FinancialMonthValidator(this.financialYearRepository).validate(
+      {
+        churchId: member.getChurch().churchId,
+        month: new Date(paidAt).getUTCMonth() + 1,
+        year: date.getFullYear(),
+      },
+      transaction
+    )
 
     let voucher = bankTransferReceipt
     if (voucher && typeof voucher !== "string") {
@@ -99,6 +106,6 @@ export class RegisterContributionsOnline {
       financialRecordId,
     })
 
-    await this.contributionRepository.upsert(contribution)
+    await this.contributionRepository.upsert(contribution, transaction)
   }
 }

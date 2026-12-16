@@ -206,6 +206,10 @@ describe("PayAccountPayable", () => {
     setBucketName: jest.fn(),
   } as jest.Mocked<IStorageService>
 
+  const createFinancialRecord = {
+    execute: jest.fn(),
+  }
+
   let useCase: PayAccountPayable
 
   beforeEach(() => {
@@ -228,12 +232,14 @@ describe("PayAccountPayable", () => {
     storageService.deleteFile.mockResolvedValue(undefined)
     storageService.downloadFile.mockResolvedValue("download")
 
+    createFinancialRecord.execute.mockResolvedValue(undefined)
     useCase = new PayAccountPayable(
       availabilityAccountRepository,
       accountPayableRepository,
       queueService,
       financialConceptRepository,
-      financialConfigurationRepository
+      financialConfigurationRepository,
+      createFinancialRecord as never
     )
   })
 

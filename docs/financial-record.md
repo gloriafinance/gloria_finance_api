@@ -35,8 +35,10 @@ confirmada del proveedor bancario puede llevar a `void` tanto un registro
 `bankingExternalReference` del registro coincida con la referencia confirmada.
 La reversión se contabiliza en el mes de la **fecha de cancelación**, no en el
 mes original del registro, porque es ahí donde se abre el movimiento de
-reversión. El registro `REVERSAL` y la anulación del original se guardan en la
-misma transacción; los efectos de saldo se publican después del commit.
+reversión. El registro `REVERSAL`, la anulación del original y todos sus efectos
+(saldo de disponibilidad, maestro de disponibilidad, maestro de centro de costo
+y movimiento bancario) se guardan en la misma transacción MongoDB. Si falla
+cualquier escritura, la operación completa hace rollback.
 
 En un ingreso PIX cuya contribución en línea está vinculada por
 `financialRecordId`, la contribución pasa a `REFUNDED` dentro de esa misma

@@ -8,6 +8,11 @@ import {
 
 export type BankingOperationType = "DEPOSIT" | "WITHDRAWAL" | "INTEREST"
 
+export type UpdateStatusFinancialRecordQueue = {
+  financialRecord: any
+  status: FinancialRecordStatus
+}
+
 export type FinancialRecordCreateQueue = {
   financialRecordId?: string
   churchId: string

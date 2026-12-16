@@ -1,4 +1,7 @@
-import type { IRepository } from "@abejarano/ts-mongodb-criteria"
+import type {
+  IRepository,
+  MongoTransaction,
+} from "@abejarano/ts-mongodb-criteria"
 import {
   RecurringPayments,
   type CurrentRecurringPayment,
@@ -7,6 +10,7 @@ import {
 export interface IRecurringPaymentsRepository extends IRepository<RecurringPayments> {
   saveIfCurrentPaymentMatches(
     recurringPayment: RecurringPayments,
-    expected: CurrentRecurringPayment | undefined
+    expected: CurrentRecurringPayment | undefined,
+    transaction?: MongoTransaction
   ): Promise<boolean>
 }

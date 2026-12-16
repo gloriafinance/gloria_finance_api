@@ -9,11 +9,11 @@ import {
   AvailabilityAccountMongoRepository,
   FinancialConceptMongoRepository,
 } from "@/FinanceConfig/infrastructure/presistence"
+import { RegisterContributionsOnline } from "@/Financial/applications"
 import {
-  CancelFinancialRecord,
-  DispatchCreateFinancialRecord,
-  RegisterContributionsOnline,
-} from "@/Financial/applications"
+  createCancelFinancialRecord,
+  createCreateFinancialRecord,
+} from "@/Financial/infrastructure/factories/FinancialRecordUseCaseFactory"
 import {
   BankingRefundAmountMismatch,
   BankingTransferCancellationMismatch,
@@ -29,7 +29,7 @@ import {
   OnlineContributionsMongoRepository,
 } from "@/Financial/infrastructure"
 import { QueueService } from "@/package/queue/infrastructure"
-import { Logger, Urn } from "@/Shared/adapter"
+import { DatabaseTransaction, Logger, Urn } from "@/Shared/adapter"
 import {
   AmountValue,
   InstallmentsStatus,
@@ -141,12 +141,8 @@ export class ProcessAsaasTransactionService {
         financialRecordId: record.getFinancialRecordId(),
       })
 
-    await new CancelFinancialRecord(
-      FinancialYearMongoRepository.getInstance(),
-      FinanceRecordMongoRepository.getInstance(),
-      AvailabilityAccountMongoRepository.getInstance(),
-      QueueService.getInstance(),
-      OnlineContributionsMongoRepository.getInstance()
+    await createCancelFinancialRecord(
+      QueueService.getInstance()
     ).executeBankingTransferCancellation({
       existing: record,
       externalReference: input.providerPaymentId,
@@ -210,36 +206,41 @@ export class ProcessAsaasTransactionService {
       description += ":" + input.payer.name
     }
 
-    // The contribution link must be durable before the income is booked. A
-    // refund that arrives while the income already exists but the contribution
-    // is still pending would otherwise reverse the income and leave a
-    // processed contribution pointing at a void record.
-    await this.recordHistoryInContributions({
-      concept,
-      input,
-      voucher,
-      member,
-      financialRecordId,
+    await DatabaseTransaction.run(async (transaction) => {
+      // The contribution link and the income commit together: a refund can
+      // never observe an income without the contribution that owns it.
+      await this.recordHistoryInContributions(
+        {
+          concept,
+          input,
+          voucher,
+          member,
+          financialRecordId,
+        },
+        transaction
+      )
+
+      await createCreateFinancialRecord().execute(
+        {
+          voucher,
+          availabilityAccount,
+          financialRecordId,
+          createdBy: "system",
+          description,
+          financialConcept: concept,
+          financialRecordType: FinancialRecordType.INCOME,
+          source: FinancialRecordSource.AUTO,
+          status: FinancialRecordStatus.RECONCILED,
+          churchId: input.churchId,
+          amount: input.amount,
+          date: new Date(input.date),
+          bankingExternalReference: input.providerPaymentId,
+        },
+        transaction
+      )
     })
 
-    await Promise.all([
-      new DispatchCreateFinancialRecord(QueueService.getInstance()).execute({
-        voucher,
-        availabilityAccount,
-        financialRecordId,
-        createdBy: "system",
-        description,
-        financialConcept: concept,
-        financialRecordType: FinancialRecordType.INCOME,
-        source: FinancialRecordSource.AUTO,
-        status: FinancialRecordStatus.RECONCILED,
-        churchId: input.churchId,
-        amount: input.amount,
-        date: new Date(input.date),
-        bankingExternalReference: input.providerPaymentId,
-      }),
-      this.notify(member),
-    ])
+    await this.notify(member)
   }
 
   private async paymentAccountReceivable(params: {
@@ -278,40 +279,52 @@ export class ProcessAsaasTransactionService {
       input.amount
     )
 
-    await new PayAccountReceivable(
-      this.financialConceptRepository,
-      this.availabilityAccountRepository,
-      AccountsReceivableMongoRepository.getInstance(),
-      QueueService.getInstance()
-    ).execute({
-      accountReceivableId: account.getAccountReceivableId(),
-      installmentId: account.getInstallment(input.externalReference)
-        ?.installmentId!,
-      installmentIds,
-      financialTransactionId: Urn.create({
-        entity: "financialRecord",
-        entityId: input.id,
-      }),
-      availabilityAccountId,
-      churchId: input.churchId,
-      amount: AmountValue.create(input.amount),
-      date: new Date(input.date),
-      voucher,
-      concept: account.getFinancialConcept().getName(),
-      createdBy: "system",
-      symbol,
+    await DatabaseTransaction.run(async (transaction) => {
+      const processed = await new PayAccountReceivable(
+        this.financialConceptRepository,
+        this.availabilityAccountRepository,
+        AccountsReceivableMongoRepository.getInstance(),
+        this.financeRecordRepository,
+        createCreateFinancialRecord()
+      ).execute(
+        {
+          accountReceivableId: account.getAccountReceivableId(),
+          installmentId: account.getInstallment(input.externalReference)
+            ?.installmentId!,
+          installmentIds,
+          financialTransactionId: Urn.create({
+            entity: "financialRecord",
+            entityId: input.id,
+          }),
+          availabilityAccountId,
+          churchId: input.churchId,
+          amount: AmountValue.create(input.amount),
+          date: new Date(input.date),
+          voucher,
+          concept: account.getFinancialConcept().getName(),
+          createdBy: "system",
+          symbol,
+        },
+        transaction
+      )
+
+      if (!processed) {
+        return
+      }
+
+      await this.recordHistoryInContributions(
+        {
+          concept: account.getFinancialConcept(),
+          input,
+          voucher,
+          member,
+          accountReceivableId: account.getAccountReceivableId(),
+        },
+        transaction
+      )
     })
 
-    await Promise.all([
-      this.notify(member),
-      this.recordHistoryInContributions({
-        concept: account.getFinancialConcept(),
-        input,
-        voucher,
-        member,
-        accountReceivableId: account.getAccountReceivableId(),
-      }),
-    ])
+    await this.notify(member)
   }
 
   private installmentIdsForPayment(
@@ -379,14 +392,17 @@ export class ProcessAsaasTransactionService {
     })
   }
 
-  private async recordHistoryInContributions(params: {
-    concept: FinancialConcept
-    input: Operation
-    voucher?: string
-    member: Member | null
-    accountReceivableId?: string
-    financialRecordId?: string
-  }) {
+  private async recordHistoryInContributions(
+    params: {
+      concept: FinancialConcept
+      input: Operation
+      voucher?: string
+      member: Member | null
+      accountReceivableId?: string
+      financialRecordId?: string
+    },
+    transaction?: Parameters<RegisterContributionsOnline["execute"]>[3]
+  ) {
     const {
       voucher,
       member,
@@ -419,7 +435,8 @@ export class ProcessAsaasTransactionService {
         financialRecordId,
       },
       member,
-      concept
+      concept,
+      transaction
     )
   }
 

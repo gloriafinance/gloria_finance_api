@@ -7,9 +7,12 @@ import {
   FinancialRecordStatus,
   FinancialRecordType,
 } from "@/Financial/domain/enums/FinancialRecordType.enum"
-import { DispatchUpdateStatusFinancialRecord } from "@/Financial/applications/dispatchers/DispatchUpdateStatusFinancialRecord"
 import type { IFinancialRecordRepository } from "@/Financial/domain/interfaces"
-import type { IQueueService } from "@/package/queue/domain"
+import {
+  DatabaseTransaction,
+  type DatabaseTransactionContext,
+} from "@/Shared/adapter"
+import type { UpdateFinancialRecord } from "@/Financial/applications/financeRecord/UpdateFinancialRecord"
 
 const DIRECTION_TO_TYPES: Record<
   BankStatementDirection,
@@ -24,63 +27,73 @@ const DIRECTION_TO_TYPES: Record<
 
 export class BankStatementReconciler {
   private readonly logger = Logger(BankStatementReconciler.name)
-  private readonly dispatcher: DispatchUpdateStatusFinancialRecord
 
   constructor(
     private readonly bankStatementRepository: IBankStatementRepository,
     private readonly financialRecordRepository: IFinancialRecordRepository,
-    queueService: IQueueService
-  ) {
-    this.dispatcher = new DispatchUpdateStatusFinancialRecord(queueService)
-  }
+    private readonly updateFinancialRecord: UpdateFinancialRecord
+  ) {}
 
   async execute(statement: BankStatement): Promise<{
     matched: boolean
     financialRecordId?: string
   }> {
-    const match = await this.findMatchingFinancialRecord(statement)
-
-    if (!match) {
-      statement.markUnmatched()
-      await this.bankStatementRepository.updateStatus(
-        statement.getBankStatementId(),
-        statement.getReconciliationStatus()
+    return await DatabaseTransaction.run(async (transaction) => {
+      const match = await this.findMatchingFinancialRecord(
+        statement,
+        transaction
       )
 
-      this.logger.info("Bank statement pending manual reconciliation", {
+      if (!match) {
+        statement.markUnmatched()
+        await this.bankStatementRepository.updateStatus(
+          statement.getBankStatementId(),
+          statement.getReconciliationStatus(),
+          undefined,
+          transaction
+        )
+
+        this.logger.info("Bank statement pending manual reconciliation", {
+          bankStatementId: statement.getBankStatementId(),
+          churchId: statement.getChurchId(),
+        })
+
+        return { matched: false }
+      }
+
+      statement.reconcile(match.getFinancialRecordId())
+
+      await this.bankStatementRepository.updateStatus(
+        statement.getBankStatementId(),
+        statement.getReconciliationStatus(),
+        match.getFinancialRecordId(),
+        transaction
+      )
+
+      await this.updateFinancialRecord.execute(
+        {
+          financialRecord: { ...match.toPrimitives(), id: match.getId() },
+          status: FinancialRecordStatus.RECONCILED,
+        },
+        undefined,
+        transaction
+      )
+
+      this.logger.info("Bank statement reconciled", {
         bankStatementId: statement.getBankStatementId(),
-        churchId: statement.getChurchId(),
+        financialRecordId: match.getFinancialRecordId(),
       })
 
-      return { matched: false }
-    }
-
-    statement.reconcile(match.getFinancialRecordId())
-
-    await this.bankStatementRepository.updateStatus(
-      statement.getBankStatementId(),
-      statement.getReconciliationStatus(),
-      match.getFinancialRecordId()
-    )
-
-    this.dispatcher.execute({
-      financialRecord: { ...match.toPrimitives(), id: match.getId() },
-      status: FinancialRecordStatus.RECONCILED,
+      return {
+        matched: true,
+        financialRecordId: match.getFinancialRecordId(),
+      }
     })
-
-    this.logger.info("Bank statement reconciled", {
-      bankStatementId: statement.getBankStatementId(),
-      financialRecordId: match.getFinancialRecordId(),
-    })
-
-    return {
-      matched: true,
-      financialRecordId: match.getFinancialRecordId(),
-    }
   }
 
   private async findMatchingFinancialRecord(
-    statement: BankStatement
+    statement: BankStatement,
+    transaction: DatabaseTransactionContext
   ): Promise<FinanceRecord | null> {
     const postedAt = statement.getPostedAt()
     const directionTypes = DIRECTION_TO_TYPES[statement.getDirection()]
@@ -102,7 +115,7 @@ export class BankStatementReconciler {
         statement.getAvailabilityAccount().availabilityAccountId,
     }
 
-    return await this.financialRecordRepository.one(filters)
+    return await this.financialRecordRepository.one(filters, { transaction })
   }
 
   private shiftDate(date: Date, days: number): Date {

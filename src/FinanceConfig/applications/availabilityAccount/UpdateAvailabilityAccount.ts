@@ -3,7 +3,6 @@ import {
   type UpdateAvailabilityAccountRequest,
 } from "@/FinanceConfig/domain"
 import { Logger } from "@/Shared/adapter"
-import { SearchAvailabilityAccount } from "@/FinanceConfig/applications"
 
 export class UpdateAvailabilityAccount {
   private logger = Logger(UpdateAvailabilityAccount.name)
@@ -15,20 +14,13 @@ export class UpdateAvailabilityAccount {
   async execute(request: UpdateAvailabilityAccountRequest): Promise<void> {
     this.logger.info(`Updating availability account`, request)
 
-    const availabilityAccount = await new SearchAvailabilityAccount(
-      this.availabilityAccountRepository
-    ).execute({
+    await this.availabilityAccountRepository.updateAdminInfo({
       availabilityAccountId: request.availabilityAccountId,
       churchId: request.churchId,
+      accountName: request.accountName,
+      active: request.active,
     })
 
-    availabilityAccount.setAccountName(request.accountName)
-
-    request.active
-      ? availabilityAccount.enable()
-      : availabilityAccount.disable()
-
-    await this.availabilityAccountRepository.upsert(availabilityAccount)
     this.logger.info(`Finished updating availability account`)
   }
 }

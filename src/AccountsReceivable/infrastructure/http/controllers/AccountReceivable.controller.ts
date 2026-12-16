@@ -14,7 +14,6 @@ import {
   Can,
   PermissionMiddleware,
   QueueService,
-  StorageProviderService,
 } from "@/Shared/infrastructure"
 import CreateAccountReceivableValidator from "@/AccountsReceivable/infrastructure/http/validators/CreateAccountReceivable.validator"
 import { FindChurchById } from "@/Church/applications"
@@ -33,6 +32,7 @@ import {
   AvailabilityAccountMongoRepository,
   FinancialConceptMongoRepository,
 } from "@/FinanceConfig/infrastructure/presistence"
+import { FinanceRecordMongoRepository } from "@/Financial/infrastructure/persistence"
 import {
   AccountReceivable,
   type AccountReceivableRequest,
@@ -46,9 +46,8 @@ import domainResponse from "@/Shared/helpers/domainResponse"
 import { Logger } from "@/Shared/adapter"
 import type { Paginate } from "@abejarano/ts-mongodb-criteria"
 import PayAccountReceivableValidator from "@/AccountsReceivable/infrastructure/http/validators/PayAccountReceivable.validator"
-import { FinanceRecordMongoRepository } from "@/Financial/infrastructure"
 import { CreateFinancialRecordJob } from "@/Financial/applications"
-import { FinancialYearMongoRepository } from "@/ConsolidatedFinancial/infrastructure"
+import { createCreateFinancialRecord } from "@/Financial/infrastructure/factories/FinancialRecordUseCaseFactory"
 import { toFinancialRecordType } from "@/Financial/domain/mappers"
 import {
   FinancialRecordSource,
@@ -115,10 +114,7 @@ export class AccountReceivableController {
         )
 
         await new CreateFinancialRecordJob(
-          FinancialYearMongoRepository.getInstance(),
-          FinanceRecordMongoRepository.getInstance(),
-          StorageProviderService.getInstance(),
-          QueueService.getInstance()
+          createCreateFinancialRecord()
         ).handle({
           createdBy: req.auth.userId!,
           description: `${financialConcept.getName()}: ${body.debtor.name}`,
@@ -193,7 +189,8 @@ export class AccountReceivableController {
         FinancialConceptMongoRepository.getInstance(),
         AvailabilityAccountMongoRepository.getInstance(),
         AccountsReceivableMongoRepository.getInstance(),
-        QueueService.getInstance()
+        FinanceRecordMongoRepository.getInstance(),
+        createCreateFinancialRecord()
       ).execute({
         ...body,
         churchId: req.auth.churchId,

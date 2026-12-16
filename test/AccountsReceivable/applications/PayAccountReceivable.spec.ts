@@ -19,7 +19,6 @@ import type {
 } from "@/Financial/domain/interfaces"
 import { AmountValue, InstallmentsStatus } from "@/Shared/domain"
 import { MongoTransaction } from "@abejarano/ts-mongodb-criteria"
-import type { IQueueService } from "@/package/queue/domain"
 
 type AccountReceivablePrimitives = ReturnType<
   AccountReceivable["toPrimitives"]
@@ -115,6 +114,10 @@ const createRequest = (overrides: Partial<any> = {}) => ({
 })
 
 describe("PayAccountReceivable", () => {
+  const financialConceptRepository = {
+    one: jest.fn(),
+  }
+
   const financialRecordRepository = {
     deleteByFinancialRecordId: jest.fn(),
     list: jest.fn(),
@@ -136,9 +139,9 @@ describe("PayAccountReceivable", () => {
     upsert: jest.fn(),
   } as unknown as jest.Mocked<IAccountsReceivableRepository>
 
-  const queueService = {
-    dispatch: jest.fn(),
-  } as jest.Mocked<IQueueService>
+  const createFinancialRecord = {
+    execute: jest.fn(),
+  }
 
   let useCase: PayAccountReceivable
 
@@ -152,11 +155,14 @@ describe("PayAccountReceivable", () => {
     availabilityAccountRepository.one.mockResolvedValue(
       createAvailabilityAccount()
     )
+    financialRecordRepository.one.mockResolvedValue(null)
+    createFinancialRecord.execute.mockResolvedValue(undefined)
     useCase = new PayAccountReceivable(
-      financialRecordRepository,
+      financialConceptRepository as never,
       availabilityAccountRepository,
       accountReceivableRepository,
-      queueService
+      financialRecordRepository,
+      createFinancialRecord as never
     )
   })
 
@@ -190,15 +196,74 @@ describe("PayAccountReceivable", () => {
     expect(accountReceivableRepository.upsert).not.toHaveBeenCalled()
   })
 
-  it("uses the payment date when dispatching the financial record", async () => {
+  it("uses the payment date when creating the financial record", async () => {
     const date = new Date("2026-08-31T23:30:00.000Z")
 
     await useCase.execute(createRequest({ date }))
 
-    expect(queueService.dispatch).toHaveBeenCalledWith(
-      expect.anything(),
+    expect(createFinancialRecord.execute).toHaveBeenCalledWith(
       expect.objectContaining({ date }),
-      undefined
+      expect.anything()
     )
   })
+
+  const existingReceivableRecord = (overrides?: {
+    churchId?: string
+    amount?: number
+    reference?: { type: string; entityId: string }
+  }) =>
+    ({
+      getFinancialRecordId: () => "tx-1",
+      getChurchId: () => overrides?.churchId ?? "church-1",
+      getAmount: () => overrides?.amount ?? 100,
+      getReference: () =>
+        overrides?.reference ?? {
+          type: "AccountReceivable",
+          entityId: "receivable-1 installments installment-1",
+        },
+    }) as never
+
+  it("does not mutate installments or debt when the financial record already exists", async () => {
+    financialRecordRepository.one.mockResolvedValueOnce(
+      existingReceivableRecord()
+    )
+
+    await expect(useCase.execute(createRequest())).resolves.toBe(false)
+
+    expect(financialRecordRepository.one).toHaveBeenCalledWith(
+      { financialRecordId: "tx-1" },
+      { transaction: expect.anything() }
+    )
+    expect(accountReceivableRepository.one).not.toHaveBeenCalled()
+    expect(accountReceivableRepository.upsert).not.toHaveBeenCalled()
+    expect(createFinancialRecord.execute).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["church", { churchId: "church-2" }],
+    ["amount", { amount: 99 }],
+    [
+      "receivable reference",
+      {
+        reference: {
+          type: "AccountReceivable",
+          entityId: "receivable-2 installments installment-1",
+        },
+      },
+    ],
+  ])(
+    "rejects an existing financial record whose %s does not match the settlement",
+    async (_label, overrides) => {
+      financialRecordRepository.one.mockResolvedValueOnce(
+        existingReceivableRecord(overrides)
+      )
+
+      await expect(useCase.execute(createRequest())).rejects.toThrow(
+        "does not match the requested receivable settlement"
+      )
+      expect(accountReceivableRepository.one).not.toHaveBeenCalled()
+      expect(accountReceivableRepository.upsert).not.toHaveBeenCalled()
+      expect(createFinancialRecord.execute).not.toHaveBeenCalled()
+    }
+  )
 })

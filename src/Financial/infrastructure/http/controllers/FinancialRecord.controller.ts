@@ -39,6 +39,10 @@ import {
   OnlineContributionsMongoRepository,
 } from "../../persistence"
 import { CreateFinancialRecordJob } from "@/Financial/applications/jobs/CreateFinancialRecord.job"
+import {
+  createApplyFinancialRecordEffects,
+  createCreateFinancialRecord,
+} from "@/Financial/infrastructure/factories/FinancialRecordUseCaseFactory"
 import { toFinancialRecordType } from "@/Financial/domain/mappers"
 import {
   FindCostCenterByCostCenterId,
@@ -115,7 +119,8 @@ export class FinancialRecordController {
       ...body,
       churchId: req.auth.churchId,
     }
-    let deleteVoucherOnRollback = false
+    let confirmed = false
+    let uploadedVoucher: string | undefined
 
     try {
       const financialConcept =
@@ -153,19 +158,14 @@ export class FinancialRecordController {
       }
 
       if (req?.files?.file) {
-        request.voucher = await StorageProviderService.getInstance().uploadFile(
+        uploadedVoucher = await StorageProviderService.getInstance().uploadFile(
           req?.files?.file
         )
+        request.voucher = uploadedVoucher
       }
 
-      await new CreateFinancialRecordJob(
-        FinancialYearMongoRepository.getInstance(),
-        FinanceRecordMongoRepository.getInstance(),
-        StorageProviderService.getInstance(),
-        QueueService.getInstance()
-      ).handle({
+      await new CreateFinancialRecordJob(createCreateFinancialRecord()).handle({
         ...request,
-        deleteVoucherOnRollback,
         costCenter,
         financialConcept,
         financialRecordType: toFinancialRecordType(financialConcept.getType()),
@@ -173,14 +173,15 @@ export class FinancialRecordController {
         status: FinancialRecordStatus.CLEARED,
         source: FinancialRecordSource.MANUAL,
       } as FinancialRecordCreateQueue)
+      confirmed = true
 
       res.status(HttpStatus.CREATED).send({
         message: "successful financial record registration",
       })
     } catch (e) {
-      if (request.voucher) {
+      if (!confirmed && uploadedVoucher) {
         await StorageProviderService.getInstance()
-          .deleteFile(request.voucher)
+          .deleteFile(uploadedVoucher)
           .catch(() => undefined)
       }
 
@@ -205,8 +206,7 @@ export class FinancialRecordController {
         FinanceRecordMongoRepository.getInstance(),
         AvailabilityAccountMongoRepository.getInstance(),
         FinancialConceptMongoRepository.getInstance(),
-        ChurchMongoRepository.getInstance(),
-        QueueService.getInstance()
+        createApplyFinancialRecordEffects()
       ).execute({
         ...body,
         churchId: req.auth.churchId,
@@ -235,7 +235,8 @@ export class FinancialRecordController {
         FinanceRecordMongoRepository.getInstance(),
         AvailabilityAccountMongoRepository.getInstance(),
         QueueService.getInstance(),
-        OnlineContributionsMongoRepository.getInstance()
+        OnlineContributionsMongoRepository.getInstance(),
+        createApplyFinancialRecordEffects()
       ).execute({
         financialRecordId: financialRecordId,
         churchId: req.auth.churchId,
@@ -263,7 +264,8 @@ export class FinancialRecordController {
         FinanceRecordMongoRepository.getInstance(),
         AvailabilityAccountMongoRepository.getInstance(),
         QueueService.getInstance(),
-        OnlineContributionsMongoRepository.getInstance()
+        OnlineContributionsMongoRepository.getInstance(),
+        createApplyFinancialRecordEffects()
       ).execute({
         transferId,
         churchId: req.auth.churchId,

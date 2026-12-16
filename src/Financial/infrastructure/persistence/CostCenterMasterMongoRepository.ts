@@ -1,6 +1,7 @@
 import {
   MongoClientFactory,
   MongoRepository,
+  MongoTransaction,
 } from "@abejarano/ts-mongodb-criteria"
 import {
   ConceptType,
@@ -9,8 +10,11 @@ import {
   FinancialRecordStatus,
 } from "../../domain"
 import type { ICostCenterMasterRepository } from "../../domain/interfaces"
-import { Logger } from "@/Shared/adapter"
+import { DatabaseTransaction, Logger } from "@/Shared/adapter"
+import { GenericException } from "@/Shared/domain"
 import { Collection } from "mongodb"
+import MasterBalanceIdentifier from "../../applications/helpers/MasterBalanceIdentifier"
+import { accountingPeriodAggregationFields } from "../../applications/helpers/FinancialAccountingPeriod"
 
 export class CostCenterMasterMongoRepository
   extends MongoRepository<CostCenterMaster>
@@ -41,13 +45,60 @@ export class CostCenterMasterMongoRepository
     return client.db().collection(FinanceRecord.collectionName())
   }
 
+  async incrementTotal(
+    params: {
+      churchId: string
+      costCenterId: string
+      costCenterName: string
+      symbol: string
+      amount: number
+      operation?: "add" | "subtract"
+      period: { year: number; month: number }
+      lastMove: Date
+    },
+    transaction?: MongoTransaction
+  ): Promise<void> {
+    const collection = await this.collection()
+    const session = MongoTransaction.sessionFor(transaction)
+    const costCenterMasterId = `${MasterBalanceIdentifier(
+      params.costCenterId,
+      params.period
+    )}-${params.symbol}`
+    const delta =
+      params.operation === "subtract" ? -params.amount : params.amount
+
+    await collection.updateOne(
+      { costCenterMasterId },
+      {
+        $inc: { total: delta },
+        $set: { lastMove: params.lastMove },
+        $setOnInsert: {
+          churchId: params.churchId,
+          costCenter: {
+            costCenterId: params.costCenterId,
+            costCenterName: params.costCenterName,
+          },
+          month: params.period.month,
+          year: params.period.year,
+          symbol: params.symbol,
+        },
+      },
+      { upsert: true, ...(session ? { session } : {}) }
+    )
+  }
+
   async findById(
-    costCenterMasterId: string
+    costCenterMasterId: string,
+    transaction?: MongoTransaction
   ): Promise<CostCenterMaster | undefined> {
     const collection = await this.collection()
-    const document = await collection.findOne({
-      costCenterMasterId,
-    })
+    const session = MongoTransaction.sessionFor(transaction)
+    const document = await collection.findOne(
+      {
+        costCenterMasterId,
+      },
+      session ? { session } : undefined
+    )
 
     return document
       ? CostCenterMaster.fromPrimitives({
@@ -79,6 +130,12 @@ export class CostCenterMasterMongoRepository
     )
   }
 
+  /**
+   * Reconstrucción transaccional del periodo: relee y agrega dentro de la
+   * misma transacción que escribe los maestros. El mecanismo nativo de
+   * reintentos de `withTransaction` repite la reconstrucción completa ante
+   * conflictos transitorios con operaciones financieras concurrentes.
+   */
   async rebuildCostCentersMaster(filter: {
     churchId: string
     year: number
@@ -94,19 +151,12 @@ export class CostCenterMasterMongoRepository
 
     // 1) Fuente: financial_records
     const financialRecordsCollection = await this.financialRecordsCollection()
-
-    const startDate = month
-      ? new Date(Date.UTC(year, month - 1, 1))
-      : new Date(Date.UTC(year, 0, 1))
-    const endDate = month
-      ? new Date(Date.UTC(year, month, 1))
-      : new Date(Date.UTC(year + 1, 0, 1))
+    const masterCollection = await this.collection()
 
     const pipeline = [
       {
         $match: {
           churchId,
-          date: { $gte: startDate, $lt: endDate },
           status: {
             $in: [
               FinancialRecordStatus.CLEARED,
@@ -122,17 +172,31 @@ export class CostCenterMasterMongoRepository
         },
       },
       {
+        $addFields: accountingPeriodAggregationFields(),
+      },
+      {
+        $match: {
+          accountingYear: year,
+          ...(month !== undefined ? { accountingMonth: month } : {}),
+        },
+      },
+      {
         $project: {
           costCenter: "$costCenter",
           costCenterId: "$costCenter.costCenterId",
           amount: { $abs: "$amount" },
           date: "$date",
+          symbol: "$availabilityAccount.symbol",
         },
       },
       {
         $group: {
-          _id: "$costCenterId",
+          _id: {
+            costCenterId: "$costCenterId",
+            symbol: "$symbol",
+          },
           costCenter: { $first: "$costCenter" },
+          symbol: { $first: "$symbol" },
           total: { $sum: "$amount" },
           lastMove: { $max: "$date" },
         },
@@ -140,7 +204,8 @@ export class CostCenterMasterMongoRepository
       {
         $project: {
           _id: 0,
-          costCenterId: "$_id",
+          costCenterId: "$_id.costCenterId",
+          symbol: "$_id.symbol",
           costCenter: 1,
           total: 1,
           lastMove: 1,
@@ -148,53 +213,76 @@ export class CostCenterMasterMongoRepository
       },
     ]
 
-    const aggregated = await financialRecordsCollection
-      .aggregate(pipeline)
-      .toArray()
+    await DatabaseTransaction.run(async (transaction) => {
+      const session = MongoTransaction.sessionFor(transaction)!
+      const aggregated = await financialRecordsCollection
+        .aggregate(pipeline, { session })
+        .toArray()
 
-    if (!aggregated.length) {
-      this.logger.info(
-        `No cost centers found to rebuild for churchId=${churchId}, year=${year}, month=${month}`
-      )
-      return
-    }
+      if (
+        aggregated.some(
+          (item) =>
+            typeof item.symbol !== "string" || item.symbol.trim().length === 0
+        )
+      ) {
+        throw new GenericException(
+          "Cannot rebuild cost centers master: financial record without currency"
+        )
+      }
 
-    // 2) Escribir en cost_centers_master
-    const masterCollection = await this.collection()
+      const docs = aggregated.map((item) => {
+        const symbol = item.symbol
+        return {
+          churchId,
+          costCenter: {
+            costCenterName: item.costCenter.name,
+            costCenterId: item.costCenter.costCenterId,
+          },
+          costCenterMasterId: `${month ?? 0}-${year}-${item.costCenter.costCenterId}-${symbol}`,
+          total: item.total ?? 0,
+          lastMove: item.lastMove ?? new Date(),
+          month,
+          year,
+          symbol,
+        }
+      })
 
-    const deleteFilter: any = {
-      churchId,
-      month,
-      year,
-    }
+      for (const doc of docs) {
+        await masterCollection.updateOne(
+          {
+            costCenterMasterId: doc.costCenterMasterId,
+          },
+          {
+            $set: {
+              churchId: doc.churchId,
+              costCenter: doc.costCenter,
+              total: doc.total,
+              lastMove: doc.lastMove,
+              month: doc.month,
+              year: doc.year,
+              symbol: doc.symbol,
+            },
+          },
+          { upsert: true, session }
+        )
+      }
 
-    await masterCollection.deleteMany(deleteFilter)
-
-    const docsToInsert = aggregated.map((item) => {
-      const doc: any = {
+      const deleteFilter: any = {
         churchId,
-        costCenter: {
-          costCenterName: item.costCenter.name,
-          costCenterId: item.costCenter.costCenterId,
-        },
-
-        costCenterMasterId: `${month ?? 0}-${year}-${item.costCenter.costCenterId}`,
-        total: item.total ?? 0,
-        lastMove: item.lastMove ?? new Date(),
         month,
         year,
       }
+      if (docs.length > 0) {
+        deleteFilter.costCenterMasterId = {
+          $nin: docs.map((doc) => doc.costCenterMasterId),
+        }
+      }
+      await masterCollection.deleteMany(deleteFilter, { session })
 
-      return doc
+      this.logger.info(
+        `Rebuilt cost_centers_master with ${docs.length} docs for churchId=${churchId}, year=${year}, month=${month}`
+      )
     })
-
-    if (docsToInsert.length > 0) {
-      await masterCollection.insertMany(docsToInsert)
-    }
-
-    this.logger.info(
-      `Rebuilt cost_centers_master with ${docsToInsert.length} docs for churchId=${churchId}, year=${year}, month=${month}`
-    )
   }
 
   async fetchCostCenters(filter: {
@@ -234,6 +322,14 @@ export class CostCenterMasterMongoRepository
   }
 
   protected async ensureIndexes(collection: Collection): Promise<void> {
+    await collection.createIndex(
+      { costCenterMasterId: 1 },
+      {
+        unique: true,
+        name: "idx_cost_center_master_id_unique",
+        partialFilterExpression: { costCenterMasterId: { $exists: true } },
+      }
+    )
     await collection.createSearchIndex({
       name: "costCentersMasterIndex",
       definition: {

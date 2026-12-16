@@ -1,3 +1,4 @@
+import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test"
 import { BankStatementReconciler } from "@/Banking/applications/BankStatementReconciler"
 import {
   Bank,
@@ -15,7 +16,7 @@ import {
   StatementCategory,
 } from "@/Financial/domain"
 import { IFinancialRecordRepository } from "@/Financial/domain/interfaces"
-import { IQueueService } from "@/Shared/domain"
+import { MongoTransaction } from "@abejarano/ts-mongodb-criteria"
 
 const createBank = () =>
   Bank.fromPrimitives({
@@ -29,7 +30,9 @@ const createBank = () =>
     bankInstruction: "",
   })
 
-const createStatement = (overrides: Partial<ReturnType<BankStatement["toPrimitives"]>> = {}) => {
+const createStatement = (
+  overrides: Partial<ReturnType<BankStatement["toPrimitives"]>> = {}
+) => {
   const bank = createBank()
 
   return BankStatement.create({
@@ -80,6 +83,7 @@ const createFinancialRecord = (
           overrides.availabilityAccountId ?? "availability-1",
         accountName: "Main",
         accountType: "CHECKING" as any,
+        symbol: "R$",
       },
     description: "Income",
     source: FinancialRecordSource.AUTO,
@@ -97,18 +101,25 @@ describe("BankStatementReconciler", () => {
     one: jest.fn(),
   } as unknown as jest.Mocked<IFinancialRecordRepository>
 
-  const queueService = {
-    dispatch: jest.fn(),
-  } as jest.Mocked<IQueueService>
+  const updateFinancialRecord = {
+    execute: jest.fn(),
+  } as any
 
   const reconciler = new BankStatementReconciler(
     bankStatementRepository,
     financialRecordRepository,
-    queueService
+    updateFinancialRecord
   )
 
   beforeEach(() => {
     jest.clearAllMocks()
+    jest
+      .spyOn(MongoTransaction, "run")
+      .mockImplementation(async (callback) => callback({} as MongoTransaction))
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
   })
 
   it("reconciles a matching bank statement automatically", async () => {
@@ -126,16 +137,24 @@ describe("BankStatementReconciler", () => {
     expect(bankStatementRepository.updateStatus).toHaveBeenCalledWith(
       statement.getBankStatementId(),
       BankStatementStatus.RECONCILED,
-      "fr-1"
+      "fr-1",
+      expect.anything()
     )
     expect(financialRecordRepository.one).toHaveBeenCalledWith(
       expect.objectContaining({
         churchId: "church-1",
         amount: 100,
         "availabilityAccount.availabilityAccountId": "availability-1",
-      })
+      }),
+      expect.objectContaining({ transaction: expect.anything() })
     )
-    expect(queueService.dispatch).toHaveBeenCalled()
+    expect(updateFinancialRecord.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: FinancialRecordStatus.RECONCILED,
+      }),
+      undefined,
+      expect.anything()
+    )
   })
 
   it("marks statement as unmatched when no compatible record is found", async () => {
@@ -143,7 +162,7 @@ describe("BankStatementReconciler", () => {
       postedAt: new Date("2024-05-10T00:00:00Z"),
       amount: 150,
     })
-    financialRecordRepository.one.mockResolvedValueOnce(undefined)
+    financialRecordRepository.one.mockResolvedValueOnce(null)
 
     const result = await reconciler.execute(statement)
 
@@ -154,8 +173,10 @@ describe("BankStatementReconciler", () => {
     expect(statement.getFinancialRecordId()).toBeUndefined()
     expect(bankStatementRepository.updateStatus).toHaveBeenCalledWith(
       statement.getBankStatementId(),
-      BankStatementStatus.UNMATCHED
+      BankStatementStatus.UNMATCHED,
+      undefined,
+      expect.anything()
     )
-    expect(queueService.dispatch).not.toHaveBeenCalled()
+    expect(updateFinancialRecord.execute).not.toHaveBeenCalled()
   })
 })

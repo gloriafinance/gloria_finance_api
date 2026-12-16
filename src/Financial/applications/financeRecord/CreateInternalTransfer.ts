@@ -1,6 +1,5 @@
 import type { IFinancialYearRepository } from "@/ConsolidatedFinancial/domain"
 import { FinancialMonthValidator } from "@/ConsolidatedFinancial/applications"
-import type { IChurchRepository } from "@/Church/domain"
 import { SearchAvailabilityAccount } from "@/FinanceConfig/applications"
 
 import {
@@ -15,15 +14,20 @@ import {
   type InternalTransferRequest,
   TypeOperationMoney,
 } from "@/Financial/domain"
-import { DispatchUpdateAvailabilityAccountBalance } from "@/Financial/applications"
-import { DatabaseTransaction, IdentifyEntity, Logger } from "@/Shared/adapter"
+import {
+  DatabaseTransaction,
+  type DatabaseTransactionContext,
+  IdentifyEntity,
+  Logger,
+} from "@/Shared/adapter"
 import { GenericException } from "@/Shared/domain"
-import type { IQueueService } from "@/package/queue/domain"
 import type { IFinancialRecordRepository } from "@/Financial/domain/interfaces"
 import type {
   IAvailabilityAccountRepository,
   IFinancialConceptRepository,
 } from "@/FinanceConfig/domain"
+import type { ApplyFinancialRecordEffects } from "./ApplyFinancialRecordEffects"
+import { resolveAccountingPeriod } from "../helpers/FinancialAccountingPeriod"
 
 export class CreateInternalTransfer {
   private logger = Logger(CreateInternalTransfer.name)
@@ -33,8 +37,7 @@ export class CreateInternalTransfer {
     private readonly financialRecordRepository: IFinancialRecordRepository,
     private readonly availabilityAccountRepository: IAvailabilityAccountRepository,
     private readonly financialConceptRepository: IFinancialConceptRepository,
-    private readonly churchRepository: IChurchRepository,
-    private readonly queueService: IQueueService
+    private readonly applyFinancialRecordEffects: ApplyFinancialRecordEffects
   ) {}
 
   async execute(params: InternalTransferRequest): Promise<{
@@ -59,123 +62,142 @@ export class CreateInternalTransfer {
       throw new GenericException("Invalid transfer date")
     }
 
-    await new FinancialMonthValidator(this.financialYearRepository).validate({
-      churchId: params.churchId,
-      month: transferDate.getUTCMonth() + 1,
-      year: transferDate.getUTCFullYear(),
-    })
+    const transferId = IdentifyEntity.get("internalTransfer")
+    const amount = Math.abs(Number(params.amount))
 
-    const [sourceAccount, destinationAccount] = await Promise.all([
-      new SearchAvailabilityAccount(this.availabilityAccountRepository).execute(
+    return await DatabaseTransaction.run(async (transaction) => {
+      await new FinancialMonthValidator(this.financialYearRepository).validate(
+        {
+          churchId: params.churchId,
+          month: transferDate.getUTCMonth() + 1,
+          year: transferDate.getUTCFullYear(),
+        },
+        transaction
+      )
+
+      const sourceAccount = await new SearchAvailabilityAccount(
+        this.availabilityAccountRepository
+      ).execute(
         {
           availabilityAccountId: params.fromAvailabilityAccountId,
           churchId: params.churchId,
-        }
-      ),
-      new SearchAvailabilityAccount(this.availabilityAccountRepository).execute(
+        },
+        transaction
+      )
+
+      const destinationAccount = await new SearchAvailabilityAccount(
+        this.availabilityAccountRepository
+      ).execute(
         {
           availabilityAccountId: params.toAvailabilityAccountId,
           churchId: params.churchId,
-        }
-      ),
-    ])
-
-    if (sourceAccount.getSymbol() !== destinationAccount.getSymbol()) {
-      throw new GenericException(
-        "Internal transfer supports only accounts with the same currency"
+        },
+        transaction
       )
-    }
 
-    const transferConcept = await this.ensureTransferConcept(params.churchId)
-    const transferId = IdentifyEntity.get("internalTransfer")
-    const amount = Math.abs(Number(params.amount))
-    const customDescription = params.description?.trim()
-    const sourceDescription =
-      customDescription ||
-      `Internal transfer to ${destinationAccount.getAccountName()}`
-    const destinationDescription =
-      customDescription ||
-      `Internal transfer from ${sourceAccount.getAccountName()}`
-
-    const sourceRecord = FinanceRecord.create({
-      churchId: params.churchId,
-      amount,
-      date: transferDate,
-      availabilityAccount: sourceAccount,
-      description: sourceDescription,
-      type: FinancialRecordType.OUTGO,
-      status: FinancialRecordStatus.CLEARED,
-      source: FinancialRecordSource.MANUAL,
-      createdBy: params.createdBy,
-      financialConcept: transferConcept,
-      reference: {
-        type: INTERNAL_TRANSFER_REFERENCE_SOURCE,
-        entityId: transferId,
-      },
-    })
-
-    const destinationRecord = FinanceRecord.create({
-      churchId: params.churchId,
-      amount,
-      date: transferDate,
-      availabilityAccount: destinationAccount,
-      description: destinationDescription,
-      type: FinancialRecordType.INCOME,
-      status: FinancialRecordStatus.CLEARED,
-      source: FinancialRecordSource.MANUAL,
-      createdBy: params.createdBy,
-      financialConcept: transferConcept,
-      reference: {
-        type: INTERNAL_TRANSFER_REFERENCE_DESTINATION,
-        entityId: transferId,
-      },
-    })
-
-    try {
-      const response = await DatabaseTransaction.run(async (transaction) => {
-        await this.financialRecordRepository.upsert(sourceRecord, transaction)
-        await this.financialRecordRepository.upsert(
-          destinationRecord,
-          transaction
+      if (sourceAccount.getSymbol() !== destinationAccount.getSymbol()) {
+        throw new GenericException(
+          "Internal transfer supports only accounts with the same currency"
         )
+      }
 
-        return {
-          transferId,
-          sourceFinancialRecordId: sourceRecord.getFinancialRecordId(),
-          destinationFinancialRecordId:
-            destinationRecord.getFinancialRecordId(),
-        }
-      })
+      const transferConcept = await this.ensureTransferConcept(
+        params.churchId,
+        transaction
+      )
+      const customDescription = params.description?.trim()
+      const sourceDescription =
+        customDescription ||
+        `Internal transfer to ${destinationAccount.getAccountName()}`
+      const destinationDescription =
+        customDescription ||
+        `Internal transfer from ${sourceAccount.getAccountName()}`
 
-      new DispatchUpdateAvailabilityAccountBalance(this.queueService).execute({
+      const sourceRecord = FinanceRecord.create({
+        churchId: params.churchId,
+        amount,
+        date: transferDate,
         availabilityAccount: sourceAccount,
-        amount,
-        concept: transferConcept.getName(),
-        operationType: TypeOperationMoney.MONEY_OUT,
-        createdAt: transferDate,
+        description: sourceDescription,
+        type: FinancialRecordType.OUTGO,
+        status: FinancialRecordStatus.CLEARED,
+        source: FinancialRecordSource.MANUAL,
+        createdBy: params.createdBy,
+        financialConcept: transferConcept,
+        reference: {
+          type: INTERNAL_TRANSFER_REFERENCE_SOURCE,
+          entityId: transferId,
+        },
       })
 
-      new DispatchUpdateAvailabilityAccountBalance(this.queueService).execute({
+      const destinationRecord = FinanceRecord.create({
+        churchId: params.churchId,
+        amount,
+        date: transferDate,
         availabilityAccount: destinationAccount,
-        amount,
-        concept: transferConcept.getName(),
-        operationType: TypeOperationMoney.MONEY_IN,
-        createdAt: transferDate,
+        description: destinationDescription,
+        type: FinancialRecordType.INCOME,
+        status: FinancialRecordStatus.CLEARED,
+        source: FinancialRecordSource.MANUAL,
+        createdBy: params.createdBy,
+        financialConcept: transferConcept,
+        reference: {
+          type: INTERNAL_TRANSFER_REFERENCE_DESTINATION,
+          entityId: transferId,
+        },
       })
 
-      return response
-    } catch (error) {
-      throw error
-    }
+      await this.financialRecordRepository.upsert(sourceRecord, transaction)
+      await this.financialRecordRepository.upsert(
+        destinationRecord,
+        transaction
+      )
+
+      const period = resolveAccountingPeriod(transferDate)
+
+      await this.applyFinancialRecordEffects.applyAccountMovement(
+        {
+          account: sourceAccount,
+          amount,
+          operationType: TypeOperationMoney.MONEY_OUT,
+          concept: transferConcept.getName(),
+          occurredAt: transferDate,
+          period,
+        },
+        transaction
+      )
+
+      await this.applyFinancialRecordEffects.applyAccountMovement(
+        {
+          account: destinationAccount,
+          amount,
+          operationType: TypeOperationMoney.MONEY_IN,
+          concept: transferConcept.getName(),
+          occurredAt: transferDate,
+          period,
+        },
+        transaction
+      )
+
+      return {
+        transferId,
+        sourceFinancialRecordId: sourceRecord.getFinancialRecordId(),
+        destinationFinancialRecordId: destinationRecord.getFinancialRecordId(),
+      }
+    })
   }
 
   private async ensureTransferConcept(
-    churchId: string
+    churchId: string,
+    transaction: DatabaseTransactionContext
   ): Promise<FinancialConcept> {
-    const byTag = await this.financialConceptRepository.one({
-      churchId,
-      tag: INTERNAL_TRANSFER_CONCEPT_TAG,
-    })
+    const byTag = await this.financialConceptRepository.one(
+      {
+        churchId,
+        tag: INTERNAL_TRANSFER_CONCEPT_TAG,
+      },
+      { transaction }
+    )
 
     if (!byTag) {
       throw new GenericException(

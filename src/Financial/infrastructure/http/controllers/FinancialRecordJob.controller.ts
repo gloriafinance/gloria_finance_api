@@ -5,6 +5,8 @@ import {
   QueueService,
 } from "@/Shared/infrastructure"
 import { HttpStatus } from "@/Shared/domain"
+import { FinancialMonthValidator } from "@/ConsolidatedFinancial/applications"
+import { FinancialYearMongoRepository } from "@/ConsolidatedFinancial/infrastructure"
 import RebuildMasterDataValidator from "@/Financial/infrastructure/http/validators/RebuildMasterData.validator"
 import {
   Body,
@@ -42,6 +44,14 @@ export class FinancialRecordJobController {
     @Res() res: ServerResponse
   ) {
     try {
+      await new FinancialMonthValidator(
+        FinancialYearMongoRepository.getInstance()
+      ).validateClosed({
+        churchId: req.auth.churchId,
+        month: Number(body.month),
+        year: Number(body.year),
+      })
+
       QueueService.getInstance().dispatch<{
         churchId: string
         year: number
@@ -75,16 +85,28 @@ export class FinancialRecordJobController {
     @Req() req: AuthenticatedRequest,
     @Res() res: ServerResponse
   ) {
-    QueueService.getInstance().dispatch<{
-      churchId: string
-      year: number
-      month: number
-    }>(QueueName.RebuildCostCenterMasterJob, {
-      churchId: req.auth.churchId,
-      month: Number(body.month),
-      year: Number(body.year),
-    })
-    res.status(HttpStatus.OK).send({ message: "process" })
+    try {
+      await new FinancialMonthValidator(
+        FinancialYearMongoRepository.getInstance()
+      ).validateClosed({
+        churchId: req.auth.churchId,
+        month: Number(body.month),
+        year: Number(body.year),
+      })
+
+      QueueService.getInstance().dispatch<{
+        churchId: string
+        year: number
+        month: number
+      }>(QueueName.RebuildCostCenterMasterJob, {
+        churchId: req.auth.churchId,
+        month: Number(body.month),
+        year: Number(body.year),
+      })
+      res.status(HttpStatus.OK).send({ message: "process" })
+    } catch (e) {
+      return domainResponse(e, res)
+    }
   }
 }
 
