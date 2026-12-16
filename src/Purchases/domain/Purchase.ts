@@ -9,6 +9,9 @@ import {
   type AggregateRelations,
 } from "@abejarano/ts-mongodb-criteria"
 import { DateBR } from "@/Shared/helpers"
+import { createHash } from "node:crypto"
+
+const GLORIA_ASSISTANCE_PURCHASE_OPERATION = "PURCHASE"
 
 export class Purchase extends AggregateRoot {
   static collectionName(): string {
@@ -76,11 +79,15 @@ export class Purchase extends AggregateRoot {
         installments: number
         installmentsPaid: number
       }
-    }
+    },
+    sessionId?: string
   ): Purchase {
     const p: Purchase = new Purchase()
 
-    p.purchaseId = IdentifyEntity.get(`purchase`)
+    p.purchaseId =
+      paymentType === "cash" && sessionId
+        ? Purchase.deterministicPurchaseId(churchId, sessionId)
+        : IdentifyEntity.get(`purchase`)
     p.churchId = churchId
     p.purchaseDate = purchaseDate
     p.total = total
@@ -108,6 +115,52 @@ export class Purchase extends AggregateRoot {
     p.paymentType = paymentType ?? "cash"
 
     return p
+  }
+
+  static deterministicPurchaseId(churchId: string, sessionId: string): string {
+    const serializedIdentity = JSON.stringify([
+      ["churchId", churchId],
+      ["sessionId", sessionId],
+      ["operationType", GLORIA_ASSISTANCE_PURCHASE_OPERATION],
+    ])
+
+    const digest = createHash("sha256")
+      .update(serializedIdentity, "utf8")
+      .digest("hex")
+
+    return `urn:purchase:${digest}`
+  }
+
+  matchesRequest(request: {
+    churchId: string
+    purchaseDate: Date
+    total: number
+    tax: number
+    description: string
+    invoice: string
+    items: Array<{ quantity: number; price: number; name: string }>
+    costCenterId: string
+  }): boolean {
+    return (
+      this.churchId === request.churchId &&
+      new Date(this.purchaseDate).getTime() ===
+        new Date(request.purchaseDate).getTime() &&
+      this.total === Number(request.total) &&
+      this.tax === Number(request.tax) &&
+      this.description === request.description &&
+      this.invoice === request.invoice &&
+      this.costCenter?.costCenterId === request.costCenterId &&
+      this.items.length === request.items.length &&
+      this.items.every((item, index) => {
+        const requestItem = request.items[index]
+        return (
+          requestItem !== undefined &&
+          item.name === requestItem.name &&
+          item.quantity === requestItem.quantity &&
+          item.price === requestItem.price
+        )
+      })
+    )
   }
 
   static fromPrimitives(plainData: any): Purchase {

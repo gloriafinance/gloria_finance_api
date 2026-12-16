@@ -8,6 +8,8 @@ import {
 } from "@abejarano/ts-mongodb-criteria"
 import { Collection } from "mongodb"
 
+const PURCHASE_ID_INDEX = "idx_purchaseId_unique"
+
 export class PurchaseMongoRepository
   extends MongoRepository<Purchase>
   implements IPurchaseRepository
@@ -31,9 +33,14 @@ export class PurchaseMongoRepository
     await collection.deleteMany({ purchaseId: { $in: purchaseIds } })
   }
 
+  // @ts-expect-error The overload preserves the repository read-model contract.
   override list(criteria: Criteria): Promise<Paginate<PurchaseModel>>
 
+  // @ts-expect-error The overload preserves the repository entity lookup contract.
   override list(purchaseIds: string[]): Promise<Purchase[]>
+  // The inherited aggregate list returns the domain aggregate, while this
+  // repository's public search contract intentionally returns its read model.
+  // @ts-expect-error The overload above preserves the repository read-model contract.
   override async list(
     purchaseIds: string[] | Criteria
   ): Promise<Purchase[] | Paginate<PurchaseModel>> {
@@ -53,6 +60,11 @@ export class PurchaseMongoRepository
   }
 
   protected ensureIndexes(collection: Collection): Promise<void> {
-    return Promise.resolve(undefined)
+    return collection
+      .createIndex(
+        { purchaseId: 1 },
+        { unique: true, background: true, name: PURCHASE_ID_INDEX }
+      )
+      .then(() => undefined)
   }
 }

@@ -51,10 +51,11 @@ import {
 import { PurchaseMongoRepository } from "../../persistence/PurchaseMongoRepository"
 import PurchasePaginateDto from "../dto/PurchasePaginate.dto"
 import PurchaseValidator from "../validators/Purchase.validator"
+import { FinanceRecordMongoRepository } from "@/Financial/infrastructure/persistence/FinanceRecordMongoRepository"
 
 type RecordPurchasePayload = Omit<
   RecordPurchaseRequest,
-  "churchId" | "createdBy" | "invoice" | "file"
+  "churchId" | "createdBy" | "invoice" | "file" | "sessionId"
 >
 
 const normalizeFiles = (
@@ -73,6 +74,7 @@ export class PurchaseController {
     let request: RecordPurchaseRequest | undefined
 
     try {
+      this.rejectSessionId(body)
       request = await this.preparePayload(body, req)
 
       await new RecordPurchase(
@@ -80,7 +82,8 @@ export class PurchaseController {
         AvailabilityAccountMongoRepository.getInstance(),
         FinancialConfigurationMongoRepository.getInstance(),
         FinancialConceptMongoRepository.getInstance(),
-        createCreateFinancialRecord()
+        createCreateFinancialRecord(),
+        FinanceRecordMongoRepository.getInstance()
       ).execute(request)
 
       res.status(HttpStatus.CREATED).send({ message: "Purchase recorded" })
@@ -146,6 +149,7 @@ export class PurchaseController {
   ) {
     let request: any
     try {
+      this.rejectSessionId(body)
       request = await this.preparePayload(body, req)
 
       await new RegisterCreditPurchases(
@@ -215,5 +219,13 @@ export class PurchaseController {
       await StorageProviderService.getInstance().uploadFile(invoiceFile)
 
     return request
+  }
+
+  private rejectSessionId(body: object): void {
+    if (Object.prototype.hasOwnProperty.call(body, "sessionId")) {
+      throw new GenericException(
+        "sessionId is reserved for internal Assistance purchases"
+      )
+    }
   }
 }

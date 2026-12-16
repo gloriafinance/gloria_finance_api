@@ -1,4 +1,6 @@
 export type RecordPurchaseRequest = {
+  /** Present only for purchases initiated by Gloria Assistance. */
+  sessionId?: string
   costCenterId: string
   financialConceptId: string
   churchId: string
