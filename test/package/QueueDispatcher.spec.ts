@@ -23,4 +23,28 @@ describe("QueueDispatcher", () => {
       dispatcher.dispatch(QueueName.CreateFinancialRecordJob, {})
     ).rejects.toThrow("queue CreateFinancialRecordJob not found")
   })
+
+  it("retries a retained failed job instead of adding a duplicate", async () => {
+    const dispatcher = new (QueueDispatcher as any)() as QueueDispatcher
+    const retry = jest.fn().mockResolvedValue(undefined)
+    const add = jest.fn()
+    ;(dispatcher as any).registry = {
+      getQueue: () => ({
+        getJob: jest.fn().mockResolvedValue({
+          getState: jest.fn().mockResolvedValue("failed"),
+          retry,
+        }),
+        add,
+      }),
+    }
+
+    await dispatcher.dispatch(
+      QueueName.CreateFinancialRecordJob,
+      {},
+      { jobId: "purchase-financial-purchase-abc" }
+    )
+
+    expect(retry).toHaveBeenCalledWith("failed")
+    expect(add).not.toHaveBeenCalled()
+  })
 })

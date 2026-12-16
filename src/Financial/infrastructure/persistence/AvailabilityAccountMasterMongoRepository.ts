@@ -58,7 +58,6 @@ export class AvailabilityAccountMasterMongoRepository
           symbol: params.account.getSymbol(),
         },
         churchId: params.account.getChurchId(),
-        appliedFinancialRecordIds: [],
       },
       $inc:
         params.operationType === "MONEY_IN"

@@ -10,6 +10,10 @@ export type PurchaseOperation = {
   financialRecordId: string
 }
 
+export function buildPurchaseFinancialJobId(operationId: string): string {
+  return `purchase-financial-${operationId.replace(/[^a-zA-Z0-9_-]/g, "-")}`
+}
+
 export function buildPurchaseOperation(request: {
   churchId: string
   sessionId?: string
@@ -19,7 +23,6 @@ export function buildPurchaseOperation(request: {
   total: number
   tax: number
   description: string
-  invoice: string
   createdBy: string
   items: Array<{ quantity: number; price: number; name: string }>
   availabilityAccountId: string
@@ -41,7 +44,6 @@ export function buildPurchaseOperation(request: {
     total: Number(request.total),
     tax: Number(request.tax),
     description: request.description,
-    invoice: request.invoice,
     createdBy: request.createdBy,
     items: request.items,
     availabilityAccountId: request.availabilityAccountId,

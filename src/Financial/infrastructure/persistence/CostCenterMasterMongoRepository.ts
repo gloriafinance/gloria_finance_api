@@ -65,7 +65,6 @@ export class CostCenterMasterMongoRepository
         year: params.period.year,
         total: 0,
         symbol: params.availabilityAccount.symbol,
-        appliedFinancialRecordIds: [],
       },
       $inc: {
         total:

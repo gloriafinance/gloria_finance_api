@@ -1,0 +1,132 @@
+import { afterAll, beforeAll, describe, expect, it } from "bun:test"
+import { MongoClientFactory } from "@abejarano/ts-mongodb-criteria"
+import { AccountType, AvailabilityAccount } from "@/FinanceConfig/domain"
+import { AvailabilityAccountMasterMongoRepository } from "@/Financial/infrastructure/persistence/AvailabilityAccountMasterMongoRepository"
+import { CostCenterMasterMongoRepository } from "@/Financial/infrastructure/persistence/CostCenterMasterMongoRepository"
+import { CostCenter } from "@/Financial/domain"
+import type { Db } from "mongodb"
+
+const mongoTestUri = process.env.MONGO_TEST_URI
+const mongoDescribe = mongoTestUri ? describe : describe.skip
+
+mongoDescribe("master movement MongoDB atomicity", () => {
+  const marker = `purchase-idempotency-${Date.now()}-${crypto.randomUUID()}`
+  const period = { year: 2099, month: 12 }
+  let db: Db
+  let previousMongoUri: string | undefined
+
+  beforeAll(async () => {
+    previousMongoUri = process.env.MONGO_URI
+    process.env.MONGO_URI = mongoTestUri
+    await MongoClientFactory.closeClient()
+    const client = await MongoClientFactory.createClient()
+    db = client.db()
+  })
+
+  afterAll(async () => {
+    await db
+      ?.collection("availability_accounts_master")
+      .deleteMany({ "availabilityAccount.availabilityAccountId": marker })
+    await db
+      ?.collection("cost_centers_master")
+      .deleteMany({ "costCenter.costCenterId": marker })
+    await MongoClientFactory.closeClient()
+    if (previousMongoUri === undefined) {
+      delete process.env.MONGO_URI
+    } else {
+      process.env.MONGO_URI = previousMongoUri
+    }
+  })
+
+  it("applies one availability master movement under concurrency", async () => {
+    const account = AvailabilityAccount.fromPrimitives({
+      availabilityAccountId: marker,
+      churchId: marker,
+      accountName: "Integration account",
+      accountType: AccountType.BANK,
+      symbol: "R$",
+      balance: 0,
+      active: true,
+    })
+    const repository = new (AvailabilityAccountMasterMongoRepository as any)()
+
+    await Promise.all([
+      repository.applyMovement({
+        account,
+        amount: 500,
+        operationType: "MONEY_OUT",
+        period,
+        financialRecordId: `${marker}-financial`,
+      }),
+      repository.applyMovement({
+        account,
+        amount: 500,
+        operationType: "MONEY_OUT",
+        period,
+        financialRecordId: `${marker}-financial`,
+      }),
+    ])
+
+    const documents = await db
+      .collection("availability_accounts_master")
+      .find({ "availabilityAccount.availabilityAccountId": marker })
+      .toArray()
+
+    expect(documents).toHaveLength(1)
+    expect(documents[0]?.totalOutput).toBe(500)
+    expect(documents[0]?.appliedFinancialRecordIds).toEqual([
+      `${marker}-financial`,
+    ])
+  })
+
+  it("applies one cost-center master movement under concurrency", async () => {
+    const costCenter = CostCenter.fromPrimitives({
+      costCenterId: marker,
+      churchId: marker,
+      name: "Integration center",
+    })
+    const repository = new (CostCenterMasterMongoRepository as any)()
+
+    await Promise.all([
+      repository.applyMovement({
+        costCenter,
+        availabilityAccount: {
+          availabilityAccountId: `${marker}-account`,
+          accountName: "Integration account",
+          accountType: AccountType.BANK,
+          symbol: "R$",
+        },
+        churchId: marker,
+        costCenterId: marker,
+        amount: 500,
+        period,
+        financialRecordId: `${marker}-financial`,
+      }),
+      repository.applyMovement({
+        costCenter,
+        availabilityAccount: {
+          availabilityAccountId: `${marker}-account`,
+          accountName: "Integration account",
+          accountType: AccountType.BANK,
+          symbol: "R$",
+        },
+        churchId: marker,
+        costCenterId: marker,
+        amount: 500,
+        period,
+        financialRecordId: `${marker}-financial`,
+      }),
+    ])
+
+    const documents = await db
+      .collection("cost_centers_master")
+      .find({ "costCenter.costCenterId": marker })
+      .toArray()
+
+    expect(documents).toHaveLength(1)
+    expect(documents[0]?.total).toBe(500)
+    expect(documents[0]?.appliedFinancialRecordIds).toEqual([
+      `${marker}-financial`,
+    ])
+  })
+})

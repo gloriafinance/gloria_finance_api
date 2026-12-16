@@ -32,7 +32,8 @@ concepto, centro o productos incompatibles.
 
 La compra y el registro financiero usan `$setOnInsert` con índices únicos. Una
 repetición devuelve el documento ganador, conserva su `purchaseId` y vuelve a
-publicar el trabajo financiero con el mismo `financialRecordId` y `jobId`.
+publicar el trabajo financiero con el mismo `financialRecordId` y un `jobId`
+compatible con BullMQ.
 
 Cada efecto derivado del registro financiero recibe ese mismo
 `financialRecordId`:
@@ -51,9 +52,13 @@ los trabajos con las mismas claves. Los trabajos ya aplicados quedan protegidos
 por sus marcadores atómicos; los trabajos faltantes se ejecutan. El voucher no
 se elimina cuando el registro financiero ya fue persistido.
 
+Si el job financiero determinista ya existe en estado `failed`, el dispatcher
+lo recupera con `retry("failed")` en lugar de intentar crear un duplicado que
+BullMQ ignoraría. Los jobs fallidos se conservan para permitir esa recuperación.
+
 `QueueDispatcher.dispatch` ahora devuelve una `Promise` que sólo se resuelve
-después del `queue.add`. Los dispatchers del flujo de compra esperan ese
-resultado y propagan los errores.
+después del `queue.add` o de recuperar un job fallido. Los dispatchers del flujo
+de compra esperan ese resultado y propagan los errores.
 
 ## Persistencia e índices
 
@@ -62,6 +67,8 @@ Se añadieron índices únicos parciales para las identidades nuevas en `purchas
 maestros. Los arrays `appliedFinancialRecordIds` son compatibles con documentos
 anteriores porque un campo ausente satisface la condición `$ne` de la primera
 aplicación; no se ejecutó ningún backfill ni modificación de datos existentes.
+Los campos iniciales que también se actualizan con `$inc` o `$addToSet` no se
+incluyen en `$setOnInsert`, evitando operadores MongoDB solapados.
 
 La migración
 `20261215090000-add-purchase-idempotency-indexes.js` crea los índices de forma
@@ -84,6 +91,11 @@ transacción distribuida entre Mongo y Redis. Si Mongo deja de estar disponible
 después de confirmar una publicación, BullMQ conserva el trabajo; si el enqueue
 falla, el error es visible y la operación puede repetirse con la misma identidad
 cuando el consumidor de Assistance la reintente.
+
+La ruta del voucher no forma parte de la huella de idempotencia: el almacenamiento
+puede generar una ruta UUID distinta al reintentar el mismo multipart. La huella
+usa los datos financieros y de negocio estables, mientras que el registro
+persistido conserva el voucher de la primera operación.
 
 Las compras manuales sin `sessionId` mantienen su identidad aleatoria y su
 comportamiento histórico. La idempotencia durable por operación está preparada

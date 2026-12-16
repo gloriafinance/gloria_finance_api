@@ -1,4 +1,5 @@
 import { RecordPurchase } from "@/Purchases/applications/RecordPurchase"
+import { Job, type MinimalQueue } from "bullmq"
 import { AccountType, AvailabilityAccount } from "@/FinanceConfig/domain"
 import {
   PurchaseOperationConflict,
@@ -10,6 +11,20 @@ import type {
   IFinancialConfigurationRepository,
 } from "@/FinanceConfig/domain"
 import type { IQueueService } from "@/package/queue/domain"
+
+class BullMqJobValidationProbe extends Job {
+  validateJobOptions(): void {
+    this.validateOptions(this.asJSON())
+  }
+}
+
+const bullMqQueue = {
+  name: "purchase-test",
+  qualifiedName: "bull:purchase-test",
+  opts: {},
+  toKey: (type: string) => `bull:purchase-test:${type}`,
+  backend: undefined,
+} as unknown as MinimalQueue
 
 const request = (overrides: Record<string, unknown> = {}) => ({
   sessionId: "session-1",
@@ -105,6 +120,31 @@ describe("RecordPurchase idempotency", () => {
     expect(stored.size).toBe(1)
     expect(jobs.size).toBe(1)
     expect(purchaseRepository.persistIdempotently).toHaveBeenCalledTimes(2)
+  })
+
+  it("uses a BullMQ-compatible job ID", async () => {
+    await execute()
+
+    const [jobId] = [...jobs.keys()]
+    const job = new BullMqJobValidationProbe(
+      bullMqQueue,
+      "CreateFinancialRecordJob",
+      {},
+      { jobId }
+    )
+
+    expect(() => job.validateJobOptions()).not.toThrow()
+    expect(jobId).not.toContain(":")
+  })
+
+  it("does not conflict when a retry receives a new uploaded invoice path", async () => {
+    await execute()
+
+    await expect(
+      execute(request({ invoice: "new-upload-generated-by-retry.pdf" }))
+    ).resolves.toBeUndefined()
+
+    expect(stored.size).toBe(1)
   })
 
   it("rejects reusing an identity with incompatible financial data", async () => {

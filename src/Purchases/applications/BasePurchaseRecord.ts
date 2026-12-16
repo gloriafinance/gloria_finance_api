@@ -16,6 +16,7 @@ import {
 } from "@/Financial/domain"
 import {
   buildPurchaseOperation,
+  buildPurchaseFinancialJobId,
   Purchase,
   type PurchaseOperation,
 } from "@/Purchases/domain"
@@ -121,7 +122,7 @@ export class BasePurchaseRecord {
         },
       },
       operation
-        ? { jobId: `purchase-financial-${operation.operationId}` }
+        ? { jobId: buildPurchaseFinancialJobId(operation.operationId) }
         : undefined
     )
   }

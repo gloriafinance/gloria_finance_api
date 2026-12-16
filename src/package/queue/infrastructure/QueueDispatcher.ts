@@ -48,6 +48,17 @@ export class QueueDispatcher implements IQueueService {
 
             // BullMQ requiere un nombre de job como primer parámetro
             // Usamos el queueName como nombre del job por defecto
+            if (options?.jobId && typeof queue.getJob === "function") {
+              const existing = await queue.getJob(options.jobId)
+              if (existing) {
+                const state = await existing.getState()
+                if (state === "failed") {
+                  await existing.retry("failed")
+                }
+                return
+              }
+            }
+
             await queue.add(queueName, jobData, {
               delay: Math.max(0, Number(options?.delayMs ?? 0)),
               jobId: options?.jobId,
