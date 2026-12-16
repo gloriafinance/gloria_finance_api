@@ -470,7 +470,8 @@ class FakeCostCenterMasterRepository implements ICostCenterMasterRepository {
   constructor(private readonly records: SampleRecord[]) {}
 
   async findById(
-    _costCenterMasterId: string
+    _costCenterMasterId: string,
+    _churchId: string
   ): Promise<CostCenterMaster | undefined> {
     return undefined
   }

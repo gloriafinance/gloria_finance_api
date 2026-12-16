@@ -18,6 +18,7 @@ export interface ICostCenterMasterRepository {
 
   findById(
     costCenterMasterId: string,
+    churchId: string,
     transaction?: MongoTransaction
   ): Promise<CostCenterMaster | undefined>
 
