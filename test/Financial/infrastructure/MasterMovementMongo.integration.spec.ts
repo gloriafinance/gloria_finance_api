@@ -4,6 +4,8 @@ import { AccountType, AvailabilityAccount } from "@/FinanceConfig/domain"
 import { AvailabilityAccountMasterMongoRepository } from "@/Financial/infrastructure/persistence/AvailabilityAccountMasterMongoRepository"
 import { CostCenterMasterMongoRepository } from "@/Financial/infrastructure/persistence/CostCenterMasterMongoRepository"
 import { CostCenter } from "@/Financial/domain"
+import { AvailabilityAccountMongoRepository } from "@/FinanceConfig/infrastructure/presistence/AvailabilityAccountMongoRepository"
+import { TypeOperationMoney } from "@/Financial/domain"
 import type { Db } from "mongodb"
 
 const mongoTestUri = process.env.MONGO_TEST_URI
@@ -27,6 +29,9 @@ mongoDescribe("master movement MongoDB atomicity", () => {
     await db
       ?.collection("availability_accounts_master")
       .deleteMany({ "availabilityAccount.availabilityAccountId": marker })
+    await db?.collection("availability_accounts").deleteMany({
+      churchId: marker,
+    })
     await db
       ?.collection("cost_centers_master")
       .deleteMany({ "costCenter.costCenterId": marker })
@@ -73,10 +78,81 @@ mongoDescribe("master movement MongoDB atomicity", () => {
       .toArray()
 
     expect(documents).toHaveLength(1)
+    expect(documents[0]?.totalInput).toBe(0)
     expect(documents[0]?.totalOutput).toBe(500)
     expect(documents[0]?.appliedFinancialRecordIds).toEqual([
       `${marker}-financial`,
     ])
+  })
+
+  it("updates an availability balance atomically under concurrency", async () => {
+    await db.collection("availability_accounts").insertOne({
+      availabilityAccountId: `${marker}-account`,
+      churchId: marker,
+      accountName: "Atomic account",
+      accountType: AccountType.BANK,
+      balance: 1000,
+      active: true,
+      symbol: "R$",
+      source: { bankId: `${marker}-bank` },
+    })
+    const repository = AvailabilityAccountMongoRepository.getInstance()
+
+    await Promise.all([
+      repository.applyMovement({
+        availabilityAccountId: `${marker}-account`,
+        churchId: marker,
+        financialRecordId: `${marker}-balance-financial`,
+        amount: 500,
+        operationType: TypeOperationMoney.MONEY_OUT,
+      }),
+      repository.applyMovement({
+        availabilityAccountId: `${marker}-account`,
+        churchId: marker,
+        financialRecordId: `${marker}-balance-financial`,
+        amount: 500,
+        operationType: TypeOperationMoney.MONEY_OUT,
+      }),
+    ])
+
+    const document = await db.collection("availability_accounts").findOne({
+      availabilityAccountId: `${marker}-account`,
+    })
+
+    expect(document?.balance).toBe(500)
+    expect(document?.appliedFinancialRecordIds).toEqual([
+      `${marker}-balance-financial`,
+    ])
+  })
+
+  it("initializes the inactive availability accumulator to zero", async () => {
+    const account = AvailabilityAccount.fromPrimitives({
+      availabilityAccountId: `${marker}-income`,
+      churchId: marker,
+      accountName: "Income account",
+      accountType: AccountType.BANK,
+      symbol: "R$",
+      balance: 0,
+      active: true,
+    })
+    const repository = new (AvailabilityAccountMasterMongoRepository as any)()
+
+    await repository.applyMovement({
+      account,
+      amount: 500,
+      operationType: "MONEY_IN",
+      period,
+      financialRecordId: `${marker}-income-financial`,
+    })
+
+    const document = await db
+      .collection("availability_accounts_master")
+      .findOne({
+        "availabilityAccount.availabilityAccountId": `${marker}-income`,
+      })
+
+    expect(document?.totalInput).toBe(500)
+    expect(document?.totalOutput).toBe(0)
   })
 
   it("applies one cost-center master movement under concurrency", async () => {

@@ -42,14 +42,25 @@ export class CreateFinancialRecordJob implements IJob {
     // period the caller already validated. Using the payment date here instead
     // would check a different month and could reject a payment that was approved,
     // or approve one booked into a closed period.
-    const accountingMonth = args.recurringCompetence
-      ? new Date(`${args.recurringCompetence}-01T00:00:00.000Z`)
-      : new Date(args.date)
-    await new FinancialMonthValidator(this.financialYearRepository).validate({
-      churchId: args.churchId,
-      month: accountingMonth.getUTCMonth() + 1,
-      year: accountingMonth.getUTCFullYear(),
-    })
+    const isPurchaseOperation = args.operationId?.startsWith("purchase:")
+    const existingPurchaseRecord =
+      isPurchaseOperation && args.financialRecordId
+        ? await this.financialRecordRepository.one({
+            financialRecordId: args.financialRecordId,
+          })
+        : undefined
+    const accountingMonth = existingPurchaseRecord
+      ? existingPurchaseRecord.getDate()
+      : args.recurringCompetence
+        ? new Date(`${args.recurringCompetence}-01T00:00:00.000Z`)
+        : new Date(args.date)
+    if (!existingPurchaseRecord) {
+      await new FinancialMonthValidator(this.financialYearRepository).validate({
+        churchId: args.churchId,
+        month: accountingMonth.getUTCMonth() + 1,
+        year: accountingMonth.getUTCFullYear(),
+      })
+    }
 
     if (typeof args.availabilityAccount === "object") {
       const aggregateId = args.availabilityAccount.aggregateId
@@ -92,7 +103,13 @@ export class CreateFinancialRecordJob implements IJob {
         recurringCompetence: args.recurringCompetence,
         bankingExternalReference: args.bankingExternalReference,
       })
-      await this.financialRecordRepository.persistIdempotently(financialRecord)
+      if (isPurchaseOperation) {
+        await this.financialRecordRepository.persistIdempotently(
+          financialRecord
+        )
+      } else {
+        await this.financialRecordRepository.upsert(financialRecord)
+      }
       financialRecordPersisted = true
 
       if (args.recurringPaymentId && args.bankingExternalReference) {
@@ -162,7 +179,8 @@ export class CreateFinancialRecordJob implements IJob {
       return
     }
 
-    await new DispatchUpdateCostCenterMaster(this.queueService).execute({
+    const dispatcher = new DispatchUpdateCostCenterMaster(this.queueService)
+    const request = {
       financialRecordId,
       churchId: args.churchId,
       amount: args.amount,
@@ -175,7 +193,13 @@ export class CreateFinancialRecordJob implements IJob {
         symbol: args.availabilityAccount.getSymbol(),
       },
       period,
-    })
+    }
+
+    if (this.isPurchaseOperation(args)) {
+      await dispatcher.executeConfirmed(request)
+    } else {
+      dispatcher.execute(request)
+    }
   }
 
   private async dispatchUpdateAvailabilityAccountBalance(
@@ -196,9 +220,10 @@ export class CreateFinancialRecordJob implements IJob {
         ? FinancialConcept.fromPrimitives(args.financialConcept)
         : args.financialConcept
 
-    await new DispatchUpdateAvailabilityAccountBalance(
+    const dispatcher = new DispatchUpdateAvailabilityAccountBalance(
       this.queueService
-    ).execute({
+    )
+    const request = {
       financialRecordId,
       churchId: args.churchId,
       availabilityAccount: args.availabilityAccount,
@@ -210,7 +235,17 @@ export class CreateFinancialRecordJob implements IJob {
           : TypeOperationMoney.MONEY_OUT,
       createdAt: args.date,
       period,
-    })
+    }
+
+    if (this.isPurchaseOperation(args)) {
+      await dispatcher.executeConfirmed(request)
+    } else {
+      dispatcher.execute(request)
+    }
+  }
+
+  private isPurchaseOperation(args: FinancialRecordCreateQueue): boolean {
+    return args.operationId?.startsWith("purchase:") ?? false
   }
 
   private isRealizedStatus(status: FinancialRecordStatus): boolean {

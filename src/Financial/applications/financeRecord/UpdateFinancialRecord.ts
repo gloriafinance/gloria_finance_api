@@ -122,11 +122,7 @@ export class UpdateFinancialRecord {
     )
 
     if (availabilityAccount) {
-      await new DispatchUpdateAvailabilityAccountBalance(
-        this.queueService
-      ).execute({
-        financialRecordId: financialRecord.getFinancialRecordId(),
-        churchId: financialRecord.getChurchId(),
+      new DispatchUpdateAvailabilityAccountBalance(this.queueService).execute({
         availabilityAccount,
         amount: Math.abs(financialRecord.getAmount()),
         concept: financialRecord.getFinancialConcept().getName(),
@@ -135,26 +131,17 @@ export class UpdateFinancialRecord {
             ? TypeOperationMoney.MONEY_IN
             : TypeOperationMoney.MONEY_OUT,
         createdAt: financialRecord.getDate(),
-        period: {
-          year: financialRecord.getDate().getUTCFullYear(),
-          month: financialRecord.getDate().getUTCMonth() + 1,
-        },
       })
     }
 
     const costCenter = financialRecord.getCostCenter()
 
     if (costCenter) {
-      await new DispatchUpdateCostCenterMaster(this.queueService).execute({
-        financialRecordId: financialRecord.getFinancialRecordId(),
+      new DispatchUpdateCostCenterMaster(this.queueService).execute({
         churchId: financialRecord.getChurchId(),
         amount: Math.abs(financialRecord.getAmount()),
         costCenterId: costCenter.costCenterId,
         availabilityAccount: availabilityAccountSnapshot,
-        period: {
-          year: financialRecord.getDate().getUTCFullYear(),
-          month: financialRecord.getDate().getUTCMonth() + 1,
-        },
       })
     }
   }

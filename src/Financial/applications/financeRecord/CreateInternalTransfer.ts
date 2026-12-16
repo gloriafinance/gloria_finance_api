@@ -147,36 +147,20 @@ export class CreateInternalTransfer {
         }
       })
 
-      await new DispatchUpdateAvailabilityAccountBalance(
-        this.queueService
-      ).execute({
-        financialRecordId: response.sourceFinancialRecordId,
-        churchId: params.churchId,
+      new DispatchUpdateAvailabilityAccountBalance(this.queueService).execute({
         availabilityAccount: sourceAccount,
         amount,
         concept: transferConcept.getName(),
         operationType: TypeOperationMoney.MONEY_OUT,
         createdAt: transferDate,
-        period: {
-          year: transferDate.getUTCFullYear(),
-          month: transferDate.getUTCMonth() + 1,
-        },
       })
 
-      await new DispatchUpdateAvailabilityAccountBalance(
-        this.queueService
-      ).execute({
-        financialRecordId: response.destinationFinancialRecordId,
-        churchId: params.churchId,
+      new DispatchUpdateAvailabilityAccountBalance(this.queueService).execute({
         availabilityAccount: destinationAccount,
         amount,
         concept: transferConcept.getName(),
         operationType: TypeOperationMoney.MONEY_IN,
         createdAt: transferDate,
-        period: {
-          year: transferDate.getUTCFullYear(),
-          month: transferDate.getUTCMonth() + 1,
-        },
       })
 
       return response

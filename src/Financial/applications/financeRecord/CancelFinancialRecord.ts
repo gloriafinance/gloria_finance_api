@@ -33,7 +33,6 @@ import { UpdateFinancialRecord } from "@/Financial/applications/financeRecord/Up
 import type { IAvailabilityAccountRepository } from "@/FinanceConfig/domain"
 
 type CancellationSideEffects = {
-  financialRecordId: string
   availabilityAccount: AvailabilityAccount
   amount: number
   concept: string
@@ -187,7 +186,7 @@ export class CancelFinancialRecord {
         return
       }
 
-      await this.dispatchCancellationSideEffects(cancellationSideEffects)
+      this.dispatchCancellationSideEffects(cancellationSideEffects)
       this.logger.info(`Financial record reversed successfully`)
     } catch (e) {
       this.logger.error(`Error reversing financial record:`, e as any)
@@ -199,53 +198,34 @@ export class CancelFinancialRecord {
     }
   }
 
-  private async dispatchCancellationSideEffects(
+  private dispatchCancellationSideEffects(
     sideEffects: CancellationSideEffects
-  ): Promise<void> {
-    const dispatches = [
-      new DispatchUpdateAvailabilityAccountBalance(this.queueService).execute({
-        financialRecordId: `${sideEffects.financialRecordId}:reversal`,
-        churchId: sideEffects.availabilityAccount.getChurchId(),
-        availabilityAccount: sideEffects.availabilityAccount,
-        amount: sideEffects.amount,
-        concept: sideEffects.concept,
-        operationType: sideEffects.operationType,
-        createdAt: sideEffects.createdAt,
-        period: {
-          year: sideEffects.createdAt.getUTCFullYear(),
-          month: sideEffects.createdAt.getUTCMonth() + 1,
-        },
-      }),
-    ]
+  ) {
+    new DispatchUpdateAvailabilityAccountBalance(this.queueService).execute({
+      availabilityAccount: sideEffects.availabilityAccount,
+      amount: sideEffects.amount,
+      concept: sideEffects.concept,
+      operationType: sideEffects.operationType,
+      createdAt: sideEffects.createdAt,
+    })
 
     if (sideEffects.costCenterId && sideEffects.costCenterAvailabilityAccount) {
-      dispatches.push(
-        new DispatchUpdateCostCenterMaster(this.queueService).execute({
-          financialRecordId: `${sideEffects.financialRecordId}:reversal`,
-          churchId: sideEffects.availabilityAccount.getChurchId(),
-          amount: sideEffects.amount,
-          costCenterId: sideEffects.costCenterId,
-          operation: "subtract",
-          availabilityAccount: sideEffects.costCenterAvailabilityAccount,
-          period: {
-            year: sideEffects.createdAt.getUTCFullYear(),
-            month: sideEffects.createdAt.getUTCMonth() + 1,
-          },
-        })
-      )
+      new DispatchUpdateCostCenterMaster(this.queueService).execute({
+        churchId: sideEffects.availabilityAccount.getChurchId(),
+        amount: sideEffects.amount,
+        costCenterId: sideEffects.costCenterId,
+        operation: "subtract",
+        availabilityAccount: sideEffects.costCenterAvailabilityAccount,
+      })
     }
 
     if (sideEffects.purchaseId) {
-      dispatches.push(
-        this.queueService.dispatchConfirmed(QueueName.PurchasesEvent, {
-          event: "delete",
-          source: "financialRegistrationCancelled",
-          data: { purchaseIds: [sideEffects.purchaseId] },
-        })
-      )
+      this.queueService.dispatch(QueueName.PurchasesEvent, {
+        event: "delete",
+        source: "financialRegistrationCancelled",
+        data: { purchaseIds: [sideEffects.purchaseId] },
+      })
     }
-
-    await Promise.all(dispatches)
   }
 
   private async cancelAccountingRecord(
@@ -442,7 +422,6 @@ export class CancelFinancialRecord {
     }
 
     return {
-      financialRecordId: financialRecord.getFinancialRecordId(),
       availabilityAccount,
       amount: Math.abs(financialRecord.getAmount()),
       concept: `Reversão do movimento ${financialRecord.getFinancialRecordId()}`,

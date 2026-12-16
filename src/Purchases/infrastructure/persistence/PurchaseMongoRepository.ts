@@ -87,7 +87,7 @@ export class PurchaseMongoRepository
         {
           unique: true,
           partialFilterExpression: {
-            operationId: { $exists: true },
+            operationId: { $type: "string" },
           },
           name: "idx_purchases_operation_unique",
         }

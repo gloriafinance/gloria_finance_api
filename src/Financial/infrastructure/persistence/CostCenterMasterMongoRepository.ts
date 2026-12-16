@@ -189,17 +189,14 @@ export class CostCenterMasterMongoRepository
         $project: {
           costCenter: "$costCenter",
           costCenterId: "$costCenter.costCenterId",
-          symbol: "$availabilityAccount.symbol",
           amount: { $abs: "$amount" },
           date: "$date",
-          financialRecordId: 1,
         },
       },
       {
         $group: {
-          _id: { costCenterId: "$costCenterId", symbol: "$symbol" },
+          _id: "$costCenterId",
           costCenter: { $first: "$costCenter" },
-          appliedFinancialRecordIds: { $addToSet: "$financialRecordId" },
           total: { $sum: "$amount" },
           lastMove: { $max: "$date" },
         },
@@ -207,12 +204,10 @@ export class CostCenterMasterMongoRepository
       {
         $project: {
           _id: 0,
-          costCenterId: "$_id.costCenterId",
-          symbol: "$_id.symbol",
+          costCenterId: "$_id",
           costCenter: 1,
           total: 1,
           lastMove: 1,
-          appliedFinancialRecordIds: 1,
         },
       },
     ]
@@ -247,13 +242,11 @@ export class CostCenterMasterMongoRepository
           costCenterId: item.costCenter.costCenterId,
         },
 
-        costCenterMasterId: `${month ?? 0}-${year}-${item.costCenter.costCenterId}-${item.symbol}`,
+        costCenterMasterId: `${month ?? 0}-${year}-${item.costCenter.costCenterId}`,
         total: item.total ?? 0,
         lastMove: item.lastMove ?? new Date(),
-        symbol: item.symbol,
         month,
         year,
-        appliedFinancialRecordIds: item.appliedFinancialRecordIds ?? [],
       }
 
       return doc

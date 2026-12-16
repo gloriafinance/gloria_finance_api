@@ -1,18 +1,20 @@
 import type { IJob } from "@/package/queue/domain"
-import type { IAvailabilityAccountMasterRepository } from "../../domain/interfaces"
-import type { IAvailabilityAccountRepository } from "@/FinanceConfig/domain"
+import type {
+  IAvailabilityAccountMasterRepository,
+  IAvailabilityAccountRepository,
+} from "../../domain/interfaces"
 import { AvailabilityAccount, TypeOperationMoney } from "../../domain"
 
 import { UpdateAvailabilityAccountMaster } from "@/Financial/applications/UpdateAvailabilityAccountMaster"
 import { Logger } from "@/Shared/adapter"
 
 export type UpdateAvailabilityAccountBalanceRequest = {
-  financialRecordId: string
-  churchId: string
   availabilityAccount: any
   amount: number
   operationType: TypeOperationMoney
   period?: { year: number; month: number }
+  financialRecordId?: string
+  churchId?: string
 }
 
 export class UpdateAvailabilityAccountBalanceJob implements IJob {
@@ -29,16 +31,27 @@ export class UpdateAvailabilityAccountBalanceJob implements IJob {
       jobName: UpdateAvailabilityAccountBalanceJob.name,
     })
 
-    const account = await this.availabilityAccountRepository.applyMovement({
-      availabilityAccountId: args.availabilityAccount.availabilityAccountId,
-      churchId: args.churchId,
-      financialRecordId: args.financialRecordId,
-      amount: Number(args.amount),
-      operationType: args.operationType,
-    })
+    let account: AvailabilityAccount
+    if (args.financialRecordId && args.churchId) {
+      account = (await this.availabilityAccountRepository.applyMovement({
+        availabilityAccountId: args.availabilityAccount.availabilityAccountId,
+        churchId: args.churchId,
+        financialRecordId: args.financialRecordId,
+        amount: Number(args.amount),
+        operationType: args.operationType,
+      }))!
+    } else {
+      account = (await this.availabilityAccountRepository.one({
+        availabilityAccountId: args.availabilityAccount.availabilityAccountId,
+      }))!
 
-    if (!account) {
-      throw new Error("Availability account not found for financial movement")
+      if (args.operationType === TypeOperationMoney.MONEY_IN) {
+        account.increaseBalance(Number(args.amount))
+      } else {
+        account.decreaseBalance(Number(args.amount))
+      }
+
+      await this.availabilityAccountRepository.upsert(account)
     }
 
     this.logger.info(`UpdateAvailabilityAccountBalance finish`, {

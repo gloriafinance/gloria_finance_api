@@ -58,6 +58,9 @@ describe("CreateFinancialRecordJob idempotency", () => {
   const records = new Map<string, any>()
   const jobs = new Map<string, unknown>()
   const financialRecordRepository = {
+    one: jest.fn(async ({ financialRecordId }) =>
+      records.get(financialRecordId)
+    ),
     persistIdempotently: jest.fn(async (record) => {
       const id = record.getFinancialRecordId()
       const existing = records.get(id)
@@ -106,13 +109,15 @@ describe("CreateFinancialRecordJob idempotency", () => {
 
   it("does not delete a voucher after the financial record is persisted", async () => {
     let failCostCenter = true
-    queueService.dispatchConfirmed.mockImplementation(async (name, data, options) => {
-      if (name === "UpdateCostCenterMasterJob" && failCostCenter) {
-        failCostCenter = false
-        throw new Error("cost center queue unavailable")
+    queueService.dispatchConfirmed.mockImplementation(
+      async (name, data, options) => {
+        if (name === "UpdateCostCenterMasterJob" && failCostCenter) {
+          failCostCenter = false
+          throw new Error("cost center queue unavailable")
+        }
+        if (options?.jobId) jobs.set(options.jobId, data)
       }
-      if (options?.jobId) jobs.set(options.jobId, data)
-    })
+    )
     const job = new CreateFinancialRecordJob(
       financialYearRepository,
       financialRecordRepository,
@@ -131,6 +136,7 @@ describe("CreateFinancialRecordJob idempotency", () => {
 
   it("does not delete a voucher owned by a persisted purchase when record persistence fails", async () => {
     const failedRepository = {
+      one: jest.fn().mockResolvedValue(undefined),
       persistIdempotently: jest
         .fn()
         .mockRejectedValue(new Error("financial database unavailable")),
@@ -147,5 +153,22 @@ describe("CreateFinancialRecordJob idempotency", () => {
     ).rejects.toThrow("financial database unavailable")
 
     expect(store.deleteFile).not.toHaveBeenCalled()
+  })
+
+  it("recovers a persisted purchase after its accounting period is closed", async () => {
+    const job = new CreateFinancialRecordJob(
+      financialYearRepository,
+      financialRecordRepository,
+      store,
+      queueService
+    )
+
+    await job.handle(args())
+    financialYearRepository.one.mockResolvedValue({ isClosed: () => true })
+
+    await expect(job.handle(args())).resolves.toBeUndefined()
+
+    expect(records.size).toBe(1)
+    financialYearRepository.one.mockResolvedValue({ isClosed: () => false })
   })
 })

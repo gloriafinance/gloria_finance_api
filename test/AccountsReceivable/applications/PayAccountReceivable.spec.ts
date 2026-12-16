@@ -138,7 +138,6 @@ describe("PayAccountReceivable", () => {
 
   const queueService = {
     dispatch: jest.fn(),
-    dispatchConfirmed: jest.fn().mockResolvedValue(undefined),
   } as jest.Mocked<IQueueService>
 
   let useCase: PayAccountReceivable
@@ -196,7 +195,7 @@ describe("PayAccountReceivable", () => {
 
     await useCase.execute(createRequest({ date }))
 
-    expect(queueService.dispatchConfirmed).toHaveBeenCalledWith(
+    expect(queueService.dispatch).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ date }),
       undefined

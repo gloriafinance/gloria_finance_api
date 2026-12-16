@@ -8,7 +8,7 @@ module.exports = {
     await assertUniqueBeforeIndex(
       db.collection("purchases"),
       ["churchId", "operationId"],
-      { operationId: { $exists: true } }
+      { operationId: { $type: "string" } }
     )
     await createIfMissing(
       db.collection("purchases"),
@@ -19,14 +19,14 @@ module.exports = {
       },
       {
         unique: true,
-        partialFilterExpression: { operationId: { $exists: true } },
+        partialFilterExpression: { operationId: { $type: "string" } },
       }
     )
 
     await assertUniqueBeforeIndex(
       db.collection("financial_records"),
       ["churchId", "operationId"],
-      { operationId: { $exists: true } }
+      { operationId: { $type: "string" } }
     )
     await createIfMissing(
       db.collection("financial_records"),
@@ -34,7 +34,7 @@ module.exports = {
       { churchId: 1, operationId: 1 },
       {
         unique: true,
-        partialFilterExpression: { operationId: { $exists: true } },
+        partialFilterExpression: { operationId: { $type: "string" } },
       }
     )
 
@@ -63,7 +63,7 @@ module.exports = {
     await assertUniqueBeforeIndex(
       db.collection("movement_bank"),
       "financialRecordId",
-      { financialRecordId: { $exists: true } }
+      { financialRecordId: { $type: "string" } }
     )
     await createIfMissing(
       db.collection("movement_bank"),
@@ -71,7 +71,7 @@ module.exports = {
       { financialRecordId: 1 },
       {
         unique: true,
-        partialFilterExpression: { financialRecordId: { $exists: true } },
+        partialFilterExpression: { financialRecordId: { $type: "string" } },
       }
     )
   },

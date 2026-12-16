@@ -307,7 +307,7 @@ export class FinanceRecordMongoRepository
         unique: true,
         name: "idx_financial_records_operation_unique",
         partialFilterExpression: {
-          operationId: { $exists: true },
+          operationId: { $type: "string" },
         },
       }
     )

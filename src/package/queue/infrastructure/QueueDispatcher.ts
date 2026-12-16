@@ -26,8 +26,30 @@ export class QueueDispatcher implements IQueueService {
     args: T,
     options?: QueueDispatchOptions
   ): void {
-    void this.dispatchConfirmed(queueName, args, options).catch((error) => {
-      console.error(`Unhandled queue dispatch error for ${queueName}:`, error)
+    const currentRequestId = RequestContext.requestId
+    const requestId = currentRequestId || crypto.randomUUID()
+
+    console.log(
+      `Dispatching job to queue ${queueName} (RequestId: ${requestId})`
+    )
+
+    RequestContext.run({ requestId }, async () => {
+      const queue = this.registry.getQueue(queueName)
+
+      if (!queue) {
+        console.error(`Cannot dispatch job: queue ${queueName} not found`)
+        return
+      }
+
+      try {
+        const jobData = { ...args, requestId }
+        await queue.add(queueName, jobData, {
+          delay: Math.max(0, Number(options?.delayMs ?? 0)),
+          jobId: options?.jobId,
+        })
+      } catch (error) {
+        console.error(`Error dispatching job to queue ${queueName}:`, error)
+      }
     })
   }
 

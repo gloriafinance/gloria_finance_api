@@ -168,4 +168,12 @@ describe("RecordPurchase idempotency", () => {
     expect(stored.size).toBe(3)
     expect(jobs.size).toBe(3)
   })
+
+  it("protects the voucher of a persisted manual purchase", async () => {
+    await execute(request({ sessionId: undefined }))
+
+    const [, financialRecord] = queueService.dispatch.mock.calls[0]!
+    expect(financialRecord.purchasePersisted).toBe(true)
+    expect(financialRecord.financialRecordId).toContain("urn:financialRecord:")
+  })
 })

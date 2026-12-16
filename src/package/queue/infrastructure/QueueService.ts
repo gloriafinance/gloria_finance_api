@@ -54,7 +54,7 @@ export class QueueService {
     data: T,
     options?: QueueDispatchOptions
   ): void {
-    return this.dispatcher.dispatch(queueName, data, options)
+    this.dispatcher.dispatch(queueName, data, options)
   }
 
   dispatchConfirmed<T>(

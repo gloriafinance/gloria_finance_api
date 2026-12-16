@@ -67,9 +67,11 @@ conservan para permitir esa recuperación.
 
 Se conserva `QueueDispatcher.dispatch` para los consumidores existentes que
 trabajan en modo fire-and-forget. Ese método captura y registra los errores para
-evitar rechazos no manejados. Los procesos financieros críticos usan
-`dispatchConfirmed`, que sólo se resuelve después del `queue.add` o de recuperar
-un job fallido, y propaga los errores al flujo llamador.
+evitar rechazos no manejados. Sólo el flujo de compras de Assistance usa
+`dispatchConfirmed`, que se resuelve después del `queue.add` o de recuperar un
+job fallido y propaga los errores al flujo llamador. Los productores existentes
+de cuentas por pagar, cuentas por cobrar, contribuciones, recurrentes,
+cancelaciones y transferencias conservan sus despachos y jobs originales.
 
 ## Persistencia e índices
 
@@ -77,7 +79,11 @@ Se añadieron índices únicos parciales para las identidades nuevas en `purchas
 `financial_records` y `movement_bank`, y claves únicas para los documentos
 maestros. Los arrays `appliedFinancialRecordIds` son compatibles con documentos
 anteriores porque un campo ausente satisface la condición `$ne` de la primera
-aplicación; no se ejecutó ningún backfill ni modificación de datos existentes.
+aplicación de una operación nueva. No se ejecutó ningún backfill ni modificación
+de datos existentes. Un documento histórico sin marcador no se interpreta
+automáticamente como un efecto pendiente: la recuperación idempotente se aplica
+únicamente a operaciones de compra que llevan una identidad financiera nueva y
+explícita.
 Los campos iniciales que también se actualizan con `$inc` o `$addToSet` no se
 incluyen en `$setOnInsert`, evitando operadores MongoDB solapados.
 
@@ -117,7 +123,8 @@ continúa fuera del alcance de este cambio.
 
 No se cambia el significado contable ni los importes. Los pagos recurrentes
 siguen usando su digest, su índice y su `jobId` existentes. Los registros
-financieros antiguos no se eliminan ni se reescriben. Se agregaron pruebas para
+financieros antiguos no se eliminan ni se reescriben, y los rebuilds existentes
+no fueron convertidos en backfills de marcadores. Se agregaron pruebas para
 reintentos concurrentes, identidades distintas, aislamiento por iglesia,
 conflictos de huella, fallos después de persistir y reejecución de efectos.
 

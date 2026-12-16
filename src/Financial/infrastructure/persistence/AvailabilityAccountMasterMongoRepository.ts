@@ -57,10 +57,12 @@ export class AvailabilityAccountMasterMongoRepository
         },
         churchId: params.account.getChurchId(),
       },
-      $inc:
-        params.operationType === "MONEY_IN"
-          ? { totalInput: Number(params.amount) }
-          : { totalOutput: Number(params.amount) },
+      $inc: {
+        totalInput:
+          params.operationType === "MONEY_IN" ? Number(params.amount) : 0,
+        totalOutput:
+          params.operationType === "MONEY_OUT" ? Number(params.amount) : 0,
+      },
       $set: { updatedAt: new Date() },
       $addToSet: { appliedFinancialRecordIds: params.financialRecordId },
     }
@@ -202,7 +204,6 @@ export class AvailabilityAccountMasterMongoRepository
       {
         $project: {
           availabilityAccount: "$availabilityAccount",
-          financialRecordId: 1,
           type: "$type",
           absAmount: { $abs: "$amount" },
         },
@@ -211,7 +212,6 @@ export class AvailabilityAccountMasterMongoRepository
         $group: {
           _id: "$availabilityAccount.availabilityAccountId",
           availabilityAccount: { $first: "$availabilityAccount" },
-          appliedFinancialRecordIds: { $addToSet: "$financialRecordId" },
 
           income: {
             $sum: {
@@ -247,7 +247,6 @@ export class AvailabilityAccountMasterMongoRepository
           availabilityAccountId: "$availabilityAccount.availabilityAccountId",
           totalInput: { $subtract: ["$income", "$reversal"] },
           totalOutput: 1,
-          appliedFinancialRecordIds: 1,
         },
       },
     ]
@@ -287,7 +286,6 @@ export class AvailabilityAccountMasterMongoRepository
         year,
         totalInput: item.totalInput ?? 0,
         totalOutput: item.totalOutput ?? 0,
-        appliedFinancialRecordIds: item.appliedFinancialRecordIds ?? [],
       }
 
       return doc

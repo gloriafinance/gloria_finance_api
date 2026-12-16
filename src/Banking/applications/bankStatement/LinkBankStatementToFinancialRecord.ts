@@ -53,7 +53,7 @@ export class LinkBankStatementToFinancialRecord {
       request.financialRecordId
     )
 
-    await this.dispatcher.execute({
+    this.dispatcher.execute({
       financialRecord: financialRecord.toPrimitives(),
       status: FinancialRecordStatus.RECONCILED,
     })

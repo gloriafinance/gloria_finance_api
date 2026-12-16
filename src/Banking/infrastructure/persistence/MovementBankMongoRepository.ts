@@ -40,7 +40,7 @@ export class MovementBankMongoRepository
         { financialRecordId: 1 },
         {
           unique: true,
-          partialFilterExpression: { financialRecordId: { $exists: true } },
+          partialFilterExpression: { financialRecordId: { $type: "string" } },
           name: "idx_movement_bank_financial_record_unique",
         }
       )

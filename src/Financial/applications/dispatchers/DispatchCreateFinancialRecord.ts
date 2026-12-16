@@ -17,6 +17,19 @@ export class DispatchCreateFinancialRecord {
   ): Promise<void> {
     this.logger.info(`DispatchFinancialRecord`, financialRecord)
 
+    this.queueService.dispatch(
+      QueueName.CreateFinancialRecordJob,
+      financialRecord,
+      options
+    )
+  }
+
+  async executeConfirmed(
+    financialRecord: FinancialRecordCreateQueue,
+    options?: QueueDispatchOptions
+  ): Promise<void> {
+    this.logger.info(`DispatchFinancialRecord`, financialRecord)
+
     await this.queueService.dispatchConfirmed(
       QueueName.CreateFinancialRecordJob,
       financialRecord,

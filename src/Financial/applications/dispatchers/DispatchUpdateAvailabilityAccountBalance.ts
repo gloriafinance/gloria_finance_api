@@ -19,7 +19,47 @@ export class DispatchUpdateAvailabilityAccountBalance {
 
   constructor(private readonly queueService: IQueueService) {}
 
-  async execute(params: {
+  execute(params: {
+    availabilityAccount: AvailabilityAccount
+    operationType: TypeOperationMoney
+    concept: string
+    amount: number
+    createdAt?: Date
+  }): void {
+    this.logger.info(`DispatchUpdateAvailabilityAccountBalance`, params)
+
+    const { createdAt, concept, operationType, availabilityAccount, amount } =
+      params
+
+    this.queueService.dispatch<UpdateAvailabilityAccountBalanceRequest>(
+      QueueName.UpdateAvailabilityAccountBalanceJob,
+      {
+        availabilityAccount: {
+          ...availabilityAccount.toPrimitives(),
+          id: availabilityAccount.getId(),
+        },
+        amount,
+        operationType,
+      }
+    )
+
+    if (availabilityAccount.getType() === AccountType.BANK) {
+      this.queueService.dispatch(QueueName.MovementBankRecordJob, {
+        amount,
+        bankingOperation:
+          operationType === TypeOperationMoney.MONEY_OUT
+            ? BankingOperationType.WITHDRAWAL
+            : BankingOperationType.DEPOSIT,
+        concept,
+        bankId: availabilityAccount.getSource().bankId,
+        createdAt: createdAt === undefined ? new Date() : new Date(createdAt),
+      })
+    }
+
+    this.logger.info(`finished process`)
+  }
+
+  async executeConfirmed(params: {
     financialRecordId: string
     churchId: string
     availabilityAccount: AvailabilityAccount
@@ -43,8 +83,8 @@ export class DispatchUpdateAvailabilityAccountBalance {
           ...availabilityAccount.toPrimitives(),
           id: availabilityAccount.getId(),
         },
-        amount: amount,
-        operationType: operationType,
+        amount,
+        operationType,
         period: params.period,
       },
       {
@@ -61,12 +101,12 @@ export class DispatchUpdateAvailabilityAccountBalance {
         QueueName.MovementBankRecordJob,
         {
           financialRecordId: params.financialRecordId,
-          amount: amount,
+          amount,
           bankingOperation:
             operationType === TypeOperationMoney.MONEY_OUT
               ? BankingOperationType.WITHDRAWAL
               : BankingOperationType.DEPOSIT,
-          concept: concept,
+          concept,
           bankId: availabilityAccount.getSource().bankId,
           createdAt: createdAt === undefined ? new Date() : new Date(createdAt),
         },

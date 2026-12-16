@@ -32,7 +32,6 @@ describe("CancelFinancialRecord", () => {
   } as unknown as jest.Mocked<IAvailabilityAccountRepository>
   const queueService = {
     dispatch: jest.fn(),
-    dispatchConfirmed: jest.fn().mockResolvedValue(undefined),
   } as jest.Mocked<IQueueService>
   const contributionRepository = {
     one: jest.fn(),
@@ -41,7 +40,6 @@ describe("CancelFinancialRecord", () => {
   const availabilityAccount = {
     getChurchId: () => "church-1",
     getId: () => "availability-db-id",
-    getAvailabilityAccountId: () => "availability-1",
     getType: () => "CASH",
     toPrimitives: () => ({}),
   } as any
@@ -69,7 +67,6 @@ describe("CancelFinancialRecord", () => {
       contributionRepository
     )
     jest.spyOn(useCase as any, "cancelOutgoRecord").mockResolvedValue({
-      financialRecordId: "financial-record-1",
       availabilityAccount,
       amount: 100,
       concept: "Reversão do movimento financial-record-1",
@@ -103,7 +100,7 @@ describe("CancelFinancialRecord", () => {
       })
     ).rejects.toThrow(commitError)
 
-    expect(queueService.dispatchConfirmed).not.toHaveBeenCalled()
+    expect(queueService.dispatch).not.toHaveBeenCalled()
     transactionRun.mockRestore()
   })
 
@@ -118,24 +115,22 @@ describe("CancelFinancialRecord", () => {
       createdBy: "user-1",
     })
 
-    expect(queueService.dispatchConfirmed).toHaveBeenCalledWith(
+    expect(queueService.dispatch).toHaveBeenCalledWith(
       QueueName.UpdateAvailabilityAccountBalanceJob,
       expect.objectContaining({
         amount: 100,
         operationType: TypeOperationMoney.MONEY_IN,
-      }),
-      expect.anything()
+      })
     )
-    expect(queueService.dispatchConfirmed).toHaveBeenCalledWith(
+    expect(queueService.dispatch).toHaveBeenCalledWith(
       QueueName.UpdateCostCenterMasterJob,
       expect.objectContaining({
         amount: 100,
         costCenterId: "cost-center-1",
         operation: "subtract",
-      }),
-      expect.anything()
+      })
     )
-    expect(queueService.dispatchConfirmed).toHaveBeenCalledWith(
+    expect(queueService.dispatch).toHaveBeenCalledWith(
       QueueName.PurchasesEvent,
       {
         event: "delete",
@@ -194,10 +189,9 @@ describe("CancelFinancialRecord", () => {
     expect(refundContribution).not.toHaveBeenCalled()
     expect(contributionRepository.one).not.toHaveBeenCalled()
     expect(contributionRepository.upsert).not.toHaveBeenCalled()
-    expect(queueService.dispatchConfirmed).toHaveBeenCalledWith(
+    expect(queueService.dispatch).toHaveBeenCalledWith(
       QueueName.UpdateAvailabilityAccountBalanceJob,
-      expect.objectContaining({ amount: 100 }),
-      expect.anything()
+      expect.objectContaining({ amount: 100 })
     )
 
     transactionRun.mockRestore()
@@ -383,13 +377,12 @@ describe("CancelFinancialRecord", () => {
       expect(voided.getFinancialRecordId()).toBe("financial-record-1")
       expect(voided.status).toBe(FinancialRecordStatus.VOID)
 
-      expect(queueService.dispatchConfirmed).toHaveBeenCalledWith(
+      expect(queueService.dispatch).toHaveBeenCalledWith(
         QueueName.UpdateAvailabilityAccountBalanceJob,
         expect.objectContaining({
           amount: 100,
           operationType: TypeOperationMoney.MONEY_OUT,
-        }),
-        expect.anything()
+        })
       )
 
       const refunded = (contributionRepository.upsert as jest.Mock).mock
@@ -420,7 +413,7 @@ describe("CancelFinancialRecord", () => {
         ).mock.calls[0]![0].getType()
       ).toBe(FinancialRecordType.REVERSAL)
       expect(contributionRepository.upsert).not.toHaveBeenCalled()
-      expect(queueService.dispatchConfirmed).not.toHaveBeenCalled()
+      expect(queueService.dispatch).not.toHaveBeenCalled()
     })
 
     it("does not reverse an already voided income but still refunds the contribution", async () => {
@@ -440,7 +433,7 @@ describe("CancelFinancialRecord", () => {
       })
 
       expect(financialRecordRepository.upsert).not.toHaveBeenCalled()
-      expect(queueService.dispatchConfirmed).not.toHaveBeenCalled()
+      expect(queueService.dispatch).not.toHaveBeenCalled()
 
       const refunded = (contributionRepository.upsert as jest.Mock).mock
         .calls[0]![0] as OnlineContributions
@@ -486,7 +479,7 @@ describe("CancelFinancialRecord", () => {
       })
 
       expect(financialRecordRepository.upsert).not.toHaveBeenCalled()
-      expect(queueService.dispatchConfirmed).not.toHaveBeenCalled()
+      expect(queueService.dispatch).not.toHaveBeenCalled()
     })
   })
 })

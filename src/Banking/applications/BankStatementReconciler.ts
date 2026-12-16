@@ -63,7 +63,7 @@ export class BankStatementReconciler {
       match.getFinancialRecordId()
     )
 
-    await this.dispatcher.execute({
+    this.dispatcher.execute({
       financialRecord: { ...match.toPrimitives(), id: match.getId() },
       status: FinancialRecordStatus.RECONCILED,
     })
