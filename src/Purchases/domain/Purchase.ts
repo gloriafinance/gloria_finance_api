@@ -10,6 +10,8 @@ import {
 } from "@abejarano/ts-mongodb-criteria"
 import { DateBR } from "@/Shared/helpers"
 import { createHash } from "node:crypto"
+import { InvalidPurchaseItemTotal } from "./exceptions/InvalidPurchaseItemTotal.exception"
+import type { PurchaseItem } from "./types/PurchaseItem.type"
 
 const GLORIA_ASSISTANCE_PURCHASE_OPERATION = "PURCHASE"
 
@@ -33,11 +35,7 @@ export class Purchase extends AggregateRoot {
     accountName: string
     accountType: AccountType
   }
-  private items: Array<{
-    quantity: number
-    price: number
-    name: string
-  }>
+  private items: PurchaseItem[]
   private costCenter: {
     costCenterId: string
     name: string
@@ -63,11 +61,7 @@ export class Purchase extends AggregateRoot {
     description: string,
     invoice: string,
     costCenter: CostCenter,
-    items: Array<{
-      quantity: number
-      price: number
-      name: string
-    }>,
+    items: PurchaseItem[],
     createdBy: string,
     paymentType: "cash" | "credit",
     availabilityAccount?: AvailabilityAccount,
@@ -82,6 +76,15 @@ export class Purchase extends AggregateRoot {
     },
     sessionId?: string
   ): Purchase {
+    for (const item of items) {
+      if (
+        item.total !== undefined &&
+        (!Number.isFinite(item.total) || item.total < 0)
+      ) {
+        throw new InvalidPurchaseItemTotal()
+      }
+    }
+
     const p: Purchase = new Purchase()
 
     p.purchaseId =
@@ -138,7 +141,7 @@ export class Purchase extends AggregateRoot {
     tax: number
     description: string
     invoice: string
-    items: Array<{ quantity: number; price: number; name: string }>
+    items: PurchaseItem[]
     costCenterId: string
   }): boolean {
     return (
@@ -157,7 +160,8 @@ export class Purchase extends AggregateRoot {
           requestItem !== undefined &&
           item.name === requestItem.name &&
           item.quantity === requestItem.quantity &&
-          item.price === requestItem.price
+          item.price === requestItem.price &&
+          item.total === requestItem.total
         )
       })
     )

@@ -121,6 +121,7 @@ export default async (
     "items.*.quantity": "required|numeric",
     "items.*.price": "required|numeric",
     "items.*.name": "required|string",
+    "items.*.total": "sometimes|numeric|min:0",
 
     supplierId: "required|string",
     amountTotal: "sometimes|numeric",

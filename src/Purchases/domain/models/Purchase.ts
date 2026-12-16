@@ -1,4 +1,5 @@
 import { AccountType } from "@/FinanceConfig/domain"
+import type { PurchaseItem } from "../types/PurchaseItem.type"
 
 export type Purchase = {
   purchaseId: string
@@ -13,11 +14,7 @@ export type Purchase = {
     accountName: string
     accountType: AccountType
   }
-  items: Array<{
-    quantity: number
-    price: number
-    name: string
-  }>
+  items: PurchaseItem[]
   costCenter: {
     costCenterId: string
     name: string

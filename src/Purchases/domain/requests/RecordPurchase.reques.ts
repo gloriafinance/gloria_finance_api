@@ -1,3 +1,5 @@
+import type { PurchaseItem } from "../types/PurchaseItem.type"
+
 export type RecordPurchaseRequest = {
   /** Present only for purchases initiated by Gloria Assistance. */
   sessionId?: string
@@ -9,11 +11,7 @@ export type RecordPurchaseRequest = {
   tax: number
   description: string
   invoice: string
-  items: Array<{
-    quantity: number
-    price: number
-    name: string
-  }>
+  items: PurchaseItem[]
   availabilityAccountId: string
   createdBy: string
 }

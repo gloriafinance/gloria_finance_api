@@ -42,6 +42,7 @@ export default async (
     "items.*.quantity": "required|numeric",
     "items.*.price": "required|numeric",
     "items.*.name": "required|string",
+    "items.*.total": "sometimes|numeric|min:0",
     availabilityAccountId: "required|string",
   }
   const v = new Validator(payload, rule)
