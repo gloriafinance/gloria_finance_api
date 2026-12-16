@@ -10,7 +10,7 @@ import {
   RebuildCostCenterMasterJob,
   UpdateFinancialRecordJob,
 } from "../applications"
-import { QueueService, StorageProviderService } from "@/Shared/infrastructure"
+import { QueueService } from "@/Shared/infrastructure"
 import { FinancialYearMongoRepository } from "@/ConsolidatedFinancial/infrastructure"
 import { AvailabilityAccountMasterMongoRepository } from "@/Financial/infrastructure/persistence/AvailabilityAccountMasterMongoRepository"
 import type { IListQueue } from "@/package/queue/domain"
@@ -41,10 +41,7 @@ export const FinancialQueue = (): IListQueue[] => [
   {
     name: CreateFinancialRecordJob.name,
     useClass: CreateFinancialRecordJob,
-    inject: [
-      createCreateFinancialRecord(),
-      StorageProviderService.getInstance(),
-    ],
+    inject: [createCreateFinancialRecord()],
   },
   {
     name: UpdateFinancialRecordJob.name,

@@ -6,7 +6,10 @@ import {
   OnlineContributions,
   OnlineContributionsStatus,
 } from "../../domain"
-import type { IOnlineContributionsRepository } from "../../domain/interfaces"
+import type {
+  IFinancialRecordRepository,
+  IOnlineContributionsRepository,
+} from "../../domain/interfaces"
 import type {
   IFinancialConceptRepository,
   IAvailabilityAccountRepository,
@@ -25,7 +28,8 @@ export class UpdateContributionStatus {
     private readonly contributionRepository: IOnlineContributionsRepository,
     private readonly createFinancialRecord: CreateFinancialRecord,
     private readonly availabilityAccountRepository: IAvailabilityAccountRepository,
-    private readonly accountReceivableRepository: IAccountsReceivableRepository
+    private readonly accountReceivableRepository: IAccountsReceivableRepository,
+    private readonly financialRecordRepository: IFinancialRecordRepository
   ) {}
 
   async execute(params: {
@@ -106,6 +110,7 @@ export class UpdateContributionStatus {
           this.financialConceptRepository,
           this.availabilityAccountRepository,
           this.accountReceivableRepository,
+          this.financialRecordRepository,
           this.createFinancialRecord
         ).execute(
           {

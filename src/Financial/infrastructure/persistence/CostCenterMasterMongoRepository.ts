@@ -128,6 +128,11 @@ export class CostCenterMasterMongoRepository
     )
   }
 
+  /**
+   * Reconstrucción destructiva del periodo: debe ejecutarse con las escrituras
+   * financieras pausadas para la iglesia/periodo (o con el mes cerrado). No
+   * incorpora locks ni coordinación distribuida por diseño.
+   */
   async rebuildCostCentersMaster(filter: {
     churchId: string
     year: number
@@ -176,12 +181,17 @@ export class CostCenterMasterMongoRepository
           costCenterId: "$costCenter.costCenterId",
           amount: { $abs: "$amount" },
           date: "$date",
+          symbol: { $ifNull: ["$availabilityAccount.symbol", "R$"] },
         },
       },
       {
         $group: {
-          _id: "$costCenterId",
+          _id: {
+            costCenterId: "$costCenterId",
+            symbol: "$symbol",
+          },
           costCenter: { $first: "$costCenter" },
+          symbol: { $first: "$symbol" },
           total: { $sum: "$amount" },
           lastMove: { $max: "$date" },
         },
@@ -189,7 +199,8 @@ export class CostCenterMasterMongoRepository
       {
         $project: {
           _id: 0,
-          costCenterId: "$_id",
+          costCenterId: "$_id.costCenterId",
+          symbol: "$_id.symbol",
           costCenter: 1,
           total: 1,
           lastMove: 1,
@@ -220,6 +231,7 @@ export class CostCenterMasterMongoRepository
     await masterCollection.deleteMany(deleteFilter)
 
     const docsToInsert = aggregated.map((item) => {
+      const symbol = item.symbol ?? "R$"
       const doc: any = {
         churchId,
         costCenter: {
@@ -227,11 +239,12 @@ export class CostCenterMasterMongoRepository
           costCenterId: item.costCenter.costCenterId,
         },
 
-        costCenterMasterId: `${month ?? 0}-${year}-${item.costCenter.costCenterId}`,
+        costCenterMasterId: `${month ?? 0}-${year}-${item.costCenter.costCenterId}-${symbol}`,
         total: item.total ?? 0,
         lastMove: item.lastMove ?? new Date(),
         month,
         year,
+        symbol,
       }
 
       return doc

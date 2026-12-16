@@ -31,6 +31,31 @@ export class AvailabilityAccountMongoRepository
     await collection.deleteOne({ availabilityAccountId })
   }
 
+  async updateAdminInfo(params: {
+    availabilityAccountId: string
+    churchId: string
+    accountName: string
+    active: boolean
+  }): Promise<void> {
+    const collection = await this.collection()
+    const result = await collection.updateOne(
+      {
+        availabilityAccountId: params.availabilityAccountId,
+        churchId: params.churchId,
+      },
+      {
+        $set: {
+          accountName: params.accountName,
+          active: params.active,
+        },
+      }
+    )
+
+    if (result.matchedCount !== 1) {
+      throw new AvailabilityAccountNotFound()
+    }
+  }
+
   async adjustBalance(
     params: {
       availabilityAccountId: string

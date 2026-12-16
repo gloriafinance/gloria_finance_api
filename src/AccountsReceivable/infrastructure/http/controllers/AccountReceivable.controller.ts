@@ -14,7 +14,6 @@ import {
   Can,
   PermissionMiddleware,
   QueueService,
-  StorageProviderService,
 } from "@/Shared/infrastructure"
 import CreateAccountReceivableValidator from "@/AccountsReceivable/infrastructure/http/validators/CreateAccountReceivable.validator"
 import { FindChurchById } from "@/Church/applications"
@@ -33,6 +32,7 @@ import {
   AvailabilityAccountMongoRepository,
   FinancialConceptMongoRepository,
 } from "@/FinanceConfig/infrastructure/presistence"
+import { FinanceRecordMongoRepository } from "@/Financial/infrastructure/persistence"
 import {
   AccountReceivable,
   type AccountReceivableRequest,
@@ -114,8 +114,7 @@ export class AccountReceivableController {
         )
 
         await new CreateFinancialRecordJob(
-          createCreateFinancialRecord(),
-          StorageProviderService.getInstance()
+          createCreateFinancialRecord()
         ).handle({
           createdBy: req.auth.userId!,
           description: `${financialConcept.getName()}: ${body.debtor.name}`,
@@ -190,6 +189,7 @@ export class AccountReceivableController {
         FinancialConceptMongoRepository.getInstance(),
         AvailabilityAccountMongoRepository.getInstance(),
         AccountsReceivableMongoRepository.getInstance(),
+        FinanceRecordMongoRepository.getInstance(),
         createCreateFinancialRecord()
       ).execute({
         ...body,

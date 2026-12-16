@@ -18,6 +18,7 @@ import { AvailabilityAccountMasterMongoRepository } from "@/Financial/infrastruc
 import { CostCenterMasterMongoRepository } from "@/Financial/infrastructure/persistence/CostCenterMasterMongoRepository"
 import { FinancialConfigurationMongoRepository } from "@/FinanceConfig/infrastructure/presistence/FinancialConfigurationMongoRepository"
 import { FinancialConceptMongoRepository } from "@/FinanceConfig/infrastructure/presistence/FinancialConceptMongoRepository"
+import { UpdateAvailabilityAccount } from "@/FinanceConfig/applications"
 import { MovementBankMongoRepository } from "@/Banking/infrastructure/persistence/MovementBankMongoRepository"
 import { BankMongoRepository } from "@/Banking/infrastructure/persistence/BankMongoRepository"
 import { RecurringPaymentsMongoRepository } from "@/Financial/infrastructure/persistence/RecurringPaymentsMongoRepository"
@@ -838,12 +839,14 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       updatedAt: new Date("2026-10-01T00:00:00.000Z"),
     })
 
-    await new PayAccountReceivable(
+    const payReceivable = new PayAccountReceivable(
       FinancialConceptMongoRepository.getInstance(),
       AvailabilityAccountMongoRepository.getInstance(),
       AccountsReceivableMongoRepository.getInstance(),
+      FinanceRecordMongoRepository.getInstance(),
       createStandardUseCase()
-    ).execute({
+    )
+    const receivableRequest = {
       accountReceivableId: "receivable-1",
       installmentId: "installment-r-1",
       installmentIds: ["installment-r-1"],
@@ -856,18 +859,114 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       concept: "Receivable concept",
       createdBy: "user-1",
       symbol: "R$",
-    })
+    }
+
+    await payReceivable.execute(receivableRequest)
+    await payReceivable.execute(receivableRequest)
 
     const receivable = await db.collection("accounts_receivable").findOne({
       accountReceivableId: "receivable-1",
     })
     expect(receivable?.status).toBe("PAID")
+    expect(receivable?.amountPaid).toBe(100)
+    expect(receivable?.amountPending).toBe(0)
     expect(
       await db.collection("financial_records").countDocuments({
         financialRecordId: "urn:financialRecord:receivable-payment",
       })
     ).toBe(1)
     expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 1100 })
+  })
+
+  it("updates only administrative availability account fields without overwriting the balance", async () => {
+    await db
+      .collection("availability_accounts")
+      .updateOne(
+        { availabilityAccountId: ACCOUNT_BANK_ID },
+        { $set: { balance: 1234.56 } }
+      )
+
+    await new UpdateAvailabilityAccount(
+      AvailabilityAccountMongoRepository.getInstance()
+    ).execute({
+      availabilityAccountId: ACCOUNT_BANK_ID,
+      churchId: CHURCH_ID,
+      accountName: "Renamed account",
+      active: false,
+    })
+
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({
+      accountName: "Renamed account",
+      active: false,
+      balance: 1234.56,
+    })
+  })
+
+  it("rebuilds cost center masters grouped and identified by currency", async () => {
+    await createFinancialRecord({
+      financialRecordId: "urn:financialRecord:rebuild-brl",
+      amount: 100,
+      date: new Date("2026-10-15T00:00:00.000Z"),
+      availabilityAccount: accountFrom(ACCOUNT_BANK_ID, {
+        type: AccountType.BANK,
+        symbol: "R$",
+        bankId: BANK_ID,
+      }),
+      financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+      financialRecordType: FinancialRecordType.OUTGO,
+      costCenter: {
+        costCenterId: COST_CENTER_ID,
+        name: "Cost Center",
+      } as never,
+    })
+    await createFinancialRecord({
+      financialRecordId: "urn:financialRecord:rebuild-usd",
+      amount: 40,
+      date: new Date("2026-10-15T00:00:00.000Z"),
+      availabilityAccount: accountFrom(ACCOUNT_USD_ID, {
+        type: AccountType.BANK,
+        symbol: "US$",
+        bankId: BANK_ID,
+      }),
+      financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+      financialRecordType: FinancialRecordType.OUTGO,
+      costCenter: {
+        costCenterId: COST_CENTER_ID,
+        name: "Cost Center",
+      } as never,
+    })
+
+    await CostCenterMasterMongoRepository.getInstance().rebuildCostCentersMaster(
+      {
+        churchId: CHURCH_ID,
+        year: 2026,
+        month: 10,
+      }
+    )
+
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 }, "R$")
+    ).toMatchObject({
+      total: 100,
+      symbol: "R$",
+    })
+    expect(
+      await getCostCenterMaster(
+        COST_CENTER_ID,
+        { year: 2026, month: 10 },
+        "US$"
+      )
+    ).toMatchObject({
+      total: 40,
+      symbol: "US$",
+    })
+    expect(
+      await db.collection("cost_centers_master").countDocuments({
+        churchId: CHURCH_ID,
+        month: 10,
+        year: 2026,
+      })
+    ).toBe(2)
   })
 
   it("books a recurring payment in its accounting competence period and closes the payment in the same transaction", async () => {

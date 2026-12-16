@@ -22,6 +22,7 @@ import {
   FinancialRecordStatus,
   FinancialRecordType,
 } from "@/Financial/domain"
+import type { IFinancialRecordRepository } from "@/Financial/domain/interfaces"
 import { PayInstallment } from "@/Shared/applications"
 import { PaymentAmountExceedsPending } from "@/Shared/domain"
 import { SearchAvailabilityAccount } from "@/FinanceConfig/applications"
@@ -35,6 +36,7 @@ export class PayAccountReceivable {
     private readonly financialConceptRepository: IFinancialConceptRepository,
     private readonly availabilityAccountRepository: IAvailabilityAccountRepository,
     private readonly accountReceivableRepository: IAccountsReceivableRepository,
+    private readonly financialRecordRepository: IFinancialRecordRepository,
     private readonly createFinancialRecord: CreateFinancialRecord
   ) {}
 
@@ -80,6 +82,20 @@ export class PayAccountReceivable {
     voucher: string | undefined,
     transaction: DatabaseTransactionContext
   ): Promise<void> {
+    const existingFinancialRecord = await this.financialRecordRepository.one(
+      {
+        financialRecordId: req.financialTransactionId,
+      },
+      { transaction }
+    )
+
+    if (existingFinancialRecord) {
+      this.logger.info(
+        `Financial record ${req.financialTransactionId} already exists; skipping receivable settlement`
+      )
+      return
+    }
+
     const accountReceivable: AccountReceivable | null =
       await this.accountReceivableRepository.one(
         {

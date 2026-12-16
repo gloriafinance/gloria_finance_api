@@ -284,6 +284,7 @@ export class ProcessAsaasTransactionService {
         this.financialConceptRepository,
         this.availabilityAccountRepository,
         AccountsReceivableMongoRepository.getInstance(),
+        this.financeRecordRepository,
         createCreateFinancialRecord()
       ).execute(
         {

@@ -69,6 +69,7 @@ function setup(status: OnlineContributionsStatus) {
     contributionRepository as never,
     createFinancialRecord as never,
     availabilityAccountRepository as never,
+    { one: jest.fn() } as never,
     { one: jest.fn() } as never
   )
 

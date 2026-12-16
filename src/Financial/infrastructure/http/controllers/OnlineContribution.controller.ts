@@ -42,6 +42,7 @@ import {
 } from "bun-platform-kit"
 import { FinancialConceptMongoRepository } from "@/FinanceConfig/infrastructure/presistence"
 import { createCreateFinancialRecord } from "@/Financial/infrastructure/factories/FinancialRecordUseCaseFactory"
+import { FinanceRecordMongoRepository } from "@/Financial/infrastructure/persistence"
 
 @Controller("/api/v1/finance/contributions")
 export class ContributionController {
@@ -93,7 +94,8 @@ export class ContributionController {
         OnlineContributionsMongoRepository.getInstance(),
         createCreateFinancialRecord(),
         AvailabilityAccountMongoRepository.getInstance(),
-        AccountsReceivableMongoRepository.getInstance()
+        AccountsReceivableMongoRepository.getInstance(),
+        FinanceRecordMongoRepository.getInstance()
       ).execute({
         ...params,
         createdBy: req.auth.name,

@@ -155,6 +155,11 @@ export class AvailabilityAccountMasterMongoRepository
     )
   }
 
+  /**
+   * Reconstrucción destructiva del periodo: debe ejecutarse con las escrituras
+   * financieras pausadas para la iglesia/periodo (o con el mes cerrado). No
+   * incorpora locks ni coordinación distribuida por diseño.
+   */
   async rebuildAvailabilityAccountsMaster(filter: {
     churchId: string
     year: number

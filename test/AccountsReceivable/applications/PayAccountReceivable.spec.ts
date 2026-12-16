@@ -114,6 +114,10 @@ const createRequest = (overrides: Partial<any> = {}) => ({
 })
 
 describe("PayAccountReceivable", () => {
+  const financialConceptRepository = {
+    one: jest.fn(),
+  }
+
   const financialRecordRepository = {
     deleteByFinancialRecordId: jest.fn(),
     list: jest.fn(),
@@ -147,17 +151,17 @@ describe("PayAccountReceivable", () => {
       .spyOn(MongoTransaction, "run")
       .mockImplementation(async (callback) => callback({} as MongoTransaction))
 
-    accountReceivableRepository.one.mockResolvedValue(
-      createAccountReceivable()
-    )
+    accountReceivableRepository.one.mockResolvedValue(createAccountReceivable())
     availabilityAccountRepository.one.mockResolvedValue(
       createAvailabilityAccount()
     )
+    financialRecordRepository.one.mockResolvedValue(null)
     createFinancialRecord.execute.mockResolvedValue(undefined)
     useCase = new PayAccountReceivable(
-      financialRecordRepository,
+      financialConceptRepository as never,
       availabilityAccountRepository,
       accountReceivableRepository,
+      financialRecordRepository,
       createFinancialRecord as never
     )
   })
@@ -201,5 +205,21 @@ describe("PayAccountReceivable", () => {
       expect.objectContaining({ date }),
       expect.anything()
     )
+  })
+
+  it("does not mutate installments or debt when the financial record already exists", async () => {
+    financialRecordRepository.one.mockResolvedValueOnce({
+      getFinancialRecordId: () => "tx-1",
+    } as never)
+
+    await useCase.execute(createRequest())
+
+    expect(financialRecordRepository.one).toHaveBeenCalledWith(
+      { financialRecordId: "tx-1" },
+      { transaction: expect.anything() }
+    )
+    expect(accountReceivableRepository.one).not.toHaveBeenCalled()
+    expect(accountReceivableRepository.upsert).not.toHaveBeenCalled()
+    expect(createFinancialRecord.execute).not.toHaveBeenCalled()
   })
 })

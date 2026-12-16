@@ -119,7 +119,7 @@ export class FinancialRecordController {
       ...body,
       churchId: req.auth.churchId,
     }
-    let deleteVoucherOnRollback = false
+    let confirmed = false
 
     try {
       const financialConcept =
@@ -162,12 +162,8 @@ export class FinancialRecordController {
         )
       }
 
-      await new CreateFinancialRecordJob(
-        createCreateFinancialRecord(),
-        StorageProviderService.getInstance()
-      ).handle({
+      await new CreateFinancialRecordJob(createCreateFinancialRecord()).handle({
         ...request,
-        deleteVoucherOnRollback,
         costCenter,
         financialConcept,
         financialRecordType: toFinancialRecordType(financialConcept.getType()),
@@ -175,12 +171,13 @@ export class FinancialRecordController {
         status: FinancialRecordStatus.CLEARED,
         source: FinancialRecordSource.MANUAL,
       } as FinancialRecordCreateQueue)
+      confirmed = true
 
       res.status(HttpStatus.CREATED).send({
         message: "successful financial record registration",
       })
     } catch (e) {
-      if (request.voucher) {
+      if (!confirmed && request.voucher) {
         await StorageProviderService.getInstance()
           .deleteFile(request.voucher)
           .catch(() => undefined)
