@@ -51,6 +51,7 @@ import {
 import { PurchaseMongoRepository } from "../../persistence/PurchaseMongoRepository"
 import PurchasePaginateDto from "../dto/PurchasePaginate.dto"
 import PurchaseValidator from "../validators/Purchase.validator"
+import { FinanceRecordMongoRepository } from "@/Financial/infrastructure/persistence/FinanceRecordMongoRepository"
 
 type RecordPurchasePayload = Omit<
   RecordPurchaseRequest,
@@ -80,7 +81,8 @@ export class PurchaseController {
         AvailabilityAccountMongoRepository.getInstance(),
         FinancialConfigurationMongoRepository.getInstance(),
         FinancialConceptMongoRepository.getInstance(),
-        createCreateFinancialRecord()
+        createCreateFinancialRecord(),
+        FinanceRecordMongoRepository.getInstance()
       ).execute(request)
 
       res.status(HttpStatus.CREATED).send({ message: "Purchase recorded" })

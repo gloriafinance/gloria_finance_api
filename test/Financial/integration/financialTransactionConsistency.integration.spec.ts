@@ -32,6 +32,7 @@ import { CancelFinancialRecord } from "@/Financial/applications/financeRecord/Ca
 import { CreateInternalTransfer } from "@/Financial/applications/financeRecord/CreateInternalTransfer"
 import { ReverseInternalTransfer } from "@/Financial/applications/financeRecord/ReverseInternalTransfer"
 import { RecordPurchase } from "@/Purchases/applications/RecordPurchase"
+import { Purchase } from "@/Purchases/domain"
 import { PayAccountPayable } from "@/AccountsPayable/applications/PayAccountPayable"
 import { PayAccountReceivable } from "@/AccountsReceivable/applications/PayAccountReceivable"
 import {
@@ -180,17 +181,17 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     })
   })
 
-  async function seedStandardMonths() {
+  async function seedStandardMonths(churchId = CHURCH_ID) {
     const currentYear = new Date().getUTCFullYear()
     const years = Array.from(new Set([2026, currentYear]))
     for (const year of years) {
       for (let month = 1; month <= 12; month++) {
         await db.collection("financial_months").updateOne(
-          { financialMonthId: `${year}-${month}:${CHURCH_ID}` },
+          { financialMonthId: `${year}-${month}:${churchId}` },
           {
             $set: {
-              financialMonthId: `${year}-${month}:${CHURCH_ID}`,
-              churchId: CHURCH_ID,
+              financialMonthId: `${year}-${month}:${churchId}`,
+              churchId,
               month,
               year,
               closed: false,
@@ -324,6 +325,48 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     return createUseCaseWithOverrides({})
   }
 
+  function createPurchaseUseCase(
+    createFinancialRecord: any = createStandardUseCase()
+  ) {
+    return new RecordPurchase(
+      PurchaseMongoRepository.getInstance(),
+      AvailabilityAccountMongoRepository.getInstance(),
+      FinancialConfigurationMongoRepository.getInstance(),
+      FinancialConceptMongoRepository.getInstance(),
+      createFinancialRecord,
+      FinanceRecordMongoRepository.getInstance()
+    )
+  }
+
+  function purchaseRequest(
+    overrides: { sessionId?: string; total?: number } = {}
+  ) {
+    return {
+      churchId: CHURCH_ID,
+      financialConceptId: "concept-purchase",
+      purchaseDate: new Date("2026-10-15T00:00:00.000Z"),
+      tax: 0,
+      description: "Assistance purchase",
+      invoice: "voucher-key",
+      items: [{ quantity: 1, price: 500, name: "Item" }],
+      availabilityAccountId: "account-idempotent",
+      costCenterId: COST_CENTER_ID,
+      createdBy: "user-1",
+      sessionId: overrides.sessionId ?? "assistance-session-1",
+      total: overrides.total ?? 500,
+    }
+  }
+
+  async function seedPurchaseConcept() {
+    await db.collection("financial_concepts").insertOne(
+      buildConcept({
+        financialConceptId: "concept-purchase",
+        type: ConceptType.PURCHASE,
+        statementCategory: StatementCategory.OPEX,
+      }).toPrimitives()
+    )
+  }
+
   function createFinancialRecord(
     overrides: Partial<FinancialRecordCreateQueue> = {}
   ) {
@@ -419,7 +462,8 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       AvailabilityAccountMongoRepository.getInstance(),
       FinancialConfigurationMongoRepository.getInstance(),
       FinancialConceptMongoRepository.getInstance(),
-      createStandardUseCase()
+      createStandardUseCase(),
+      FinanceRecordMongoRepository.getInstance()
     ).execute({
       churchId: CHURCH_ID,
       financialConceptId: "concept-purchase",
@@ -458,7 +502,8 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       AvailabilityAccountMongoRepository.getInstance(),
       FinancialConfigurationMongoRepository.getInstance(),
       FinancialConceptMongoRepository.getInstance(),
-      createStandardUseCase()
+      createStandardUseCase(),
+      FinanceRecordMongoRepository.getInstance()
     ).execute({
       churchId: CHURCH_ID,
       financialConceptId: "concept-purchase",
@@ -482,6 +527,216 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     ).toMatchObject({
       total: 125,
     })
+  })
+
+  it("returns the confirmed purchase on sequential Assistance retries", async () => {
+    await seedPurchaseConcept()
+    await seedAccount("account-idempotent", {
+      accountType: AccountType.BANK,
+      balance: 10000,
+      symbol: "R$",
+      bankId: BANK_ID,
+    })
+
+    const request = purchaseRequest()
+    const useCase = createPurchaseUseCase()
+    const first = await useCase.execute(request)
+    const retry = await useCase.execute(request)
+
+    expect(retry.getPurchaseId()).toBe(first.getPurchaseId())
+    expect(await db.collection("purchases").countDocuments()).toBe(1)
+    expect(await db.collection("financial_records").countDocuments()).toBe(1)
+    expect(await db.collection("movement_bank").countDocuments()).toBe(1)
+    expect(await getAccount("account-idempotent")).toMatchObject({
+      balance: 9500,
+    })
+    expect(
+      await getMaster("account-idempotent", { year: 2026, month: 10 })
+    ).toMatchObject({ totalOutput: 500 })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 })
+    ).toMatchObject({ total: 500 })
+  })
+
+  it("keeps one purchase and one financial effect for ten concurrent retries", async () => {
+    await seedPurchaseConcept()
+    await seedAccount("account-idempotent", {
+      accountType: AccountType.BANK,
+      balance: 10000,
+      symbol: "R$",
+      bankId: BANK_ID,
+    })
+
+    const request = purchaseRequest({
+      sessionId: "assistance-session-concurrent",
+    })
+    const results = await Promise.all(
+      Array.from({ length: 10 }, () => createPurchaseUseCase().execute(request))
+    )
+
+    expect(
+      new Set(results.map((purchase) => purchase.getPurchaseId())).size
+    ).toBe(1)
+    expect(await db.collection("purchases").countDocuments()).toBe(1)
+    expect(await db.collection("financial_records").countDocuments()).toBe(1)
+    expect(await db.collection("movement_bank").countDocuments()).toBe(1)
+    expect(await getAccount("account-idempotent")).toMatchObject({
+      balance: 9500,
+    })
+    expect(
+      await getMaster("account-idempotent", { year: 2026, month: 10 })
+    ).toMatchObject({ totalOutput: 500 })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 })
+    ).toMatchObject({ total: 500 })
+  })
+
+  it("rejects a reused Assistance identity with different financial data", async () => {
+    await seedPurchaseConcept()
+    await seedAccount("account-idempotent", {
+      accountType: AccountType.BANK,
+      balance: 10000,
+      symbol: "R$",
+      bankId: BANK_ID,
+    })
+
+    const request = purchaseRequest()
+    const useCase = createPurchaseUseCase()
+    await useCase.execute(request)
+
+    await expect(
+      useCase.execute(purchaseRequest({ total: 501 }))
+    ).rejects.toThrow("Purchase operation identity")
+
+    expect(await db.collection("purchases").countDocuments()).toBe(1)
+    expect(await db.collection("financial_records").countDocuments()).toBe(1)
+    expect(await getAccount("account-idempotent")).toMatchObject({
+      balance: 9500,
+    })
+  })
+
+  it("rolls back a purchase when financial record creation fails and allows retry", async () => {
+    await seedPurchaseConcept()
+    await seedAccount("account-idempotent", {
+      accountType: AccountType.BANK,
+      balance: 10000,
+      symbol: "R$",
+      bankId: BANK_ID,
+    })
+
+    const request = purchaseRequest({
+      sessionId: "assistance-session-rollback",
+    })
+    const failingCreateFinancialRecord = {
+      execute: async () => {
+        throw new Error("financial record failure")
+      },
+    }
+
+    await expect(
+      createPurchaseUseCase(failingCreateFinancialRecord).execute(request)
+    ).rejects.toThrow("financial record failure")
+    expect(await db.collection("purchases").countDocuments()).toBe(0)
+    expect(await db.collection("financial_records").countDocuments()).toBe(0)
+
+    const purchase = await createPurchaseUseCase().execute(request)
+    expect(purchase.getPurchaseId()).toBe(
+      Purchase.deterministicPurchaseId(CHURCH_ID, "assistance-session-rollback")
+    )
+    expect(await db.collection("purchases").countDocuments()).toBe(1)
+  })
+
+  it("keeps the same session independent between churches", async () => {
+    const secondChurchId = "church-2"
+    const secondAccountId = "account-idempotent-2"
+    const secondCostCenterId = "cost-center-2"
+
+    await seedStandardMonths(secondChurchId)
+    await db.collection("churches").insertOne({
+      churchId: secondChurchId,
+      name: "Second Church",
+      costCenters: [
+        {
+          costCenterId: secondCostCenterId,
+          name: "Second Cost Center",
+          churchId: secondChurchId,
+          active: true,
+          category: "ESPECIAL_PROJECT",
+          description: "",
+          createdAt: new Date("2026-01-01T00:00:00.000Z"),
+          responsible: {
+            memberId: "member-2",
+            name: "Responsible",
+            email: "r2@example.com",
+            phone: "555",
+          },
+        },
+      ],
+      banks: [
+        {
+          bankId: "bank-2",
+          churchId: secondChurchId,
+          name: "Second Bank",
+          tag: "BANK",
+          active: true,
+          accountType: "CHECKING",
+          addressInstancePayment: "",
+          bankInstruction: "",
+        },
+      ],
+    })
+    await db.collection("availability_accounts").insertOne({
+      churchId: secondChurchId,
+      availabilityAccountId: secondAccountId,
+      accountName: secondAccountId,
+      balance: 10000,
+      active: true,
+      accountType: AccountType.BANK,
+      lastUpdate: new Date("2026-01-01T00:00:00.000Z"),
+      createdAt: new Date("2026-01-01T00:00:00.000Z"),
+      source: { bankId: "bank-2" },
+      symbol: "R$",
+    })
+    await seedPurchaseConcept()
+    await db.collection("financial_concepts").insertOne(
+      buildConcept({
+        financialConceptId: "concept-purchase-2",
+        churchId: secondChurchId,
+        type: ConceptType.PURCHASE,
+        statementCategory: StatementCategory.OPEX,
+      }).toPrimitives()
+    )
+    await seedAccount("account-idempotent", {
+      accountType: AccountType.BANK,
+      balance: 10000,
+      symbol: "R$",
+      bankId: BANK_ID,
+    })
+
+    const firstRequest = purchaseRequest({ sessionId: "same-session" })
+    const secondRequest = {
+      ...firstRequest,
+      churchId: secondChurchId,
+      financialConceptId: "concept-purchase-2",
+      availabilityAccountId: secondAccountId,
+      costCenterId: secondCostCenterId,
+    }
+
+    const first = await createPurchaseUseCase().execute(firstRequest)
+    const second = await createPurchaseUseCase().execute(secondRequest)
+
+    expect(second.getPurchaseId()).not.toBe(first.getPurchaseId())
+    expect(await db.collection("purchases").countDocuments()).toBe(2)
+    expect(await db.collection("financial_records").countDocuments()).toBe(2)
+    expect(await getAccount("account-idempotent")).toMatchObject({
+      balance: 9500,
+    })
+    expect(
+      await db.collection("availability_accounts").findOne({
+        churchId: secondChurchId,
+        availabilityAccountId: secondAccountId,
+      })
+    ).toMatchObject({ balance: 9500 })
   })
 
   it("moves balances between accounts in a single internal transfer transaction", async () => {

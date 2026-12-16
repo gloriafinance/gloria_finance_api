@@ -14,7 +14,7 @@ export class BasePurchaseRecord {
   private logger = Logger(BasePurchaseRecord.name)
 
   constructor(
-    private readonly purchaseRepository: IPurchaseRepository,
+    protected readonly purchaseRepository: IPurchaseRepository,
     private readonly financialConfigurationRepository: IFinancialConfigurationRepository
   ) {}
 
@@ -55,7 +55,8 @@ export class BasePurchaseRecord {
       request.createdBy,
       request.paymentType,
       request.availabilityAccount,
-      request.accountPayable
+      request.accountPayable,
+      request.sessionId
     )
 
     this.logger.info(`RecordPurchase saving purchase`, purchase)

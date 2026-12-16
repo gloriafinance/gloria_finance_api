@@ -4,9 +4,12 @@ import type { Purchase as PurchaseModel } from "../../domain/models"
 import {
   Criteria,
   MongoRepository,
+  MongoTransaction,
   type Paginate,
 } from "@abejarano/ts-mongodb-criteria"
 import { Collection } from "mongodb"
+
+const PURCHASE_ID_INDEX = "idx_purchaseId_unique"
 
 export class PurchaseMongoRepository
   extends MongoRepository<Purchase>
@@ -31,7 +34,21 @@ export class PurchaseMongoRepository
     await collection.deleteMany({ purchaseId: { $in: purchaseIds } })
   }
 
-  override list(criteria: Criteria): Promise<Paginate<PurchaseModel>>
+  override async upsert(
+    purchase: Purchase,
+    transaction?: MongoTransaction
+  ): Promise<void> {
+    const collection = await this.collection()
+    const session = MongoTransaction.sessionFor(transaction)
+
+    await collection.updateOne(
+      { purchaseId: purchase.getPurchaseId() },
+      { $set: purchase.toPrimitives() },
+      { upsert: true, ...(session ? { session } : {}) }
+    )
+  }
+
+  override list(criteria: Criteria): Promise<any>
 
   override list(purchaseIds: string[]): Promise<Purchase[]>
   override async list(
@@ -53,6 +70,11 @@ export class PurchaseMongoRepository
   }
 
   protected ensureIndexes(collection: Collection): Promise<void> {
-    return Promise.resolve(undefined)
+    return collection
+      .createIndex(
+        { purchaseId: 1 },
+        { unique: true, background: true, name: PURCHASE_ID_INDEX }
+      )
+      .then(() => undefined)
   }
 }
