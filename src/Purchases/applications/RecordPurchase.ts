@@ -53,9 +53,24 @@ export class RecordPurchase extends BasePurchaseRecord {
             },
             { transaction }
           )
+          const financialRecords = await this.findFinancialRecords(
+            deterministicPurchaseId,
+            request.churchId,
+            transaction
+          )
+
+          if (!existing && financialRecords.length > 0) {
+            throw new PurchaseOperationConflict(
+              "Purchase operation has a financial record but no purchase"
+            )
+          }
 
           if (existing) {
-            await this.validateExistingPurchase(existing, request, transaction)
+            await this.validateExistingPurchase(
+              existing,
+              request,
+              financialRecords
+            )
             return existing
           }
         }
@@ -107,10 +122,25 @@ export class RecordPurchase extends BasePurchaseRecord {
     }
   }
 
+  private async findFinancialRecords(
+    deterministicPurchaseId: string,
+    churchId: string,
+    transaction?: DatabaseTransactionContext
+  ) {
+    return this.financialRecordRepository.many(
+      {
+        churchId,
+        "reference.type": Purchase.name,
+        "reference.entityId": deterministicPurchaseId,
+      },
+      { transaction }
+    )
+  }
+
   private async validateExistingPurchase(
     purchase: Purchase,
     request: RecordPurchaseRequest,
-    transaction?: DatabaseTransactionContext
+    financialRecords?: Awaited<ReturnType<IFinancialRecordRepository["many"]>>
   ): Promise<void> {
     if (
       !purchase.matchesRequest({
@@ -127,25 +157,36 @@ export class RecordPurchase extends BasePurchaseRecord {
       throw new PurchaseOperationConflict()
     }
 
-    const financialRecords = await this.financialRecordRepository.many(
-      {
-        churchId: request.churchId,
-        "reference.type": Purchase.name,
-        "reference.entityId": purchase.getPurchaseId(),
-      },
-      { transaction }
-    )
+    const records =
+      financialRecords ??
+      (await this.findFinancialRecords(
+        Purchase.deterministicPurchaseId(request.churchId, request.sessionId!),
+        request.churchId
+      ))
 
-    if (financialRecords.length !== 1) {
+    if (records.length !== 1) {
       throw new PurchaseOperationConflict(
         "Purchase operation is not linked to exactly one financial record"
       )
     }
 
-    const financialRecord = financialRecords[0]
+    const financialRecord = records[0]
     if (!financialRecord) {
       throw new PurchaseOperationConflict(
         "Purchase operation is not linked to a financial record"
+      )
+    }
+    if (financialRecord.getStatus() === FinancialRecordStatus.VOID) {
+      throw new PurchaseOperationConflict(
+        "Purchase operation is linked to a void financial record"
+      )
+    }
+    if (
+      financialRecord.getStatus() !== FinancialRecordStatus.CLEARED &&
+      financialRecord.getStatus() !== FinancialRecordStatus.RECONCILED
+    ) {
+      throw new PurchaseOperationConflict(
+        "Purchase operation is linked to an unsettled financial record"
       )
     }
     const concept = financialRecord.getFinancialConcept()

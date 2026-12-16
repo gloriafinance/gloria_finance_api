@@ -13,16 +13,28 @@ random `urn:purchase:<uuid>` identity. Credit purchases also keep their
 existing behavior.
 
 `RecordPurchase` performs the deterministic lookup inside the existing MongoDB
-transaction. An existing purchase is accepted only when its stored purchase
-data and exactly one linked financial record match the request. A mismatch or
-an incomplete historical operation raises `PURCHASE_OPERATION_CONFLICT`; the
-application does not recreate financial records or repair partial data.
+transaction. The linked financial records are queried by church, purchase
+reference type, and deterministic purchase identity. An existing purchase is
+accepted only when its stored purchase data and exactly one linked financial
+record match the request. Only `CLEARED` and `RECONCILED` records are valid;
+`VOID`, missing, orphaned, or multiple records raise
+`PURCHASE_OPERATION_CONFLICT`. This also prevents a retry after the purchase
+document was physically removed from recreating a cancelled operation. The
+application does not recreate financial records, repair partial data, or remove
+historical records.
+
+Items are compared by array length and the `name`, `quantity`, and `price`
+values in array order. The comparison does not depend on JSON object property
+ordering. `sessionId` is an internal Assistance-only input and is rejected by
+the manual HTTP purchase and credit endpoints before any invoice file is
+merged or uploaded.
 
 The `purchases.purchaseId` unique index is created by
 `20261216140000-add-purchase-id-unique-index.js`. The migration checks for
 historical duplicates first and aborts without deleting or merging documents.
-It is safe to run again after the index has been created. The repository also
-declares the same index so a missing index fails explicitly at first access.
+It also creates the collection when needed on a new database and is safe to run
+again; `down` is safe when either the collection or index is absent. The
+repository declares and ensures the same index at first access.
 
 The read-before-write is not the concurrency guarantee. When two transactions
 try to insert the same identity, MongoDB's unique index elects one winner. A

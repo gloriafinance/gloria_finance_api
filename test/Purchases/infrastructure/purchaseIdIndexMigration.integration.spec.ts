@@ -69,4 +69,34 @@ suite("Purchase identity index migration (MongoDB)", () => {
       })
     ).rejects.toThrow()
   })
+
+  it("creates and removes the index on a database without purchases", async () => {
+    const collection = db.collection("purchases")
+
+    await migration.up(db)
+    await migration.up(db)
+
+    expect(
+      (await collection.listIndexes().toArray()).find(
+        (value) => value.name === "idx_purchaseId_unique"
+      )
+    ).toMatchObject({
+      key: { purchaseId: 1 },
+      unique: true,
+    })
+
+    await migration.down(db)
+    await migration.down(db)
+
+    expect(
+      (await collection.listIndexes().toArray()).some(
+        (index) => index.name === "idx_purchaseId_unique"
+      )
+    ).toBe(false)
+  })
+
+  it("allows down on a database without purchases", async () => {
+    await migration.down(db)
+    await migration.down(db)
+  })
 })

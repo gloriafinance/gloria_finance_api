@@ -4,7 +4,6 @@ import type { Purchase as PurchaseModel } from "../../domain/models"
 import {
   Criteria,
   MongoRepository,
-  MongoTransaction,
   type Paginate,
 } from "@abejarano/ts-mongodb-criteria"
 import { Collection } from "mongodb"
@@ -34,23 +33,14 @@ export class PurchaseMongoRepository
     await collection.deleteMany({ purchaseId: { $in: purchaseIds } })
   }
 
-  override async upsert(
-    purchase: Purchase,
-    transaction?: MongoTransaction
-  ): Promise<void> {
-    const collection = await this.collection()
-    const session = MongoTransaction.sessionFor(transaction)
+  // @ts-expect-error The overload preserves the repository read-model contract.
+  override list(criteria: Criteria): Promise<Paginate<PurchaseModel>>
 
-    await collection.updateOne(
-      { purchaseId: purchase.getPurchaseId() },
-      { $set: purchase.toPrimitives() },
-      { upsert: true, ...(session ? { session } : {}) }
-    )
-  }
-
-  override list(criteria: Criteria): Promise<any>
-
+  // @ts-expect-error The overload preserves the repository entity lookup contract.
   override list(purchaseIds: string[]): Promise<Purchase[]>
+  // The inherited aggregate list returns the domain aggregate, while this
+  // repository's public search contract intentionally returns its read model.
+  // @ts-expect-error The overload above preserves the repository read-model contract.
   override async list(
     purchaseIds: string[] | Criteria
   ): Promise<Purchase[] | Paginate<PurchaseModel>> {

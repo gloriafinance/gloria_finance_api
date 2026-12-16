@@ -150,7 +150,16 @@ export class Purchase extends AggregateRoot {
       this.description === request.description &&
       this.invoice === request.invoice &&
       this.costCenter?.costCenterId === request.costCenterId &&
-      JSON.stringify(this.items) === JSON.stringify(request.items)
+      this.items.length === request.items.length &&
+      this.items.every((item, index) => {
+        const requestItem = request.items[index]
+        return (
+          requestItem !== undefined &&
+          item.name === requestItem.name &&
+          item.quantity === requestItem.quantity &&
+          item.price === requestItem.price
+        )
+      })
     )
   }
 

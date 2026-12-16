@@ -16,8 +16,22 @@ async function assertNoDuplicatePurchaseIds(collection) {
   }
 }
 
+async function collectionExists(db) {
+  return db
+    .listCollections({ name: "purchases" }, { nameOnly: true })
+    .hasNext()
+}
+
 async function up(db) {
   const collection = db.collection("purchases")
+  if (!(await collectionExists(db))) {
+    await collection.createIndex(
+      { purchaseId: 1 },
+      { unique: true, name: INDEX_NAME }
+    )
+    return
+  }
+
   const indexes = await collection.listIndexes().toArray()
   const current = indexes.find((index) => index.name === INDEX_NAME)
 
@@ -42,6 +56,10 @@ async function up(db) {
 
 async function down(db) {
   const collection = db.collection("purchases")
+  if (!(await collectionExists(db))) {
+    return
+  }
+
   const indexes = await collection.listIndexes().toArray()
   if (indexes.some((index) => index.name === INDEX_NAME)) {
     await collection.dropIndex(INDEX_NAME)

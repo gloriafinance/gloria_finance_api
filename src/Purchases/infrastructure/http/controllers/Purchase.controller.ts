@@ -55,7 +55,7 @@ import { FinanceRecordMongoRepository } from "@/Financial/infrastructure/persist
 
 type RecordPurchasePayload = Omit<
   RecordPurchaseRequest,
-  "churchId" | "createdBy" | "invoice" | "file"
+  "churchId" | "createdBy" | "invoice" | "file" | "sessionId"
 >
 
 const normalizeFiles = (
@@ -74,6 +74,7 @@ export class PurchaseController {
     let request: RecordPurchaseRequest | undefined
 
     try {
+      this.rejectSessionId(body)
       request = await this.preparePayload(body, req)
 
       await new RecordPurchase(
@@ -148,6 +149,7 @@ export class PurchaseController {
   ) {
     let request: any
     try {
+      this.rejectSessionId(body)
       request = await this.preparePayload(body, req)
 
       await new RegisterCreditPurchases(
@@ -217,5 +219,13 @@ export class PurchaseController {
       await StorageProviderService.getInstance().uploadFile(invoiceFile)
 
     return request
+  }
+
+  private rejectSessionId(body: object): void {
+    if (Object.prototype.hasOwnProperty.call(body, "sessionId")) {
+      throw new GenericException(
+        "sessionId is reserved for internal Assistance purchases"
+      )
+    }
   }
 }

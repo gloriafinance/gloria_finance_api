@@ -558,6 +558,194 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     ).toMatchObject({ total: 500 })
   })
 
+  it("rejects a retry while the linked financial record is void", async () => {
+    await seedPurchaseConcept()
+    await seedAccount("account-idempotent", {
+      accountType: AccountType.BANK,
+      balance: 10000,
+      symbol: "R$",
+      bankId: BANK_ID,
+    })
+
+    const request = purchaseRequest({ sessionId: "assistance-session-void" })
+    const purchase = await createPurchaseUseCase().execute(request)
+    const financialRecord = await db.collection("financial_records").findOne({
+      "reference.entityId": purchase.getPurchaseId(),
+    })
+    await db
+      .collection("financial_records")
+      .updateOne(
+        { _id: financialRecord?._id },
+        { $set: { status: FinancialRecordStatus.VOID } }
+      )
+
+    await expect(createPurchaseUseCase().execute(request)).rejects.toThrow(
+      "void financial record"
+    )
+    expect(await db.collection("purchases").countDocuments()).toBe(1)
+    expect(await db.collection("financial_records").countDocuments()).toBe(1)
+  })
+
+  it("rejects a retry after a void purchase was physically removed", async () => {
+    await seedPurchaseConcept()
+    await seedAccount("account-idempotent", {
+      accountType: AccountType.BANK,
+      balance: 10000,
+      symbol: "R$",
+      bankId: BANK_ID,
+    })
+
+    const request = purchaseRequest({
+      sessionId: "assistance-session-deleted-void",
+    })
+    const purchase = await createPurchaseUseCase().execute(request)
+    const financialRecord = await db.collection("financial_records").findOne({
+      "reference.entityId": purchase.getPurchaseId(),
+    })
+    await db
+      .collection("financial_records")
+      .updateOne(
+        { _id: financialRecord?._id },
+        { $set: { status: FinancialRecordStatus.VOID } }
+      )
+    await db.collection("purchases").deleteOne({
+      purchaseId: purchase.getPurchaseId(),
+    })
+
+    await expect(createPurchaseUseCase().execute(request)).rejects.toThrow(
+      "financial record but no purchase"
+    )
+    expect(await db.collection("purchases").countDocuments()).toBe(0)
+    expect(await db.collection("financial_records").countDocuments()).toBe(1)
+  })
+
+  it("rejects an orphan financial record without a purchase", async () => {
+    await seedPurchaseConcept()
+    await seedAccount("account-idempotent", {
+      accountType: AccountType.BANK,
+      balance: 10000,
+      symbol: "R$",
+      bankId: BANK_ID,
+    })
+
+    const request = purchaseRequest({ sessionId: "assistance-session-orphan" })
+    const purchaseId = Purchase.deterministicPurchaseId(
+      CHURCH_ID,
+      request.sessionId
+    )
+    await createFinancialRecord({
+      financialRecordId: "urn:financialRecord:orphan-purchase",
+      churchId: CHURCH_ID,
+      amount: request.total,
+      date: request.purchaseDate,
+      financialRecordType: FinancialRecordType.OUTGO,
+      status: FinancialRecordStatus.CLEARED,
+      financialConcept: buildConcept({
+        financialConceptId: request.financialConceptId,
+        type: ConceptType.PURCHASE,
+        statementCategory: StatementCategory.OPEX,
+      }),
+      availabilityAccount: accountFrom("account-idempotent", {
+        type: AccountType.BANK,
+        symbol: "R$",
+        bankId: BANK_ID,
+      }),
+      costCenter: {
+        costCenterId: COST_CENTER_ID,
+        name: "Cost Center",
+      } as never,
+      voucher: request.invoice,
+      description: request.description,
+      reference: { type: Purchase.name, entityId: purchaseId },
+    })
+
+    await expect(createPurchaseUseCase().execute(request)).rejects.toThrow(
+      "financial record but no purchase"
+    )
+    expect(await db.collection("purchases").countDocuments()).toBe(0)
+    expect(await db.collection("financial_records").countDocuments()).toBe(1)
+  })
+
+  it("rejects an existing purchase without its financial record", async () => {
+    await seedPurchaseConcept()
+    await seedAccount("account-idempotent", {
+      accountType: AccountType.BANK,
+      balance: 10000,
+      symbol: "R$",
+      bankId: BANK_ID,
+    })
+
+    const request = purchaseRequest({ sessionId: "assistance-session-missing" })
+    const purchase = await createPurchaseUseCase().execute(request)
+    await db.collection("financial_records").deleteMany({
+      "reference.entityId": purchase.getPurchaseId(),
+    })
+
+    await expect(createPurchaseUseCase().execute(request)).rejects.toThrow(
+      "exactly one financial record"
+    )
+    expect(await db.collection("purchases").countDocuments()).toBe(1)
+    expect(await db.collection("financial_records").countDocuments()).toBe(0)
+  })
+
+  it("rejects an existing purchase with multiple financial records", async () => {
+    await seedPurchaseConcept()
+    await seedAccount("account-idempotent", {
+      accountType: AccountType.BANK,
+      balance: 10000,
+      symbol: "R$",
+      bankId: BANK_ID,
+    })
+
+    const request = purchaseRequest({
+      sessionId: "assistance-session-multiple-records",
+    })
+    const purchase = await createPurchaseUseCase().execute(request)
+    const original = await db.collection("financial_records").findOne({
+      "reference.entityId": purchase.getPurchaseId(),
+    })
+    const duplicate = { ...original }
+    delete duplicate._id
+    duplicate.financialRecordId = "urn:financialRecord:duplicate-purchase"
+    await db.collection("financial_records").insertOne(duplicate)
+
+    await expect(createPurchaseUseCase().execute(request)).rejects.toThrow(
+      "exactly one financial record"
+    )
+    expect(await db.collection("purchases").countDocuments()).toBe(1)
+    expect(
+      await db.collection("financial_records").countDocuments({
+        "reference.entityId": purchase.getPurchaseId(),
+      })
+    ).toBe(2)
+  })
+
+  it("accepts a retry after the purchase is reconciled", async () => {
+    await seedPurchaseConcept()
+    await seedAccount("account-idempotent", {
+      accountType: AccountType.BANK,
+      balance: 10000,
+      symbol: "R$",
+      bankId: BANK_ID,
+    })
+
+    const request = purchaseRequest({
+      sessionId: "assistance-session-reconciled",
+    })
+    const purchase = await createPurchaseUseCase().execute(request)
+    await db
+      .collection("financial_records")
+      .updateOne(
+        { "reference.entityId": purchase.getPurchaseId() },
+        { $set: { status: FinancialRecordStatus.RECONCILED } }
+      )
+
+    const retry = await createPurchaseUseCase().execute(request)
+    expect(retry.getPurchaseId()).toBe(purchase.getPurchaseId())
+    expect(await db.collection("purchases").countDocuments()).toBe(1)
+    expect(await db.collection("financial_records").countDocuments()).toBe(1)
+  })
+
   it("keeps one purchase and one financial effect for ten concurrent retries", async () => {
     await seedPurchaseConcept()
     await seedAccount("account-idempotent", {
