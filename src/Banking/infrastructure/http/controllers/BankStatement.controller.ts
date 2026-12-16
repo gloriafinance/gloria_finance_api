@@ -25,6 +25,7 @@ import {
   BankStatementMongoRepository,
 } from "@/Banking/infrastructure/persistence"
 import { BankStatementReconciler } from "@/Banking/applications/BankStatementReconciler"
+import { createUpdateFinancialRecord } from "@/Financial/infrastructure/factories/FinancialRecordUseCaseFactory"
 import type { AuthenticatedRequest } from "@/Shared/infrastructure"
 import {
   Can,
@@ -146,7 +147,7 @@ export class BankStatementController {
           ? body.churchId
           : req.auth.churchId
       const repository = BankStatementMongoRepository.getInstance()
-      const reconciler = this.buildReconciler(QueueService.getInstance())
+      const reconciler = this.buildReconciler()
 
       const result = await new RetryBankStatementReconciliation(
         repository,
@@ -185,7 +186,6 @@ export class BankStatementController {
         return
       }
 
-      const queueService = QueueService.getInstance()
       const bankRepo = BankStatementMongoRepository.getInstance()
       const financialRecordRepository =
         FinanceRecordMongoRepository.getInstance()
@@ -193,7 +193,7 @@ export class BankStatementController {
       await new LinkBankStatementToFinancialRecord(
         bankRepo,
         financialRecordRepository,
-        queueService
+        createUpdateFinancialRecord()
       ).execute({
         bankStatementId,
         financialRecordId: body.financialRecordId,
@@ -210,11 +210,11 @@ export class BankStatementController {
     }
   }
 
-  private buildReconciler(queueService: IQueueService) {
+  private buildReconciler() {
     return new BankStatementReconciler(
       BankStatementMongoRepository.getInstance(),
       FinanceRecordMongoRepository.getInstance(),
-      queueService
+      createUpdateFinancialRecord()
     )
   }
 

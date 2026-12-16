@@ -18,8 +18,7 @@ import { Logger } from "@/Shared/adapter/CustomLogger"
 import type { IRemoteReceiptStorage } from "@/Financial/domain/interfaces/RemoteReceiptStorage.interface"
 import { AsaasReceiptStorage } from "./AsaasReceiptStorage"
 import { RegisterRecurringPaymentFinancialRecord } from "@/Financial/applications/recurringPayments/RegisterRecurringPaymentFinancialRecord"
-import { CancelFinancialRecord } from "@/Financial/applications"
-import { FinancialYearMongoRepository } from "@/ConsolidatedFinancial/infrastructure"
+import { createCancelFinancialRecord } from "@/Financial/infrastructure/factories/FinancialRecordUseCaseFactory"
 
 export type PixTransferUpdatedEvent = {
   id: string
@@ -221,12 +220,8 @@ export class ProcessRecurringPaymentBankingUpdate {
     record: FinanceRecord,
     externalReference: string
   ) {
-    await new CancelFinancialRecord(
-      FinancialYearMongoRepository.getInstance(),
-      FinanceRecordMongoRepository.getInstance(),
-      AvailabilityAccountMongoRepository.getInstance(),
-      QueueService.getInstance(),
-      OnlineContributionsMongoRepository.getInstance()
+    await createCancelFinancialRecord(
+      QueueService.getInstance()
     ).executeBankingTransferCancellation({
       existing: record,
       externalReference,

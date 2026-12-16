@@ -1,4 +1,4 @@
-import { describe, expect, it, jest } from "bun:test"
+import { afterEach, describe, expect, it, jest } from "bun:test"
 import { UpdateContributionStatus } from "@/Financial/applications"
 import {
   FinancialConcept,
@@ -8,7 +8,7 @@ import {
   OnlineContributions,
   OnlineContributionsStatus,
 } from "@/Financial/domain"
-import { QueueName } from "@/package/queue/domain"
+import { MongoTransaction } from "@abejarano/ts-mongodb-criteria"
 
 function concept() {
   return FinancialConcept.fromPrimitives({
@@ -54,25 +54,37 @@ function setup(status: OnlineContributionsStatus) {
     one: jest.fn().mockResolvedValue(item),
     upsert: jest.fn(),
   }
-  const queueService = { dispatch: jest.fn() }
+  const createFinancialRecord = { execute: jest.fn() }
   const availabilityAccountRepository = {
     one: jest.fn().mockResolvedValue({
       getAvailabilityAccountId: () => "availability-1",
     }),
   }
+  jest
+    .spyOn(MongoTransaction, "run")
+    .mockImplementation(async (callback) => callback({} as MongoTransaction))
 
   const useCase = new UpdateContributionStatus(
     { one: jest.fn() } as never,
     contributionRepository as never,
-    queueService as never,
+    createFinancialRecord as never,
     availabilityAccountRepository as never,
     { one: jest.fn() } as never
   )
 
-  return { useCase, item, contributionRepository, queueService }
+  return {
+    useCase,
+    item,
+    contributionRepository,
+    createFinancialRecord,
+  }
 }
 
 describe("UpdateContributionStatus", () => {
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
   it("still processes a declared contribution", async () => {
     const ctx = setup(OnlineContributionsStatus.PENDING_VERIFICATION)
 
@@ -86,8 +98,7 @@ describe("UpdateContributionStatus", () => {
 
     expect(ctx.item.getStatus()).toBe(OnlineContributionsStatus.PROCESSED)
     expect(ctx.contributionRepository.upsert).toHaveBeenCalledTimes(1)
-    expect(ctx.queueService.dispatch).toHaveBeenCalledWith(
-      QueueName.CreateFinancialRecordJob,
+    expect(ctx.createFinancialRecord.execute).toHaveBeenCalledWith(
       expect.objectContaining({
         amount: 100,
         churchId: "church-1",
@@ -96,7 +107,7 @@ describe("UpdateContributionStatus", () => {
         status: FinancialRecordStatus.CLEARED,
         createdBy: "user-1",
       }),
-      undefined
+      expect.anything()
     )
   })
 
@@ -113,7 +124,7 @@ describe("UpdateContributionStatus", () => {
 
     expect(ctx.item.getStatus()).toBe(OnlineContributionsStatus.REJECTED)
     expect(ctx.contributionRepository.upsert).toHaveBeenCalledTimes(1)
-    expect(ctx.queueService.dispatch).not.toHaveBeenCalled()
+    expect(ctx.createFinancialRecord.execute).not.toHaveBeenCalled()
   })
 
   it("does not reprocess a refunded contribution", async () => {
@@ -133,6 +144,6 @@ describe("UpdateContributionStatus", () => {
 
     expect(ctx.item.getStatus()).toBe(OnlineContributionsStatus.REFUNDED)
     expect(ctx.contributionRepository.upsert).not.toHaveBeenCalled()
-    expect(ctx.queueService.dispatch).not.toHaveBeenCalled()
+    expect(ctx.createFinancialRecord.execute).not.toHaveBeenCalled()
   })
 })

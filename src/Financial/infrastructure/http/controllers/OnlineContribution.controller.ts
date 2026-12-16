@@ -41,6 +41,7 @@ import {
   Use,
 } from "bun-platform-kit"
 import { FinancialConceptMongoRepository } from "@/FinanceConfig/infrastructure/presistence"
+import { createCreateFinancialRecord } from "@/Financial/infrastructure/factories/FinancialRecordUseCaseFactory"
 
 @Controller("/api/v1/finance/contributions")
 export class ContributionController {
@@ -90,7 +91,7 @@ export class ContributionController {
       await new UpdateContributionStatus(
         FinancialConceptMongoRepository.getInstance(),
         OnlineContributionsMongoRepository.getInstance(),
-        QueueService.getInstance(),
+        createCreateFinancialRecord(),
         AvailabilityAccountMongoRepository.getInstance(),
         AccountsReceivableMongoRepository.getInstance()
       ).execute({

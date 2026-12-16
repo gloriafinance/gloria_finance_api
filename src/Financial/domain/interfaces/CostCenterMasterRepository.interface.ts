@@ -1,7 +1,25 @@
 import { CostCenterMaster } from "@/Financial/domain"
+import type { MongoTransaction } from "@abejarano/ts-mongodb-criteria"
 
 export interface ICostCenterMasterRepository {
-  findById(costCenterMasterId: string): Promise<CostCenterMaster | undefined>
+  incrementTotal(
+    params: {
+      churchId: string
+      costCenterId: string
+      costCenterName: string
+      symbol: string
+      amount: number
+      operation?: "add" | "subtract"
+      period: { year: number; month: number }
+      lastMove: Date
+    },
+    transaction?: MongoTransaction
+  ): Promise<void>
+
+  findById(
+    costCenterMasterId: string,
+    transaction?: MongoTransaction
+  ): Promise<CostCenterMaster | undefined>
 
   search(
     churchId: string,
@@ -9,7 +27,10 @@ export interface ICostCenterMasterRepository {
     year: number
   ): Promise<CostCenterMaster[]>
 
-  upsert(costCenterMaster: CostCenterMaster): Promise<void>
+  upsert(
+    costCenterMaster: CostCenterMaster,
+    transaction?: MongoTransaction
+  ): Promise<void>
 
   rebuildCostCentersMaster(filter: {
     churchId: string

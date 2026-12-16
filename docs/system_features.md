@@ -360,19 +360,14 @@
   - Recolección de todos los registros con paginación transparente
   - Cálculo automático de: total de ingresos, total de egresos, reversiones, resultado neto
 
-### Despachar Actualización de Estado
-- **Archivo:** `src/Financial/applications/dispatchers/DispatchUpdateStatusFinancialRecord.ts`
-- **Descripción:** Encola actualizaciones de estado de registros financieros.
-
-### Despachar Actualización de Balance de Cuenta
-- **Archivo:** `src/Financial/applications/dispatchers/DispatchUpdateAvailabilityAccountBalance.ts`
-- **Descripción:** Encola actualizaciones de balance de cuentas de disponibilidad.
+### Aplicar Efectos Financieros del Registro
+- **Archivo:** `src/Financial/applications/financeRecord/ApplyFinancialRecordEffects.ts`
+- **Descripción:** Aplica atómicamente los efectos de un registro financiero dentro de la transacción del caso de uso que lo origina.
 - **Funcionalidades:**
-  - Para cuentas bancarias, también genera movimiento bancario
-
-### Despachar Actualización de Centro de Costo
-- **Archivo:** `src/Financial/applications/dispatchers/DispatchUpdateCostCenterMaster.ts`
-- **Descripción:** Encola actualizaciones del maestro de centro de costo.
+  - Actualiza saldo de disponibilidad con `$inc`
+  - Actualiza maestro de disponibilidad con `$inc` y periodo contable explícito
+  - Actualiza maestro de centro de costo con `$inc` y periodo contable explícito
+  - Para cuentas bancarias, registra movimiento bancario en la misma transacción
 
 ---
 
@@ -758,15 +753,12 @@
 ## Trabajos en Cola (Background Jobs)
 
 ### Jobs de Registros Financieros
-- `CreateFinancialRecordJob`: Crea registros financieros con validaciones y rollback
-- `UpdateAvailabilityAccountBalanceJob`: Actualiza balances de cuentas de disponibilidad
-- `UpdateCostCenterMasterJob`: Actualiza maestros de centros de costo
+- `CreateFinancialRecordJob`: Punto de entrada asíncrono que crea el registro financiero y todos sus efectos en una transacción
+- `UpdateFinancialRecordJob`: Punto de entrada asíncrono que actualiza el estado y sus efectos en una transacción
 - `RebuildAvailabilityMasterAccountJob`: Reconstruye maestros de cuentas de disponibilidad
 - `RebuildCostCenterMasterJob`: Reconstruye maestros de centros de costo
-- `UpdateFinancialRecordJob`: Actualiza estado de registros financieros
 
 ### Jobs de Banking
-- `MovementBankRecordJob`: Registra movimientos bancarios
 - `ImportBankStatementJob`: Procesa importación de extractos bancarios
 
 ### Jobs de Seguridad

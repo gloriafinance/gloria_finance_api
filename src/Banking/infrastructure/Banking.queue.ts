@@ -1,33 +1,22 @@
-import {
-  BankStatementReconciler,
-  MovementBankRecordJob,
-} from "@/Banking/applications"
+import { BankStatementReconciler } from "@/Banking/applications"
 import {
   BankMongoRepository,
   BankStatementMongoRepository,
-  MovementBankMongoRepository,
 } from "@/Banking/infrastructure/persistence"
 import { ImportBankStatementJob } from "@/Banking/infrastructure/jobs/ImportBankStatement.job"
 import { BankStatementParserFactory } from "@/Banking/infrastructure/parsers/BankStatementParserFactory"
 import { QueueService } from "@/Shared/infrastructure"
-import type { IFinancialRecordRepository } from "@/Financial/domain/interfaces"
 import type { IListQueue } from "@/package/queue/domain"
+import type { UpdateFinancialRecord } from "@/Financial/applications/financeRecord/UpdateFinancialRecord"
+import { FinanceRecordMongoRepository } from "@/Financial/infrastructure/persistence/FinanceRecordMongoRepository"
 
 type BankingQueueDeps = {
-  financialRecordRepository: IFinancialRecordRepository
+  updateFinancialRecord: UpdateFinancialRecord
 }
 
 export const BankingQueue = ({
-  financialRecordRepository,
+  updateFinancialRecord,
 }: BankingQueueDeps): IListQueue[] => [
-  {
-    name: MovementBankRecordJob.name,
-    useClass: MovementBankRecordJob,
-    inject: [
-      MovementBankMongoRepository.getInstance(),
-      BankMongoRepository.getInstance(),
-    ],
-  },
   {
     name: ImportBankStatementJob.name,
     useClass: ImportBankStatementJob,
@@ -36,8 +25,8 @@ export const BankingQueue = ({
       BankStatementMongoRepository.getInstance(),
       new BankStatementReconciler(
         BankStatementMongoRepository.getInstance(),
-        financialRecordRepository,
-        QueueService.getInstance()
+        FinanceRecordMongoRepository.getInstance(),
+        updateFinancialRecord
       ),
       QueueService.getInstance(),
     ],

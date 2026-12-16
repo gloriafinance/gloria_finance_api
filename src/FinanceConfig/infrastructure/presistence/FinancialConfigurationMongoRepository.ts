@@ -1,4 +1,7 @@
-import { MongoRepository } from "@abejarano/ts-mongodb-criteria"
+import {
+  MongoRepository,
+  MongoTransaction,
+} from "@abejarano/ts-mongodb-criteria"
 import { CostCenter } from "@/FinanceConfig/domain/CostCenter"
 import { FinancialConcept } from "@/FinanceConfig/domain/FinancialConcept"
 import type { IFinancialConfigurationRepository } from "@/FinanceConfig/domain/interfaces/FinancialConfigurationRepository.interface"
@@ -73,17 +76,22 @@ export class FinancialConfigurationMongoRepository
 
   async findCostCenterByCostCenterId(
     costCenterId: string,
-    churchId: string
+    churchId: string,
+    transaction?: MongoTransaction
   ): Promise<CostCenter | undefined> {
     /*const collection = await this.collection<{
       costCenters: CostCenter[]
       churchId: string
     }>()*/
     const collection = await this.collection()
+    const session = MongoTransaction.sessionFor(transaction)
 
     const result = await collection.findOne<any>(
       { "costCenters.costCenterId": costCenterId, churchId },
-      { projection: { _id: 1, churchId: 1, "costCenters.$": 1 } }
+      {
+        projection: { _id: 1, churchId: 1, "costCenters.$": 1 },
+        session,
+      }
     )
 
     if (!result) {

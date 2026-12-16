@@ -29,7 +29,7 @@ All routes are mounted with `PermissionMiddleware`, authenticating the user cont
    - The parser yields `IntermediateBankStatement` records, which are deduplicated by `fitId` and content hash before persisting through `BankStatementMongoRepository.bulkInsert`.
 3. **Automatic reconciliation** — The job calls `BankStatementReconciler.reconcile` for each inserted statement:
    - It searches `FinanceRecordMongoRepository` for candidate financial records matching church, amount, direction, status (`PENDING`/`CLEARED`), date tolerance (`postedAt ±1 day`), and optional account name.
-   - On match, the statement transitions to `RECONCILED`, persists the status/hash, and triggers `DispatchUpdateStatusFinancialRecord` to mark the financial record as reconciled.
+   - On match, the statement transitions to `RECONCILED`, persists the status/hash, and marks the financial record as reconciled inside the same MongoDB transaction, including any realization effects of the financial record.
    - On no match, the statement is marked `UNMATCHED` for manual handling.
 4. **Notifications** — Job completion sends a summary to `QueueName.TelegramNotification` (total lines, inserted count, duplicates, auto reconciled, pending).
 5. **Cleanup** — Temporary files are removed on success/failure via `fs.unlink`.
@@ -55,7 +55,7 @@ This endpoint powers dashboards and manual reconciliation queues in the frontend
 
 - Endpoint: `PATCH /api/v1/finance/bank-statements/{bankStatementId}/link`
 - Input: `{ financialRecordId }`.
-- The controller executes `LinkBankStatementToFinancialRecord`, associating the statement with a specific record, updating repositories, and dispatching notifications.
+- The controller executes `LinkBankStatementToFinancialRecord`, which updates the statement status and reconciles the financial record inside one MongoDB transaction, including its financial effects.
 - Response confirms `{ reconciled: true, bankStatementId, financialRecordId }`.
 
 ## Domain Persistence Model

@@ -8,9 +8,11 @@ import {
 import {
   MongoClientFactory,
   MongoRepository,
+  MongoTransaction,
 } from "@abejarano/ts-mongodb-criteria"
 import { Logger } from "@/Shared/adapter"
 import { Collection } from "mongodb"
+import IdentifyAvailabilityAccountMaster from "../../applications/helpers/MasterBalanceIdentifier"
 
 export class AvailabilityAccountMasterMongoRepository
   extends MongoRepository<AvailabilityAccountMaster>
@@ -57,9 +59,11 @@ export class AvailabilityAccountMasterMongoRepository
   }
 
   override async upsert(
-    accountMaster: AvailabilityAccountMaster
+    accountMaster: AvailabilityAccountMaster,
+    transaction?: MongoTransaction
   ): Promise<void> {
     const collection = await this.collection()
+    const session = MongoTransaction.sessionFor(transaction)
 
     await collection.updateOne(
       {
@@ -67,7 +71,51 @@ export class AvailabilityAccountMasterMongoRepository
           accountMaster.getAvailabilityAccountMasterId(),
       },
       { $set: accountMaster.toPrimitives() },
-      { upsert: true }
+      { upsert: true, ...(session ? { session } : {}) }
+    )
+  }
+
+  async incrementMovement(
+    params: {
+      availabilityAccountId: string
+      churchId: string
+      accountName: string
+      symbol: string
+      amount: number
+      operationType: "MONEY_IN" | "MONEY_OUT"
+      period: { year: number; month: number }
+      updatedAt: Date
+    },
+    transaction?: MongoTransaction
+  ): Promise<void> {
+    const collection = await this.collection()
+    const session = MongoTransaction.sessionFor(transaction)
+    const availabilityAccountMasterId = IdentifyAvailabilityAccountMaster(
+      params.availabilityAccountId,
+      params.period
+    )
+    const isInput = params.operationType === "MONEY_IN"
+    const incrementField = isInput ? "totalInput" : "totalOutput"
+    const zeroField = isInput ? "totalOutput" : "totalInput"
+
+    await collection.updateOne(
+      { availabilityAccountMasterId },
+      {
+        $inc: { [incrementField]: params.amount },
+        $set: { updatedAt: params.updatedAt },
+        $setOnInsert: {
+          availabilityAccount: {
+            availabilityAccountId: params.availabilityAccountId,
+            accountName: params.accountName,
+            symbol: params.symbol,
+          },
+          churchId: params.churchId,
+          month: params.period.month,
+          year: params.period.year,
+          [zeroField]: 0,
+        },
+      },
+      { upsert: true, ...(session ? { session } : {}) }
     )
   }
 
@@ -283,6 +331,16 @@ export class AvailabilityAccountMasterMongoRepository
   }
 
   protected async ensureIndexes(collection: Collection): Promise<void> {
+    await collection.createIndex(
+      { availabilityAccountMasterId: 1 },
+      {
+        unique: true,
+        name: "idx_availability_account_master_id_unique",
+        partialFilterExpression: {
+          availabilityAccountMasterId: { $exists: true },
+        },
+      }
+    )
     await collection.createSearchIndex({
       name: "availabilityAccountMasterIndex",
       definition: {

@@ -1,4 +1,5 @@
 import { Logger } from "@/Shared/adapter"
+import type { DatabaseTransactionContext } from "@/Shared/adapter"
 import {
   AccountPayable,
   type AccountPayableRequest,
@@ -15,12 +16,18 @@ export class CreateAccountPayable {
     private readonly supplierRepository: ISupplierRepository
   ) {}
 
-  async execute(args: AccountPayableRequest): Promise<AccountPayable> {
+  async execute(
+    args: AccountPayableRequest,
+    transaction?: DatabaseTransactionContext
+  ): Promise<AccountPayable> {
     this.logger.info(`Start Create Account Payable`, args)
 
-    const supplier = await this.supplierRepository.one({
-      supplierId: args.supplierId,
-    })
+    const supplier = await this.supplierRepository.one(
+      {
+        supplierId: args.supplierId,
+      },
+      { transaction }
+    )
 
     if (!supplier) {
       throw new SupplierNotFound()
@@ -37,7 +44,7 @@ export class CreateAccountPayable {
       },
     })
 
-    await this.accountPayableRepository.upsert(accountPayable)
+    await this.accountPayableRepository.upsert(accountPayable, transaction)
 
     this.logger.info(`CreateAccountPayable finish`)
 

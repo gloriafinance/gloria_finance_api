@@ -2,21 +2,15 @@ import type { IFinancialYearRepository } from "@/ConsolidatedFinancial/domain"
 import type { IFinancialRecordRepository } from "@/Financial/domain/interfaces"
 import type { IAvailabilityAccountRepository } from "@/FinanceConfig/domain"
 import type { DatabaseTransactionContext } from "@/Shared/adapter"
-import { Logger } from "@/Shared/adapter"
+import { DatabaseTransaction, Logger } from "@/Shared/adapter"
 import {
-  ConceptType,
   FinanceRecord,
   FinancialRecordStatus,
   ReconciledRecordCannotBeCancelled,
-  TypeOperationMoney,
 } from "@/Financial/domain"
 import { FinancialMonthValidator } from "@/ConsolidatedFinancial/applications"
-import { DispatchUpdateAvailabilityAccountBalance } from "@/Financial/applications/dispatchers/DispatchUpdateAvailabilityAccountBalance"
-import { DispatchUpdateCostCenterMaster } from "@/Financial/applications/dispatchers/DispatchUpdateCostCenterMaster"
-import type { IQueueService } from "@/package/queue/domain"
 import type { UpdateStatusFinancialRecordQueue } from "@/Financial/applications"
-
-type SideEffect = () => Promise<void> | void
+import { ApplyFinancialRecordEffects } from "./ApplyFinancialRecordEffects"
 
 export type UpdateFinancialRecordOptions = {
   validateFinancialMonth?: boolean
@@ -29,7 +23,7 @@ export class UpdateFinancialRecord {
     private readonly financialYearRepository: IFinancialYearRepository,
     private readonly financialRecordRepository: IFinancialRecordRepository,
     private readonly availabilityAccountRepository: IAvailabilityAccountRepository,
-    private readonly queueService: IQueueService
+    private readonly applyFinancialRecordEffects: ApplyFinancialRecordEffects
   ) {}
 
   async executeBankingTransferCancellation(
@@ -47,28 +41,58 @@ export class UpdateFinancialRecord {
     options?: UpdateFinancialRecordOptions,
     transaction?: DatabaseTransactionContext
   ): Promise<void> {
+    const run = async (tx: DatabaseTransactionContext) =>
+      this.executeInTransaction(args, options, tx)
+
+    return transaction ? run(transaction) : DatabaseTransaction.run(run)
+  }
+
+  private async executeInTransaction(
+    args: UpdateStatusFinancialRecordQueue,
+    options: UpdateFinancialRecordOptions | undefined,
+    transaction: DatabaseTransactionContext
+  ): Promise<void> {
     this.logger.info(`UpdateFinancialRecord execute`, {
       ...args,
       churchId: args.financialRecord?.churchId,
-      financialRecordId:
-        args.financialRecord?.financialRecordId ??
-        args.financialRecord?.financialRecordId,
+      financialRecordId: args.financialRecord?.financialRecordId,
     })
 
-    const financialRecord = FinanceRecord.fromPrimitives(args.financialRecord)
+    const incomingRecord = FinanceRecord.fromPrimitives(args.financialRecord)
     if (args.financialRecord.id) {
-      financialRecord.assignId(String(args.financialRecord.id))
+      incomingRecord.assignId(String(args.financialRecord.id))
     }
+
+    const persistedRecord = await this.financialRecordRepository.one(
+      {
+        financialRecordId: incomingRecord.getFinancialRecordId(),
+      },
+      { transaction }
+    )
+
+    const financialRecord = persistedRecord ?? incomingRecord
     const previousStatus = financialRecord.getStatus()
+
+    if (previousStatus === args.status) {
+      this.logger.info(`Financial record already in target status`, {
+        churchId: financialRecord.getChurchId(),
+        financialRecordId: financialRecord.getFinancialRecordId(),
+        status: args.status,
+      })
+      return
+    }
 
     if (options?.validateFinancialMonth !== false) {
       const date = new Date(financialRecord.getDate())
 
-      await new FinancialMonthValidator(this.financialYearRepository).validate({
-        churchId: financialRecord.getChurchId(),
-        month: date.getUTCMonth() + 1,
-        year: date.getFullYear(),
-      })
+      await new FinancialMonthValidator(this.financialYearRepository).validate(
+        {
+          churchId: financialRecord.getChurchId(),
+          month: date.getUTCMonth() + 1,
+          year: date.getFullYear(),
+        },
+        transaction
+      )
     }
 
     // Ordinary status updates cannot void a reconciled record. Confirmed
@@ -91,18 +115,18 @@ export class UpdateFinancialRecord {
       status: financialRecord.getStatus(),
     })
 
-    await this.dispatchRealizationSideEffects(
+    await this.applyRealizationSideEffects(
       financialRecord,
       previousStatus,
       transaction
     )
   }
 
-  private async dispatchRealizationSideEffects(
+  private async applyRealizationSideEffects(
     financialRecord: FinanceRecord,
-    previousStatus?: FinancialRecordStatus,
-    transaction?: DatabaseTransactionContext
-  ) {
+    previousStatus: FinancialRecordStatus | undefined,
+    transaction: DatabaseTransactionContext
+  ): Promise<void> {
     if (!this.isRealizedStatus(financialRecord.getStatus())) {
       return
     }
@@ -112,7 +136,6 @@ export class UpdateFinancialRecord {
     }
 
     const availabilityAccountSnapshot = financialRecord.getAvailabilityAccount()
-
     const availabilityAccount = await this.availabilityAccountRepository.one(
       {
         availabilityAccountId:
@@ -121,29 +144,11 @@ export class UpdateFinancialRecord {
       { transaction }
     )
 
-    if (availabilityAccount) {
-      new DispatchUpdateAvailabilityAccountBalance(this.queueService).execute({
-        availabilityAccount,
-        amount: Math.abs(financialRecord.getAmount()),
-        concept: financialRecord.getFinancialConcept().getName(),
-        operationType:
-          financialRecord.getFinancialConcept().getType() === ConceptType.INCOME
-            ? TypeOperationMoney.MONEY_IN
-            : TypeOperationMoney.MONEY_OUT,
-        createdAt: financialRecord.getDate(),
-      })
-    }
-
-    const costCenter = financialRecord.getCostCenter()
-
-    if (costCenter) {
-      new DispatchUpdateCostCenterMaster(this.queueService).execute({
-        churchId: financialRecord.getChurchId(),
-        amount: Math.abs(financialRecord.getAmount()),
-        costCenterId: costCenter.costCenterId,
-        availabilityAccount: availabilityAccountSnapshot,
-      })
-    }
+    await this.applyFinancialRecordEffects.applyRealization(
+      financialRecord,
+      availabilityAccount ?? undefined,
+      transaction
+    )
   }
 
   private isRealizedStatus(

@@ -2,9 +2,12 @@ import { Logger } from "@/Shared/adapter/CustomLogger"
 import {
   BankStatement,
   BankStatementStatus,
-  IBankStatementRepository,
+  type IBankStatementRepository,
 } from "@/Banking/domain"
-import { MongoRepository } from "@abejarano/ts-mongodb-criteria"
+import {
+  MongoRepository,
+  MongoTransaction,
+} from "@abejarano/ts-mongodb-criteria"
 import { Collection } from "mongodb"
 
 export class BankStatementMongoRepository
@@ -53,9 +56,11 @@ export class BankStatementMongoRepository
   async updateStatus(
     statementId: string,
     status: BankStatementStatus,
-    financialRecordId?: string
+    financialRecordId?: string,
+    transaction?: MongoTransaction
   ): Promise<void> {
     const collection = await this.collection()
+    const session = MongoTransaction.sessionFor(transaction)
     const now = new Date()
     const update: Record<string, unknown> = {
       reconciliationStatus: status,
@@ -76,7 +81,11 @@ export class BankStatementMongoRepository
       }
     }
 
-    await collection.updateOne({ bankStatementId: statementId }, operations)
+    await collection.updateOne(
+      { bankStatementId: statementId },
+      operations,
+      session ? { session } : undefined
+    )
   }
 
   protected ensureIndexes(collection: Collection): Promise<void> {

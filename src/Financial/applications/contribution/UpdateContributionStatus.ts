@@ -6,17 +6,16 @@ import {
   OnlineContributions,
   OnlineContributionsStatus,
 } from "../../domain"
+import type { IOnlineContributionsRepository } from "../../domain/interfaces"
 import type {
   IFinancialConceptRepository,
-  IOnlineContributionsRepository,
-} from "../../domain/interfaces"
-import { Logger } from "@/Shared/adapter"
+  IAvailabilityAccountRepository,
+} from "@/FinanceConfig/domain"
+import { DatabaseTransaction, Logger } from "@/Shared/adapter"
 import { AmountValue } from "@/Shared/domain"
-import { DispatchCreateFinancialRecord } from "@/Financial/applications"
 import { PayAccountReceivable } from "@/AccountsReceivable/applications"
-import type { IAvailabilityAccountRepository } from "@/Financial/domain/interfaces"
 import type { IAccountsReceivableRepository } from "@/AccountsReceivable/domain"
-import type { IQueueService } from "@/package/queue/domain"
+import type { CreateFinancialRecord } from "@/Financial/applications/financeRecord/CreateFinancialRecord"
 
 export class UpdateContributionStatus {
   private logger = Logger(UpdateContributionStatus.name)
@@ -24,7 +23,7 @@ export class UpdateContributionStatus {
   constructor(
     private readonly financialConceptRepository: IFinancialConceptRepository,
     private readonly contributionRepository: IOnlineContributionsRepository,
-    private readonly queueService: IQueueService,
+    private readonly createFinancialRecord: CreateFinancialRecord,
     private readonly availabilityAccountRepository: IAvailabilityAccountRepository,
     private readonly accountReceivableRepository: IAccountsReceivableRepository
   ) {}
@@ -43,41 +42,93 @@ export class UpdateContributionStatus {
       `UpdateContributionStatus contributionId: ${contributionId}, status: ${status}`
     )
 
-    const contribution: OnlineContributions | null =
-      await this.contributionRepository.one({ contributionId })
-
-    if (!contribution) {
-      this.logger.info(`Contribution with id ${contributionId} not found`)
-      throw new ContributionNotFound()
-    }
-
-    if (status === OnlineContributionsStatus.PROCESSED) {
-      const availabilityAccount = await this.availabilityAccountRepository.one({
-        availabilityAccountId,
-      })
-
-      if (!availabilityAccount) {
-        throw new Error(
-          `Availability account ${availabilityAccountId} not found`
+    await DatabaseTransaction.run(async (transaction) => {
+      const contribution: OnlineContributions | null =
+        await this.contributionRepository.one(
+          { contributionId },
+          { transaction }
         )
+
+      if (!contribution) {
+        this.logger.info(`Contribution with id ${contributionId} not found`)
+        throw new ContributionNotFound()
       }
 
-      contribution.setAvailabilityAccount(availabilityAccount)
-    }
+      if (
+        contribution.getStatus() === OnlineContributionsStatus.PROCESSED &&
+        status === OnlineContributionsStatus.PROCESSED
+      ) {
+        this.logger.info(
+          `Contribution with id ${contributionId} was already processed`
+        )
+        return
+      }
 
-    contribution.updateStatus(status)
-    await this.contributionRepository.upsert(contribution)
+      if (status === OnlineContributionsStatus.PROCESSED) {
+        const availabilityAccount =
+          await this.availabilityAccountRepository.one(
+            { availabilityAccountId },
+            { transaction }
+          )
 
-    this.logger.info(`Contribution with id ${contributionId} updated`)
+        if (!availabilityAccount) {
+          throw new Error(
+            `Availability account ${availabilityAccountId} not found`
+          )
+        }
 
-    if (contribution.getStatus() !== OnlineContributionsStatus.PROCESSED) {
-      return
-    }
+        contribution.setAvailabilityAccount(availabilityAccount)
+      }
 
-    if (
-      contribution.getAccountReceivableId() &&
-      contribution.getInstallmentId()
-    ) {
+      contribution.updateStatus(status)
+      await this.contributionRepository.upsert(contribution, transaction)
+
+      this.logger.info(`Contribution with id ${contributionId} updated`)
+
+      if (contribution.getStatus() !== OnlineContributionsStatus.PROCESSED) {
+        return
+      }
+
+      if (
+        contribution.getAccountReceivableId() &&
+        contribution.getInstallmentId()
+      ) {
+        const concept = contribution.getFinancialConcept()
+        const availabilityAccount = contribution.getAvailabilityAccount()
+
+        if (!availabilityAccount) {
+          throw new Error(
+            `Contribution ${contributionId} does not have an availability account`
+          )
+        }
+
+        await new PayAccountReceivable(
+          this.financialConceptRepository,
+          this.availabilityAccountRepository,
+          this.accountReceivableRepository,
+          this.createFinancialRecord
+        ).execute(
+          {
+            accountReceivableId: contribution.getAccountReceivableId()!,
+            installmentId: contribution.getInstallmentId()!,
+            installmentIds: [contribution.getInstallmentId()!],
+            financialTransactionId: contribution.getBankTransferReceipt(),
+            availabilityAccountId:
+              availabilityAccount.getAvailabilityAccountId(),
+            churchId: contribution.getMember().getChurchId(),
+            amount: AmountValue.create(contribution.getAmount()),
+            date: contribution.getPaidAt(),
+            voucher: contribution.getBankTransferReceipt(),
+            concept: concept.getName(),
+            createdBy: createdBy,
+            symbol,
+          },
+          transaction
+        )
+
+        return
+      }
+
       const concept = contribution.getFinancialConcept()
       const availabilityAccount = contribution.getAvailabilityAccount()
 
@@ -87,50 +138,22 @@ export class UpdateContributionStatus {
         )
       }
 
-      await new PayAccountReceivable(
-        this.financialConceptRepository,
-        this.availabilityAccountRepository,
-        this.accountReceivableRepository,
-        this.queueService
-      ).execute({
-        accountReceivableId: contribution.getAccountReceivableId()!,
-        installmentId: contribution.getInstallmentId()!,
-        installmentIds: [contribution.getInstallmentId()!],
-        financialTransactionId: contribution.getBankTransferReceipt(),
-        availabilityAccountId: availabilityAccount.getAvailabilityAccountId(),
-        churchId: contribution.getMember().getChurchId(),
-        amount: AmountValue.create(contribution.getAmount()),
-        date: contribution.getPaidAt(),
-        voucher: contribution.getBankTransferReceipt(),
-        concept: concept.getName(),
-        createdBy: createdBy,
-        symbol,
-      })
-
-      return
-    }
-
-    const concept = contribution.getFinancialConcept()
-    const availabilityAccount = contribution.getAvailabilityAccount()
-
-    if (!availabilityAccount) {
-      throw new Error(
-        `Contribution ${contributionId} does not have an availability account`
+      await this.createFinancialRecord.execute(
+        {
+          financialConcept: concept,
+          amount: contribution.getAmount(),
+          churchId: contribution.getChurchId(),
+          date: contribution.getPaidAt(),
+          createdBy,
+          financialRecordType: FinancialRecordType.INCOME,
+          source: FinancialRecordSource.AUTO,
+          status: FinancialRecordStatus.CLEARED,
+          availabilityAccount,
+          voucher: contribution.getBankTransferReceipt(),
+          description: `${concept.getName()}: ${contribution.getMember().getName()}`,
+        },
+        transaction
       )
-    }
-
-    await new DispatchCreateFinancialRecord(this.queueService).execute({
-      financialConcept: concept,
-      amount: contribution.getAmount(),
-      churchId: contribution.getChurchId(),
-      date: contribution.getPaidAt(),
-      createdBy,
-      financialRecordType: FinancialRecordType.INCOME,
-      source: FinancialRecordSource.AUTO,
-      status: FinancialRecordStatus.CLEARED,
-      availabilityAccount,
-      voucher: contribution.getBankTransferReceipt(),
-      description: `${concept.getName()}: ${contribution.getMember().getName()}`,
     })
   }
 }

@@ -1,12 +1,6 @@
 export enum QueueName {
-  UpdateCostCenterMasterJob = "UpdateCostCenterMasterJob",
-
-  MovementBankRecordJob = "MovementBankRecordJob",
-
   CreateFinancialRecordJob = "CreateFinancialRecordJob",
   UpdateFinancialRecordJob = "UpdateFinancialRecordJob",
-
-  UpdateAvailabilityAccountBalanceJob = "UpdateAvailabilityAccountBalanceJob",
 
   CreateUserForMemberJob = "CreateUserForMemberJob",
 

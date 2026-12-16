@@ -7,6 +7,7 @@ import {
   AccountPayableTaxStatus,
   TaxDocumentType,
 } from "@/AccountsPayable/domain"
+import { DatabaseTransaction } from "@/Shared/adapter"
 
 export class RegisterCreditPurchases extends BasePurchaseRecord {
   constructor(
@@ -43,20 +44,28 @@ export class RegisterCreditPurchases extends BasePurchaseRecord {
       "availabilityAccountId" | "financialConceptId"
     >
   ) {
-    const accountPayable = await this.accountPayable.execute(request)
+    await DatabaseTransaction.run(async (transaction) => {
+      const accountPayable = await this.accountPayable.execute(
+        request,
+        transaction
+      )
 
-    await this.basicRecord({
-      paymentType: "credit",
-      ...request,
-      accountPayable: {
-        accountPayableId: accountPayable.getAccountPayableId(),
-        amountPaid: accountPayable.getAmountPaid(),
-        amountTotal: accountPayable.getAmountTotal(),
-        installments: {
-          installments: accountPayable.getNumberInstallments(),
-          installmentsPaid: accountPayable.getAmountFeesPaid(),
+      await this.basicRecord(
+        {
+          paymentType: "credit",
+          ...request,
+          accountPayable: {
+            accountPayableId: accountPayable.getAccountPayableId(),
+            amountPaid: accountPayable.getAmountPaid(),
+            amountTotal: accountPayable.getAmountTotal(),
+            installments: {
+              installments: accountPayable.getNumberInstallments(),
+              installmentsPaid: accountPayable.getAmountFeesPaid(),
+            },
+          },
         },
-      },
+        transaction
+      )
     })
   }
 }

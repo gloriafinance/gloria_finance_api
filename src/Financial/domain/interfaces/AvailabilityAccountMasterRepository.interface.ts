@@ -1,7 +1,27 @@
-import { AvailabilityAccountMaster } from "@/Financial/domain"
-import type { IRepository } from "@abejarano/ts-mongodb-criteria"
+import {
+  AvailabilityAccountMaster,
+  TypeOperationMoney,
+} from "@/Financial/domain"
+import type {
+  IRepository,
+  MongoTransaction,
+} from "@abejarano/ts-mongodb-criteria"
 
 export interface IAvailabilityAccountMasterRepository extends IRepository<AvailabilityAccountMaster> {
+  incrementMovement(
+    params: {
+      availabilityAccountId: string
+      churchId: string
+      accountName: string
+      symbol: string
+      amount: number
+      operationType: TypeOperationMoney
+      period: { year: number; month: number }
+      updatedAt: Date
+    },
+    transaction?: MongoTransaction
+  ): Promise<void>
+
   search(
     churchId: string,
     month: number,

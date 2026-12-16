@@ -4,7 +4,7 @@ import {
   UserMongoRepository,
 } from "./SecuritySystem/infrastructure"
 import { FinancialQueue } from "./Financial/infrastructure/Financal.queue"
-import { FinanceRecordMongoRepository } from "@/Financial/infrastructure/persistence"
+import { createUpdateFinancialRecord } from "@/Financial/infrastructure/factories/FinancialRecordUseCaseFactory"
 import { PatrimonyQueue } from "@/Patrimony/infrastructure/Patrimony.queue"
 import { BankingQueue } from "@/Banking/infrastructure/Banking.queue"
 import { SecuritySystemQueue } from "@/SecuritySystem/infrastructure/SecuritySystem.queue"
@@ -28,7 +28,7 @@ import { dispatchTelegramNotification } from "@/package/chatbot/services/Telegra
 
 export const Queues = (): IListQueue[] => [
   ...BankingQueue({
-    financialRecordRepository: FinanceRecordMongoRepository.getInstance(),
+    updateFinancialRecord: createUpdateFinancialRecord(),
   }),
   ...FinancialQueue(),
   ...ChurchQueue(),

@@ -20,7 +20,7 @@ const { ProcessAsaasTransactionService } =
   await import("@/Webhook/infrastructure/services/ProcessAsaasTransaction.service")
 const {
   CancelFinancialRecord,
-  DispatchCreateFinancialRecord,
+  CreateFinancialRecord,
   RegisterContributionsOnline,
 } = await import("@/Financial/applications")
 const { FinancialConcept, FinancialRecordType } = await import(
@@ -35,6 +35,7 @@ const { AvailabilityAccountMongoRepository } =
 const { FinanceRecordMongoRepository, OnlineContributionsMongoRepository } =
   await import("@/Financial/infrastructure")
 const { QueueService } = await import("@/package/queue/infrastructure")
+const { MongoTransaction } = await import("@abejarano/ts-mongodb-criteria")
 
 afterEach(() => {
   jest.restoreAllMocks()
@@ -230,11 +231,14 @@ describe("ProcessAsaasTransactionService received", () => {
       .mockReturnValue({} as never)
     jest.spyOn(QueueService, "getInstance").mockReturnValue({} as never)
 
+    jest
+      .spyOn(MongoTransaction, "run")
+      .mockImplementation(async (callback) => callback({} as MongoTransaction))
     const register = jest
       .spyOn(RegisterContributionsOnline.prototype, "execute")
       .mockResolvedValue(undefined)
     const dispatch = jest
-      .spyOn(DispatchCreateFinancialRecord.prototype, "execute")
+      .spyOn(CreateFinancialRecord.prototype, "execute")
       .mockResolvedValue(undefined)
 
     const service = new ProcessAsaasTransactionService(
@@ -273,6 +277,7 @@ describe("ProcessAsaasTransactionService received", () => {
       status: "PROCESSED",
       financialRecordId: record.financialRecordId,
     })
+    expect(ctx.dispatch.mock.calls[0]![1]).toEqual(expect.anything())
   })
 
   it("does not book the income when the contribution cannot be persisted", async () => {

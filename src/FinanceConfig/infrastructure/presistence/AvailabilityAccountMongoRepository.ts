@@ -1,6 +1,10 @@
-import { MongoRepository } from "@abejarano/ts-mongodb-criteria"
+import {
+  MongoRepository,
+  MongoTransaction,
+} from "@abejarano/ts-mongodb-criteria"
 import { AvailabilityAccount } from "@/FinanceConfig/domain/AvailabilityAccount"
 import type { IAvailabilityAccountRepository } from "@/FinanceConfig/domain/interfaces/AvailabilityAccountRepository.interface"
+import { AvailabilityAccountNotFound } from "@/Financial/domain"
 import { Collection } from "mongodb"
 
 export class AvailabilityAccountMongoRepository
@@ -25,6 +29,34 @@ export class AvailabilityAccountMongoRepository
   ): Promise<void> {
     const collection = await this.collection()
     await collection.deleteOne({ availabilityAccountId })
+  }
+
+  async adjustBalance(
+    params: {
+      availabilityAccountId: string
+      churchId: string
+      delta: number
+      lastMove: Date
+    },
+    transaction?: MongoTransaction
+  ): Promise<void> {
+    const collection = await this.collection()
+    const session = MongoTransaction.sessionFor(transaction)
+    const result = await collection.updateOne(
+      {
+        availabilityAccountId: params.availabilityAccountId,
+        churchId: params.churchId,
+      },
+      {
+        $inc: { balance: params.delta },
+        $set: { lastUpdate: params.lastMove },
+      },
+      session ? { session } : undefined
+    )
+
+    if (result.matchedCount !== 1) {
+      throw new AvailabilityAccountNotFound()
+    }
   }
 
   protected async ensureIndexes(collection: Collection): Promise<void> {

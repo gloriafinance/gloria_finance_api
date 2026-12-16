@@ -39,6 +39,10 @@ import {
   OnlineContributionsMongoRepository,
 } from "../../persistence"
 import { CreateFinancialRecordJob } from "@/Financial/applications/jobs/CreateFinancialRecord.job"
+import {
+  createApplyFinancialRecordEffects,
+  createCreateFinancialRecord,
+} from "@/Financial/infrastructure/factories/FinancialRecordUseCaseFactory"
 import { toFinancialRecordType } from "@/Financial/domain/mappers"
 import {
   FindCostCenterByCostCenterId,
@@ -159,10 +163,8 @@ export class FinancialRecordController {
       }
 
       await new CreateFinancialRecordJob(
-        FinancialYearMongoRepository.getInstance(),
-        FinanceRecordMongoRepository.getInstance(),
-        StorageProviderService.getInstance(),
-        QueueService.getInstance()
+        createCreateFinancialRecord(),
+        StorageProviderService.getInstance()
       ).handle({
         ...request,
         deleteVoucherOnRollback,
@@ -205,8 +207,7 @@ export class FinancialRecordController {
         FinanceRecordMongoRepository.getInstance(),
         AvailabilityAccountMongoRepository.getInstance(),
         FinancialConceptMongoRepository.getInstance(),
-        ChurchMongoRepository.getInstance(),
-        QueueService.getInstance()
+        createApplyFinancialRecordEffects()
       ).execute({
         ...body,
         churchId: req.auth.churchId,
@@ -235,7 +236,8 @@ export class FinancialRecordController {
         FinanceRecordMongoRepository.getInstance(),
         AvailabilityAccountMongoRepository.getInstance(),
         QueueService.getInstance(),
-        OnlineContributionsMongoRepository.getInstance()
+        OnlineContributionsMongoRepository.getInstance(),
+        createApplyFinancialRecordEffects()
       ).execute({
         financialRecordId: financialRecordId,
         churchId: req.auth.churchId,
@@ -263,7 +265,8 @@ export class FinancialRecordController {
         FinanceRecordMongoRepository.getInstance(),
         AvailabilityAccountMongoRepository.getInstance(),
         QueueService.getInstance(),
-        OnlineContributionsMongoRepository.getInstance()
+        OnlineContributionsMongoRepository.getInstance(),
+        createApplyFinancialRecordEffects()
       ).execute({
         transferId,
         churchId: req.auth.churchId,

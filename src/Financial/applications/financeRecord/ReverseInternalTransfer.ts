@@ -10,7 +10,11 @@ import type {
   IFinancialRecordRepository,
   IOnlineContributionsRepository,
 } from "@/Financial/domain/interfaces"
-import { Logger } from "@/Shared/adapter"
+import {
+  DatabaseTransaction,
+  type DatabaseTransactionContext,
+  Logger,
+} from "@/Shared/adapter"
 import { GenericException } from "@/Shared/domain"
 import type { IQueueService } from "@/package/queue/domain"
 import {
@@ -22,6 +26,7 @@ import {
 } from "@abejarano/ts-mongodb-criteria"
 import { CancelFinancialRecord } from "./CancelFinancialRecord"
 import type { IAvailabilityAccountRepository } from "@/FinanceConfig/domain"
+import type { ApplyFinancialRecordEffects } from "./ApplyFinancialRecordEffects"
 
 export class ReverseInternalTransfer {
   private logger = Logger(ReverseInternalTransfer.name)
@@ -31,7 +36,8 @@ export class ReverseInternalTransfer {
     private readonly financialRecordRepository: IFinancialRecordRepository,
     private readonly availabilityAccountRepository: IAvailabilityAccountRepository,
     private readonly queueService: IQueueService,
-    private readonly contributionRepository: IOnlineContributionsRepository
+    private readonly contributionRepository: IOnlineContributionsRepository,
+    private readonly applyFinancialRecordEffects: ApplyFinancialRecordEffects
   ) {}
 
   async execute(params: {
@@ -39,58 +45,72 @@ export class ReverseInternalTransfer {
     transferId: string
     createdBy: string
   }): Promise<void> {
-    const records = await this.fetchTransferRecords(
-      params.churchId,
-      params.transferId
-    )
+    await DatabaseTransaction.run(async (transaction) => {
+      const records = await this.fetchTransferRecords(
+        params.churchId,
+        params.transferId,
+        transaction
+      )
 
-    const sourceRecord = records.find(
-      (record) => record.reference?.type === INTERNAL_TRANSFER_REFERENCE_SOURCE
-    )
-    const destinationRecord = records.find(
-      (record) =>
-        record.reference?.type === INTERNAL_TRANSFER_REFERENCE_DESTINATION
-    )
+      const sourceRecord = records.find(
+        (record) =>
+          record.reference?.type === INTERNAL_TRANSFER_REFERENCE_SOURCE
+      )
+      const destinationRecord = records.find(
+        (record) =>
+          record.reference?.type === INTERNAL_TRANSFER_REFERENCE_DESTINATION
+      )
 
-    if (!sourceRecord || !destinationRecord) {
-      throw new GenericException("Internal transfer records were not found")
-    }
+      if (!sourceRecord || !destinationRecord) {
+        throw new GenericException("Internal transfer records were not found")
+      }
 
-    if (
-      sourceRecord.status === FinancialRecordStatus.VOID ||
-      destinationRecord.status === FinancialRecordStatus.VOID
-    ) {
-      throw new GenericException("Internal transfer was already reversed")
-    }
+      if (
+        sourceRecord.status === FinancialRecordStatus.VOID ||
+        destinationRecord.status === FinancialRecordStatus.VOID
+      ) {
+        throw new GenericException("Internal transfer was already reversed")
+      }
 
-    this.validateCancelableRecordType(sourceRecord)
-    this.validateCancelableRecordType(destinationRecord)
+      this.validateCancelableRecordType(sourceRecord)
+      this.validateCancelableRecordType(destinationRecord)
 
-    const transferDate = new Date(sourceRecord.date)
-    await new FinancialMonthValidator(this.financialYearRepository).validate({
-      churchId: sourceRecord.churchId,
-      month: transferDate.getUTCMonth() + 1,
-      year: transferDate.getUTCFullYear(),
-    })
+      const transferDate = new Date(sourceRecord.date)
+      await new FinancialMonthValidator(this.financialYearRepository).validate(
+        {
+          churchId: sourceRecord.churchId,
+          month: transferDate.getUTCMonth() + 1,
+          year: transferDate.getUTCFullYear(),
+        },
+        transaction
+      )
 
-    const cancelFinancialRecord = new CancelFinancialRecord(
-      this.financialYearRepository,
-      this.financialRecordRepository,
-      this.availabilityAccountRepository,
-      this.queueService,
-      this.contributionRepository
-    )
+      const cancelFinancialRecord = new CancelFinancialRecord(
+        this.financialYearRepository,
+        this.financialRecordRepository,
+        this.availabilityAccountRepository,
+        this.queueService,
+        this.contributionRepository,
+        this.applyFinancialRecordEffects
+      )
 
-    await cancelFinancialRecord.execute({
-      churchId: params.churchId,
-      financialRecordId: sourceRecord.financialRecordId,
-      createdBy: params.createdBy,
-    })
+      await cancelFinancialRecord.execute(
+        {
+          churchId: params.churchId,
+          financialRecordId: sourceRecord.financialRecordId,
+          createdBy: params.createdBy,
+        },
+        transaction
+      )
 
-    await cancelFinancialRecord.execute({
-      churchId: params.churchId,
-      financialRecordId: destinationRecord.financialRecordId,
-      createdBy: params.createdBy,
+      await cancelFinancialRecord.execute(
+        {
+          churchId: params.churchId,
+          financialRecordId: destinationRecord.financialRecordId,
+          createdBy: params.createdBy,
+        },
+        transaction
+      )
     })
 
     this.logger.info("Internal transfer reversed", params)
@@ -98,20 +118,21 @@ export class ReverseInternalTransfer {
 
   private async fetchTransferRecords(
     churchId: string,
-    transferId: string
+    transferId: string,
+    transaction: DatabaseTransactionContext
   ): Promise<any[]> {
     const filters = Filters.fromValues([
-      new Map([
+      new Map<string, any>([
         ["field", "churchId"],
         ["operator", Operator.EQUAL],
         ["value", churchId],
       ]),
-      new Map([
+      new Map<string, any>([
         ["field", "reference.entityId"],
         ["operator", Operator.EQUAL],
         ["value", transferId],
       ]),
-      new Map([
+      new Map<string, any>([
         ["field", "reference.type"],
         ["operator", Operator.IN],
         [
@@ -125,7 +146,8 @@ export class ReverseInternalTransfer {
     ])
 
     const paginated = await this.financialRecordRepository.list(
-      new Criteria(filters, Order.fromValues("date", OrderTypes.DESC), 20, 1)
+      new Criteria(filters, Order.fromValues("date", OrderTypes.DESC), 20, 1),
+      { transaction }
     )
 
     if (!paginated.results.length) {

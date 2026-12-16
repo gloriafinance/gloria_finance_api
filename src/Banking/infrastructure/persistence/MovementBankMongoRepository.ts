@@ -1,5 +1,5 @@
 import { MongoRepository } from "@abejarano/ts-mongodb-criteria"
-import { IMovementBankRepository, MovementBank } from "@/Banking/domain"
+import { type IMovementBankRepository, MovementBank } from "@/Banking/domain"
 import { Collection } from "mongodb"
 
 export class MovementBankMongoRepository

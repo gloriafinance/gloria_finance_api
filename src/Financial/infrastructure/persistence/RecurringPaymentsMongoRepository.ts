@@ -1,4 +1,7 @@
-import { MongoRepository } from "@abejarano/ts-mongodb-criteria"
+import {
+  MongoRepository,
+  MongoTransaction,
+} from "@abejarano/ts-mongodb-criteria"
 import type { CurrentRecurringPayment } from "@/Financial/domain/RecurringPayments.ts"
 import { RecurringPayments } from "@/Financial/domain/RecurringPayments.ts"
 import type { IRecurringPaymentsRepository } from "@/Financial/domain/interfaces/RecurringPaymentsRepository.interface.ts"
@@ -21,9 +24,11 @@ export class RecurringPaymentsMongoRepository
 
   async saveIfCurrentPaymentMatches(
     recurringPayment: RecurringPayments,
-    expected: CurrentRecurringPayment | undefined
+    expected: CurrentRecurringPayment | undefined,
+    transaction?: MongoTransaction
   ): Promise<boolean> {
     const collection = await this.collection()
+    const session = MongoTransaction.sessionFor(transaction)
     const currentPaymentFilter = expected
       ? {
           "currentPayment.competence": expected.competence,
@@ -38,7 +43,8 @@ export class RecurringPaymentsMongoRepository
         churchId: recurringPayment.getChurchId(),
         ...currentPaymentFilter,
       },
-      recurringPayment.toPrimitives()
+      recurringPayment.toPrimitives(),
+      session ? { session } : undefined
     )
     return result.matchedCount === 1
   }

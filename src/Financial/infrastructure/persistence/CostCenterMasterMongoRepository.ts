@@ -1,6 +1,7 @@
 import {
   MongoClientFactory,
   MongoRepository,
+  MongoTransaction,
 } from "@abejarano/ts-mongodb-criteria"
 import {
   ConceptType,
@@ -11,6 +12,7 @@ import {
 import type { ICostCenterMasterRepository } from "../../domain/interfaces"
 import { Logger } from "@/Shared/adapter"
 import { Collection } from "mongodb"
+import MasterBalanceIdentifier from "../../applications/helpers/MasterBalanceIdentifier"
 
 export class CostCenterMasterMongoRepository
   extends MongoRepository<CostCenterMaster>
@@ -41,13 +43,60 @@ export class CostCenterMasterMongoRepository
     return client.db().collection(FinanceRecord.collectionName())
   }
 
+  async incrementTotal(
+    params: {
+      churchId: string
+      costCenterId: string
+      costCenterName: string
+      symbol: string
+      amount: number
+      operation?: "add" | "subtract"
+      period: { year: number; month: number }
+      lastMove: Date
+    },
+    transaction?: MongoTransaction
+  ): Promise<void> {
+    const collection = await this.collection()
+    const session = MongoTransaction.sessionFor(transaction)
+    const costCenterMasterId = `${MasterBalanceIdentifier(
+      params.costCenterId,
+      params.period
+    )}-${params.symbol}`
+    const delta =
+      params.operation === "subtract" ? -params.amount : params.amount
+
+    await collection.updateOne(
+      { costCenterMasterId },
+      {
+        $inc: { total: delta },
+        $set: { lastMove: params.lastMove },
+        $setOnInsert: {
+          churchId: params.churchId,
+          costCenter: {
+            costCenterId: params.costCenterId,
+            costCenterName: params.costCenterName,
+          },
+          month: params.period.month,
+          year: params.period.year,
+          symbol: params.symbol,
+        },
+      },
+      { upsert: true, ...(session ? { session } : {}) }
+    )
+  }
+
   async findById(
-    costCenterMasterId: string
+    costCenterMasterId: string,
+    transaction?: MongoTransaction
   ): Promise<CostCenterMaster | undefined> {
     const collection = await this.collection()
-    const document = await collection.findOne({
-      costCenterMasterId,
-    })
+    const session = MongoTransaction.sessionFor(transaction)
+    const document = await collection.findOne(
+      {
+        costCenterMasterId,
+      },
+      session ? { session } : undefined
+    )
 
     return document
       ? CostCenterMaster.fromPrimitives({
@@ -234,6 +283,14 @@ export class CostCenterMasterMongoRepository
   }
 
   protected async ensureIndexes(collection: Collection): Promise<void> {
+    await collection.createIndex(
+      { costCenterMasterId: 1 },
+      {
+        unique: true,
+        name: "idx_cost_center_master_id_unique",
+        partialFilterExpression: { costCenterMasterId: { $exists: true } },
+      }
+    )
     await collection.createSearchIndex({
       name: "costCentersMasterIndex",
       definition: {

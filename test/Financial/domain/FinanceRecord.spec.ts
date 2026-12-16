@@ -6,6 +6,7 @@ import {
 } from "@/Financial/domain"
 import { UpdateFinancialRecord } from "@/Financial/applications/financeRecord/UpdateFinancialRecord"
 import { ConceptType } from "@/FinanceConfig/domain"
+import { MongoTransaction } from "@abejarano/ts-mongodb-criteria"
 
 describe("FinanceRecord", () => {
   it("allows a DTO consumer to restore the aggregate identity explicitly", () => {
@@ -76,12 +77,18 @@ describe("FinanceRecord", () => {
         createdAt: new Date("2026-08-09"),
       },
     })
-    const financialRecordRepository = { upsert: jest.fn() }
+    const transactionRun = jest
+      .spyOn(MongoTransaction, "run")
+      .mockImplementation(async (callback) => callback({} as MongoTransaction))
+    const financialRecordRepository = {
+      one: jest.fn().mockResolvedValue(null),
+      upsert: jest.fn(),
+    }
     const useCase = new UpdateFinancialRecord(
       {} as any,
       financialRecordRepository as any,
       {} as any,
-      { dispatch: jest.fn() } as any
+      { applyRealization: jest.fn() } as any
     )
 
     await useCase.execute(
@@ -99,5 +106,6 @@ describe("FinanceRecord", () => {
     expect(financialRecordRepository.upsert.mock.calls[0][0].getId()).toBe(
       "6a789edd48ff2ab6f8fc3e9a"
     )
+    transactionRun.mockRestore()
   })
 })

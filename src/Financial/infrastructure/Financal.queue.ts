@@ -5,19 +5,14 @@ import {
   RecurringPaymentsMongoRepository,
 } from "./persistence"
 import {
+  CreateFinancialRecordJob,
   RebuildAvailabilityMasterAccountJob,
+  RebuildCostCenterMasterJob,
   UpdateFinancialRecordJob,
 } from "../applications"
-import {
-  CreateFinancialRecordJob,
-  RebuildCostCenterMasterJob,
-  UpdateCostCenterMasterJob,
-} from "@/Financial/applications"
 import { QueueService, StorageProviderService } from "@/Shared/infrastructure"
 import { FinancialYearMongoRepository } from "@/ConsolidatedFinancial/infrastructure"
-import { FinancialConfigurationMongoRepository } from "@/FinanceConfig/infrastructure/presistence"
 import { AvailabilityAccountMasterMongoRepository } from "@/Financial/infrastructure/persistence/AvailabilityAccountMasterMongoRepository"
-import { UpdateAvailabilityAccountBalanceJob } from "@/Financial/applications/jobs/UpdateAvailabilityAccountBalance.job"
 import type { IListQueue } from "@/package/queue/domain"
 import { CloseFinancialMonth } from "@/Financial/infrastructure/jobs"
 import { NotifyRecurringPaymentDue } from "@/Financial/applications/jobs/NotifyRecurringPaymentDue.job"
@@ -27,6 +22,10 @@ import {
   UserMongoRepository,
 } from "@/SecuritySystem/infrastructure"
 import { CacheProviderService } from "@/Shared/infrastructure/services/CacheProvider.service"
+import {
+  createApplyFinancialRecordEffects,
+  createCreateFinancialRecord,
+} from "@/Financial/infrastructure/factories/FinancialRecordUseCaseFactory"
 
 export const FinancialQueue = (): IListQueue[] => [
   {
@@ -40,23 +39,11 @@ export const FinancialQueue = (): IListQueue[] => [
     inject: [AvailabilityAccountMasterMongoRepository.getInstance()],
   },
   {
-    name: UpdateCostCenterMasterJob.name,
-    useClass: UpdateCostCenterMasterJob,
-    inject: [
-      FinancialConfigurationMongoRepository.getInstance(),
-      CostCenterMasterMongoRepository.getInstance(),
-    ],
-  },
-
-  {
     name: CreateFinancialRecordJob.name,
     useClass: CreateFinancialRecordJob,
     inject: [
-      FinancialYearMongoRepository.getInstance(),
-      FinanceRecordMongoRepository.getInstance(),
+      createCreateFinancialRecord(),
       StorageProviderService.getInstance(),
-      QueueService.getInstance(),
-      RecurringPaymentsMongoRepository.getInstance(),
     ],
   },
   {
@@ -66,17 +53,9 @@ export const FinancialQueue = (): IListQueue[] => [
       FinancialYearMongoRepository.getInstance(),
       FinanceRecordMongoRepository.getInstance(),
       AvailabilityAccountMongoRepository.getInstance(),
-      QueueService.getInstance(),
+      createApplyFinancialRecordEffects(),
     ],
     delay: 3,
-  },
-  {
-    name: UpdateAvailabilityAccountBalanceJob.name,
-    useClass: UpdateAvailabilityAccountBalanceJob,
-    inject: [
-      AvailabilityAccountMongoRepository.getInstance(),
-      AvailabilityAccountMasterMongoRepository.getInstance(),
-    ],
   },
   {
     name: "CloseFinancialMonth",

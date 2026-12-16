@@ -19,7 +19,6 @@ import type {
 } from "@/Financial/domain/interfaces"
 import { AmountValue, InstallmentsStatus } from "@/Shared/domain"
 import { MongoTransaction } from "@abejarano/ts-mongodb-criteria"
-import type { IQueueService } from "@/package/queue/domain"
 
 type AccountReceivablePrimitives = ReturnType<
   AccountReceivable["toPrimitives"]
@@ -136,9 +135,9 @@ describe("PayAccountReceivable", () => {
     upsert: jest.fn(),
   } as unknown as jest.Mocked<IAccountsReceivableRepository>
 
-  const queueService = {
-    dispatch: jest.fn(),
-  } as jest.Mocked<IQueueService>
+  const createFinancialRecord = {
+    execute: jest.fn(),
+  }
 
   let useCase: PayAccountReceivable
 
@@ -148,15 +147,18 @@ describe("PayAccountReceivable", () => {
       .spyOn(MongoTransaction, "run")
       .mockImplementation(async (callback) => callback({} as MongoTransaction))
 
-    accountReceivableRepository.one.mockResolvedValue(createAccountReceivable())
+    accountReceivableRepository.one.mockResolvedValue(
+      createAccountReceivable()
+    )
     availabilityAccountRepository.one.mockResolvedValue(
       createAvailabilityAccount()
     )
+    createFinancialRecord.execute.mockResolvedValue(undefined)
     useCase = new PayAccountReceivable(
       financialRecordRepository,
       availabilityAccountRepository,
       accountReceivableRepository,
-      queueService
+      createFinancialRecord as never
     )
   })
 
@@ -190,15 +192,14 @@ describe("PayAccountReceivable", () => {
     expect(accountReceivableRepository.upsert).not.toHaveBeenCalled()
   })
 
-  it("uses the payment date when dispatching the financial record", async () => {
+  it("uses the payment date when creating the financial record", async () => {
     const date = new Date("2026-08-31T23:30:00.000Z")
 
     await useCase.execute(createRequest({ date }))
 
-    expect(queueService.dispatch).toHaveBeenCalledWith(
-      expect.anything(),
+    expect(createFinancialRecord.execute).toHaveBeenCalledWith(
       expect.objectContaining({ date }),
-      undefined
+      expect.anything()
     )
   })
 })

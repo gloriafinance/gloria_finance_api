@@ -7,7 +7,6 @@ import {
   FinancialConcept,
   OnlineContributions,
   OnlineContributionsStatus,
-  TypeOperationMoney,
   type FinanceRecord,
 } from "@/Financial/domain"
 import type {
@@ -18,6 +17,14 @@ import type {
 import type { IFinancialYearRepository } from "@/ConsolidatedFinancial/domain"
 import { type IQueueService, QueueName } from "@/package/queue/domain"
 import { MongoTransaction } from "@abejarano/ts-mongodb-criteria"
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+} from "bun:test"
 
 describe("CancelFinancialRecord", () => {
   const financialYearRepository = {
@@ -37,10 +44,15 @@ describe("CancelFinancialRecord", () => {
     one: jest.fn(),
     upsert: jest.fn(),
   } as unknown as jest.Mocked<IOnlineContributionsRepository>
+  const applyFinancialRecordEffects = {
+    applyCancellation: jest.fn(),
+  } as any
   const availabilityAccount = {
     getChurchId: () => "church-1",
+    getAvailabilityAccountId: () => "availability-1",
     getId: () => "availability-db-id",
     getType: () => "CASH",
+    getSymbol: () => "R$",
     toPrimitives: () => ({}),
   } as any
 
@@ -56,35 +68,27 @@ describe("CancelFinancialRecord", () => {
       getDate: () => new Date(),
       getChurchId: () => "church-1",
       getType: () => FinancialRecordType.OUTGO,
-      // Read by the pre-transaction guard: this fixture is cancellable.
       getStatus: () => FinancialRecordStatus.CLEARED,
     } as unknown as FinanceRecord)
+    availabilityAccountRepository.one.mockResolvedValue(availabilityAccount)
+    applyFinancialRecordEffects.applyCancellation.mockResolvedValue(undefined)
     useCase = new CancelFinancialRecord(
       financialYearRepository,
       financialRecordRepository,
       availabilityAccountRepository,
       queueService,
-      contributionRepository
+      contributionRepository,
+      applyFinancialRecordEffects
     )
-    jest.spyOn(useCase as any, "cancelOutgoRecord").mockResolvedValue({
-      availabilityAccount,
-      amount: 100,
-      concept: "Reversão do movimento financial-record-1",
-      operationType: TypeOperationMoney.MONEY_IN,
-      createdAt: new Date("2026-08-10"),
-      purchaseId: "purchase-1",
-      costCenterId: "cost-center-1",
-      costCenterAvailabilityAccount: {
-        availabilityAccountId: "availability-1",
-        accountName: "Cash",
-        accountType: "CASH",
-        symbol: "R$",
-      },
-    })
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
   })
 
   it("does not delete the purchase when the cancellation transaction cannot commit", async () => {
     const commitError = new Error("transaction commit failed")
+    jest.spyOn(useCase as any, "cancelAccountingRecord").mockResolvedValue("purchase-1")
     const transactionRun = jest
       .spyOn(MongoTransaction, "run")
       .mockImplementation(async (callback) => {
@@ -104,7 +108,8 @@ describe("CancelFinancialRecord", () => {
     transactionRun.mockRestore()
   })
 
-  it("restores balances and deletes the purchase after the cancellation transaction commits", async () => {
+  it("deletes the purchase after the cancellation transaction commits", async () => {
+    jest.spyOn(useCase as any, "cancelAccountingRecord").mockResolvedValue("purchase-1")
     const transactionRun = jest
       .spyOn(MongoTransaction, "run")
       .mockImplementation(async (callback) => callback({} as MongoTransaction))
@@ -115,21 +120,6 @@ describe("CancelFinancialRecord", () => {
       createdBy: "user-1",
     })
 
-    expect(queueService.dispatch).toHaveBeenCalledWith(
-      QueueName.UpdateAvailabilityAccountBalanceJob,
-      expect.objectContaining({
-        amount: 100,
-        operationType: TypeOperationMoney.MONEY_IN,
-      })
-    )
-    expect(queueService.dispatch).toHaveBeenCalledWith(
-      QueueName.UpdateCostCenterMasterJob,
-      expect.objectContaining({
-        amount: 100,
-        costCenterId: "cost-center-1",
-        operation: "subtract",
-      })
-    )
     expect(queueService.dispatch).toHaveBeenCalledWith(
       QueueName.PurchasesEvent,
       {
@@ -156,15 +146,8 @@ describe("CancelFinancialRecord", () => {
     const transactionRun = jest
       .spyOn(MongoTransaction, "run")
       .mockImplementation(async (callback) => callback({} as MongoTransaction))
-    const cancelRecord = jest.spyOn(useCase as any, "cancelRecord").mockResolvedValue({
-      availabilityAccount,
-      amount: 100,
-      concept: "Reversão do movimento financial-record-1",
-      operationType: TypeOperationMoney.MONEY_OUT,
-      createdAt: new Date("2026-12-07T00:00:00.000Z"),
-    })
-    const refundContribution = jest
-      .spyOn(useCase as any, "refundContribution")
+    const cancelRecord = jest
+      .spyOn(useCase as any, "cancelRecord")
       .mockResolvedValue(undefined)
 
     await useCase.execute({
@@ -173,34 +156,59 @@ describe("CancelFinancialRecord", () => {
       createdBy: "user-1",
     })
 
-    // The manual flow still validates the original month, not the cancellation
-    // date, and it never reaches the contribution refund.
-    expect(financialYearRepository.one).toHaveBeenCalledWith({
-      month: 11,
-      year: 2026,
-      churchId: "church-1",
-    })
+    expect(financialYearRepository.one).toHaveBeenCalledWith(
+      {
+        month: 11,
+        year: 2026,
+        churchId: "church-1",
+      },
+      { transaction: expect.anything() }
+    )
     expect(cancelRecord).toHaveBeenCalledWith(
       expect.objectContaining({
         financialRecord: incomeRecord,
         origin: { type: "MANUAL" },
       })
     )
-    expect(refundContribution).not.toHaveBeenCalled()
     expect(contributionRepository.one).not.toHaveBeenCalled()
     expect(contributionRepository.upsert).not.toHaveBeenCalled()
-    expect(queueService.dispatch).toHaveBeenCalledWith(
-      QueueName.UpdateAvailabilityAccountBalanceJob,
-      expect.objectContaining({ amount: 100 })
-    )
 
     transactionRun.mockRestore()
   })
 
   it("preserves the original financial concept in the reversal", async () => {
-    const financialConcept = {
-      getFinancialConceptId: () => "concept-1",
-      getType: () => "INCOME",
+    const financialConcept = FinancialConcept.fromPrimitives({
+      financialConceptId: "concept-1",
+      name: "Tithe",
+      description: "Tithe",
+      active: true,
+      type: "INCOME",
+      statementCategory: "INCOME",
+      churchId: "church-1",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      affectsCashFlow: true,
+      affectsResult: true,
+      affectsBalance: false,
+      isOperational: true,
+    })
+    const record = {
+      getAvailabilityAccountId: () => "availability-1",
+      getAvailabilityAccount: () => ({
+        availabilityAccountId: "availability-1",
+        accountName: "Cash",
+        accountType: "CASH",
+        symbol: "R$",
+      }),
+      getFinancialConcept: () => financialConcept,
+      getChurchId: () => "church-1",
+      getAmount: () => 100,
+      getFinancialRecordId: () => "financial-record-1",
+      getId: () => "financial-db-id",
+      getType: () => FinancialRecordType.INCOME,
+      getCostCenterId: () => undefined,
+      toPrimitives: () => ({
+        financialConcept: financialConcept.toPrimitives(),
+      }),
     } as any
     const financeRecordReversal = jest
       .spyOn(useCase as any, "financeRecordReversal")
@@ -209,22 +217,8 @@ describe("CancelFinancialRecord", () => {
       .spyOn(UpdateFinancialRecord.prototype, "execute")
       .mockResolvedValue(undefined)
 
-    availabilityAccountRepository.one = jest
-      .fn()
-      .mockResolvedValue(availabilityAccount)
-
     await (useCase as any).cancelRecord({
-      financialRecord: {
-        getAvailabilityAccountId: () => "availability-1",
-        getFinancialConcept: () => financialConcept,
-        getChurchId: () => "church-1",
-        getAmount: () => 100,
-        getFinancialRecordId: () => "financial-record-1",
-        getId: () => "financial-db-id",
-        toPrimitives: () => ({
-          financialConcept: { financialConceptId: "concept-1" },
-        }),
-      } as any,
+      financialRecord: record,
       createdBy: "user-1",
       transaction: {} as MongoTransaction,
       origin: { type: "MANUAL" },
@@ -239,6 +233,14 @@ describe("CancelFinancialRecord", () => {
           source: FinancialRecordSource.MANUAL,
         }),
       })
+    )
+    expect(
+      applyFinancialRecordEffects.applyCancellation
+    ).toHaveBeenCalledWith(
+      record,
+      availabilityAccount,
+      new Date("2026-12-07T00:00:00.000Z"),
+      {}
     )
 
     updateFinancialRecord.mockRestore()
@@ -377,12 +379,13 @@ describe("CancelFinancialRecord", () => {
       expect(voided.getFinancialRecordId()).toBe("financial-record-1")
       expect(voided.status).toBe(FinancialRecordStatus.VOID)
 
-      expect(queueService.dispatch).toHaveBeenCalledWith(
-        QueueName.UpdateAvailabilityAccountBalanceJob,
-        expect.objectContaining({
-          amount: 100,
-          operationType: TypeOperationMoney.MONEY_OUT,
-        })
+      expect(
+        applyFinancialRecordEffects.applyCancellation
+      ).toHaveBeenCalledWith(
+        record,
+        bankAccount,
+        expect.any(Date),
+        expect.anything()
       )
 
       const refunded = (contributionRepository.upsert as jest.Mock).mock
@@ -413,7 +416,9 @@ describe("CancelFinancialRecord", () => {
         ).mock.calls[0]![0].getType()
       ).toBe(FinancialRecordType.REVERSAL)
       expect(contributionRepository.upsert).not.toHaveBeenCalled()
-      expect(queueService.dispatch).not.toHaveBeenCalled()
+      expect(
+        applyFinancialRecordEffects.applyCancellation
+      ).not.toHaveBeenCalled()
     })
 
     it("does not reverse an already voided income but still refunds the contribution", async () => {
@@ -433,7 +438,9 @@ describe("CancelFinancialRecord", () => {
       })
 
       expect(financialRecordRepository.upsert).not.toHaveBeenCalled()
-      expect(queueService.dispatch).not.toHaveBeenCalled()
+      expect(
+        applyFinancialRecordEffects.applyCancellation
+      ).not.toHaveBeenCalled()
 
       const refunded = (contributionRepository.upsert as jest.Mock).mock
         .calls[0]![0] as OnlineContributions
@@ -479,7 +486,9 @@ describe("CancelFinancialRecord", () => {
       })
 
       expect(financialRecordRepository.upsert).not.toHaveBeenCalled()
-      expect(queueService.dispatch).not.toHaveBeenCalled()
+      expect(
+        applyFinancialRecordEffects.applyCancellation
+      ).not.toHaveBeenCalled()
     })
   })
 })
