@@ -75,6 +75,9 @@ describe("CreateFinancialRecordJob idempotency", () => {
     dispatch: jest.fn(async (_name, data, options) => {
       if (options?.jobId) jobs.set(options.jobId, data)
     }),
+    dispatchConfirmed: jest.fn(async (_name, data, options) => {
+      if (options?.jobId) jobs.set(options.jobId, data)
+    }),
   } as unknown as jest.Mocked<IQueueService>
 
   beforeEach(() => {
@@ -95,7 +98,7 @@ describe("CreateFinancialRecordJob idempotency", () => {
     await job.handle(args())
 
     expect(records.size).toBe(1)
-    expect(queueService.dispatch).toHaveBeenCalledTimes(6)
+    expect(queueService.dispatchConfirmed).toHaveBeenCalledTimes(6)
     expect(financialRecordRepository.persistIdempotently).toHaveBeenCalledTimes(
       2
     )
@@ -103,7 +106,7 @@ describe("CreateFinancialRecordJob idempotency", () => {
 
   it("does not delete a voucher after the financial record is persisted", async () => {
     let failCostCenter = true
-    queueService.dispatch.mockImplementation(async (name, data, options) => {
+    queueService.dispatchConfirmed.mockImplementation(async (name, data, options) => {
       if (name === "UpdateCostCenterMasterJob" && failCostCenter) {
         failCostCenter = false
         throw new Error("cost center queue unavailable")
@@ -123,6 +126,26 @@ describe("CreateFinancialRecordJob idempotency", () => {
     await expect(job.handle(args())).resolves.toBeUndefined()
 
     expect(records.size).toBe(1)
+    expect(store.deleteFile).not.toHaveBeenCalled()
+  })
+
+  it("does not delete a voucher owned by a persisted purchase when record persistence fails", async () => {
+    const failedRepository = {
+      persistIdempotently: jest
+        .fn()
+        .mockRejectedValue(new Error("financial database unavailable")),
+    } as unknown as IFinancialRecordRepository
+    const job = new CreateFinancialRecordJob(
+      financialYearRepository,
+      failedRepository,
+      store,
+      queueService
+    )
+
+    await expect(
+      job.handle({ ...args(), purchasePersisted: true })
+    ).rejects.toThrow("financial database unavailable")
+
     expect(store.deleteFile).not.toHaveBeenCalled()
   })
 })

@@ -165,6 +165,7 @@ describe("PayAccountPayable", () => {
 
   const queueService = {
     dispatch: jest.fn(),
+    dispatchConfirmed: jest.fn().mockResolvedValue(undefined),
   } as jest.Mocked<IQueueService>
 
   const financialConceptRepository = {

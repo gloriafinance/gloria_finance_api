@@ -54,7 +54,10 @@ function setup(status: OnlineContributionsStatus) {
     one: jest.fn().mockResolvedValue(item),
     upsert: jest.fn(),
   }
-  const queueService = { dispatch: jest.fn() }
+  const queueService = {
+    dispatch: jest.fn(),
+    dispatchConfirmed: jest.fn().mockResolvedValue(undefined),
+  }
   const availabilityAccountRepository = {
     one: jest.fn().mockResolvedValue({
       getAvailabilityAccountId: () => "availability-1",
@@ -86,7 +89,7 @@ describe("UpdateContributionStatus", () => {
 
     expect(ctx.item.getStatus()).toBe(OnlineContributionsStatus.PROCESSED)
     expect(ctx.contributionRepository.upsert).toHaveBeenCalledTimes(1)
-    expect(ctx.queueService.dispatch).toHaveBeenCalledWith(
+    expect(ctx.queueService.dispatchConfirmed).toHaveBeenCalledWith(
       QueueName.CreateFinancialRecordJob,
       expect.objectContaining({
         amount: 100,

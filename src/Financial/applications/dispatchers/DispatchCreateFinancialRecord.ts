@@ -1,6 +1,10 @@
 import type { FinancialRecordCreateQueue } from "../../domain"
 import { Logger } from "@/Shared/adapter/CustomLogger"
-import { type IQueueService, QueueName } from "@/package/queue/domain"
+import {
+  type IQueueService,
+  type QueueDispatchOptions,
+  QueueName,
+} from "@/package/queue/domain"
 
 export class DispatchCreateFinancialRecord {
   private logger = Logger("DispatchFinancialRecord")
@@ -9,11 +13,11 @@ export class DispatchCreateFinancialRecord {
 
   async execute(
     financialRecord: FinancialRecordCreateQueue,
-    options?: { jobId?: string }
+    options?: QueueDispatchOptions
   ): Promise<void> {
     this.logger.info(`DispatchFinancialRecord`, financialRecord)
 
-    await this.queueService.dispatch(
+    await this.queueService.dispatchConfirmed(
       QueueName.CreateFinancialRecordJob,
       financialRecord,
       options

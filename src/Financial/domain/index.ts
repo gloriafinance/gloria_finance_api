@@ -8,6 +8,7 @@ export { AvailabilityAccountChurchMismatch } from "./exceptions/AvailabilityAcco
 
 export { CostCenter } from "../../FinanceConfig/domain/CostCenter"
 export * from "./FinanceRecord"
+export * from "./FinancialEffectJobId"
 export { FinancialRecordOperationConflict } from "./exceptions/FinancialRecordOperationConflict.exception"
 
 export {

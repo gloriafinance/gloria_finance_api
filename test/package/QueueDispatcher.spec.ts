@@ -11,7 +11,7 @@ describe("QueueDispatcher", () => {
     }
 
     await expect(
-      dispatcher.dispatch(QueueName.CreateFinancialRecordJob, {})
+      dispatcher.dispatchConfirmed(QueueName.CreateFinancialRecordJob, {})
     ).rejects.toThrow("redis unavailable")
   })
 
@@ -20,7 +20,7 @@ describe("QueueDispatcher", () => {
     ;(dispatcher as any).registry = { getQueue: () => undefined }
 
     await expect(
-      dispatcher.dispatch(QueueName.CreateFinancialRecordJob, {})
+      dispatcher.dispatchConfirmed(QueueName.CreateFinancialRecordJob, {})
     ).rejects.toThrow("queue CreateFinancialRecordJob not found")
   })
 
@@ -38,7 +38,7 @@ describe("QueueDispatcher", () => {
       }),
     }
 
-    await dispatcher.dispatch(
+    await dispatcher.dispatchConfirmed(
       QueueName.CreateFinancialRecordJob,
       {},
       { jobId: "purchase-financial-purchase-abc" }
@@ -46,5 +46,32 @@ describe("QueueDispatcher", () => {
 
     expect(retry).toHaveBeenCalledWith("failed")
     expect(add).not.toHaveBeenCalled()
+  })
+
+  it("requeues a completed primary job when recovery is requested", async () => {
+    const dispatcher = new (QueueDispatcher as any)() as QueueDispatcher
+    const remove = jest.fn().mockResolvedValue(undefined)
+    const add = jest.fn().mockResolvedValue(undefined)
+    ;(dispatcher as any).registry = {
+      getQueue: () => ({
+        getJob: jest.fn().mockResolvedValue({
+          getState: jest.fn().mockResolvedValue("completed"),
+          remove,
+        }),
+        add,
+      }),
+    }
+
+    await dispatcher.dispatchConfirmed(
+      QueueName.CreateFinancialRecordJob,
+      { financialRecordId: "financial-1" },
+      { jobId: "purchase-financial-purchase-abc", rerunCompleted: true }
+    )
+
+    expect(remove).toHaveBeenCalledTimes(1)
+    expect(add).toHaveBeenCalledTimes(1)
+    expect(add.mock.calls[0]?.[2]).toMatchObject({
+      jobId: "purchase-financial-purchase-abc",
+    })
   })
 })

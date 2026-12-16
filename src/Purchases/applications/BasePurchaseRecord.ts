@@ -100,6 +100,7 @@ export class BasePurchaseRecord {
       {
         financialConcept: concept!,
         financialRecordId: operation?.financialRecordId,
+        purchasePersisted: Boolean(operation),
         operationId: operation?.operationId,
         operationFingerprint: operation?.fingerprint,
         churchId: purchase.getChurchId(),
@@ -122,7 +123,10 @@ export class BasePurchaseRecord {
         },
       },
       operation
-        ? { jobId: buildPurchaseFinancialJobId(operation.operationId) }
+        ? {
+            jobId: buildPurchaseFinancialJobId(operation.operationId),
+            rerunCompleted: true,
+          }
         : undefined
     )
   }

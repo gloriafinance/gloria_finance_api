@@ -99,6 +99,7 @@ describe("BankStatementReconciler", () => {
 
   const queueService = {
     dispatch: jest.fn(),
+    dispatchConfirmed: jest.fn().mockResolvedValue(undefined),
   } as jest.Mocked<IQueueService>
 
   const reconciler = new BankStatementReconciler(
@@ -135,7 +136,7 @@ describe("BankStatementReconciler", () => {
         "availabilityAccount.availabilityAccountId": "availability-1",
       })
     )
-    expect(queueService.dispatch).toHaveBeenCalled()
+    expect(queueService.dispatchConfirmed).toHaveBeenCalled()
   })
 
   it("marks statement as unmatched when no compatible record is found", async () => {

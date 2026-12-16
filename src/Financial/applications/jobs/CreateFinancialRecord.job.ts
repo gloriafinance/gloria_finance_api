@@ -140,6 +140,7 @@ export class CreateFinancialRecordJob implements IJob {
       if (
         voucher &&
         !financialRecordPersisted &&
+        !args.purchasePersisted &&
         !(e instanceof FinancialRecordOperationConflict)
       )
         await this.store.deleteFile(voucher)

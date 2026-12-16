@@ -237,7 +237,7 @@ export class CancelFinancialRecord {
 
     if (sideEffects.purchaseId) {
       dispatches.push(
-        this.queueService.dispatch(QueueName.PurchasesEvent, {
+        this.queueService.dispatchConfirmed(QueueName.PurchasesEvent, {
           event: "delete",
           source: "financialRegistrationCancelled",
           data: { purchaseIds: [sideEffects.purchaseId] },

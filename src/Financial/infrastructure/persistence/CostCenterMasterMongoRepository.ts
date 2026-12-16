@@ -49,10 +49,10 @@ export class CostCenterMasterMongoRepository
     financialRecordId: string
   }): Promise<void> {
     const collection = await this.collection()
-    const costCenterMasterId = MasterBalanceIdentifier(
+    const costCenterMasterId = `${MasterBalanceIdentifier(
       params.costCenterId,
       params.period
-    )
+    )}-${params.availabilityAccount.symbol}`
     const update = {
       $setOnInsert: {
         costCenterMasterId,
@@ -63,7 +63,6 @@ export class CostCenterMasterMongoRepository
         },
         month: params.period.month,
         year: params.period.year,
-        total: 0,
         symbol: params.availabilityAccount.symbol,
       },
       $inc: {
@@ -190,6 +189,7 @@ export class CostCenterMasterMongoRepository
         $project: {
           costCenter: "$costCenter",
           costCenterId: "$costCenter.costCenterId",
+          symbol: "$availabilityAccount.symbol",
           amount: { $abs: "$amount" },
           date: "$date",
           financialRecordId: 1,
@@ -197,7 +197,7 @@ export class CostCenterMasterMongoRepository
       },
       {
         $group: {
-          _id: "$costCenterId",
+          _id: { costCenterId: "$costCenterId", symbol: "$symbol" },
           costCenter: { $first: "$costCenter" },
           appliedFinancialRecordIds: { $addToSet: "$financialRecordId" },
           total: { $sum: "$amount" },
@@ -207,7 +207,8 @@ export class CostCenterMasterMongoRepository
       {
         $project: {
           _id: 0,
-          costCenterId: "$_id",
+          costCenterId: "$_id.costCenterId",
+          symbol: "$_id.symbol",
           costCenter: 1,
           total: 1,
           lastMove: 1,
@@ -246,9 +247,10 @@ export class CostCenterMasterMongoRepository
           costCenterId: item.costCenter.costCenterId,
         },
 
-        costCenterMasterId: `${month ?? 0}-${year}-${item.costCenter.costCenterId}`,
+        costCenterMasterId: `${month ?? 0}-${year}-${item.costCenter.costCenterId}-${item.symbol}`,
         total: item.total ?? 0,
         lastMove: item.lastMove ?? new Date(),
+        symbol: item.symbol,
         month,
         year,
         appliedFinancialRecordIds: item.appliedFinancialRecordIds ?? [],

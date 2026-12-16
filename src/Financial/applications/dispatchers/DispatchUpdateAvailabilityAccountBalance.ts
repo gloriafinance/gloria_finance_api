@@ -3,6 +3,7 @@ import { type IQueueService, QueueName } from "@/package/queue/domain"
 import {
   AccountType,
   AvailabilityAccount,
+  buildFinancialEffectJobId,
   TypeOperationMoney,
 } from "../../domain"
 import type { UpdateAvailabilityAccountBalanceRequest } from "@/Financial/applications"
@@ -33,7 +34,7 @@ export class DispatchUpdateAvailabilityAccountBalance {
     const { createdAt, concept, operationType, availabilityAccount, amount } =
       params
 
-    await this.queueService.dispatch<UpdateAvailabilityAccountBalanceRequest>(
+    await this.queueService.dispatchConfirmed<UpdateAvailabilityAccountBalanceRequest>(
       QueueName.UpdateAvailabilityAccountBalanceJob,
       {
         financialRecordId: params.financialRecordId,
@@ -45,21 +46,38 @@ export class DispatchUpdateAvailabilityAccountBalance {
         amount: amount,
         operationType: operationType,
         period: params.period,
+      },
+      {
+        jobId: buildFinancialEffectJobId(
+          "availability-balance",
+          params.financialRecordId,
+          availabilityAccount.getAvailabilityAccountId()
+        ),
       }
     )
 
     if (availabilityAccount.getType() === AccountType.BANK) {
-      await this.queueService.dispatch(QueueName.MovementBankRecordJob, {
-        financialRecordId: params.financialRecordId,
-        amount: amount,
-        bankingOperation:
-          operationType === TypeOperationMoney.MONEY_OUT
-            ? BankingOperationType.WITHDRAWAL
-            : BankingOperationType.DEPOSIT,
-        concept: concept,
-        bankId: availabilityAccount.getSource().bankId,
-        createdAt: createdAt === undefined ? new Date() : new Date(createdAt),
-      })
+      await this.queueService.dispatchConfirmed(
+        QueueName.MovementBankRecordJob,
+        {
+          financialRecordId: params.financialRecordId,
+          amount: amount,
+          bankingOperation:
+            operationType === TypeOperationMoney.MONEY_OUT
+              ? BankingOperationType.WITHDRAWAL
+              : BankingOperationType.DEPOSIT,
+          concept: concept,
+          bankId: availabilityAccount.getSource().bankId,
+          createdAt: createdAt === undefined ? new Date() : new Date(createdAt),
+        },
+        {
+          jobId: buildFinancialEffectJobId(
+            "bank-movement",
+            params.financialRecordId,
+            availabilityAccount.getSource().bankId
+          ),
+        }
+      )
     }
 
     this.logger.info(`finished process`)

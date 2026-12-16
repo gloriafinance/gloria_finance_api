@@ -1,5 +1,6 @@
 import { Logger } from "@/Shared/adapter"
 import { type IQueueService, QueueName } from "@/package/queue/domain"
+import { buildFinancialEffectJobId } from "@/Financial/domain"
 import type { UpdateCostCenterMasterJobRequest } from "@/Financial/applications"
 
 export class DispatchUpdateCostCenterMaster {
@@ -10,7 +11,7 @@ export class DispatchUpdateCostCenterMaster {
   async execute(args: UpdateCostCenterMasterJobRequest): Promise<void> {
     this.logger.info(`DispatchUpdateCostCenterMaster`, args)
 
-    await this.queueService.dispatch<UpdateCostCenterMasterJobRequest>(
+    await this.queueService.dispatchConfirmed<UpdateCostCenterMasterJobRequest>(
       QueueName.UpdateCostCenterMasterJob,
       {
         churchId: args.churchId,
@@ -20,6 +21,13 @@ export class DispatchUpdateCostCenterMaster {
         availabilityAccount: args.availabilityAccount,
         financialRecordId: args.financialRecordId,
         period: args.period,
+      },
+      {
+        jobId: buildFinancialEffectJobId(
+          "cost-center-master",
+          args.financialRecordId,
+          `${args.costCenterId}-${args.availabilityAccount.symbol}`
+        ),
       }
     )
   }

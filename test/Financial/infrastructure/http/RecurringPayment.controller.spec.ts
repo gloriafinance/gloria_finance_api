@@ -340,6 +340,7 @@ describe("RecurringPaymentController.registerPayment", () => {
     } as never)
     jest.spyOn(QueueService, "getInstance").mockReturnValue({
       dispatch: jest.fn().mockResolvedValue(undefined),
+      dispatchConfirmed: jest.fn().mockResolvedValue(undefined),
     } as never)
 
     jest

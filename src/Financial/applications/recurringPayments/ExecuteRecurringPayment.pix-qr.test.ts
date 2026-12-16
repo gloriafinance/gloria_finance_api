@@ -701,7 +701,7 @@ describe("ExecuteRecurringPayment PIX QR", () => {
   it("deduplicates concurrent DONE accounting through the existing registrar", async () => {
     const ctx = build({ currentPayment: reservedPayment(true) })
     const jobs = new Map<string, unknown>()
-    const dispatch = jest.fn(
+    const dispatchConfirmed = jest.fn(
       (_name: unknown, payload: unknown, options: { jobId: string }) => {
         jobs.set(options.jobId, payload)
       }
@@ -714,7 +714,7 @@ describe("ExecuteRecurringPayment PIX QR", () => {
       { one: jest.fn(async () => ({})) } as never,
       { one: jest.fn(async () => ({})) } as never,
       { findCostCenterByCostCenterId: jest.fn(async () => ({})) } as never,
-      { dispatch } as never
+      { dispatch: jest.fn(), dispatchConfirmed } as never
     )
     const execution = new RecurringPixQrExecution(
       ctx.recurringPaymentsRepository as never,
@@ -738,7 +738,7 @@ describe("ExecuteRecurringPayment PIX QR", () => {
       execution.reconcile(ctx.recurring, payment, "user-1"),
       execution.reconcile(ctx.recurring, payment, "user-1"),
     ])
-    expect(dispatch).toHaveBeenCalledTimes(2)
+    expect(dispatchConfirmed).toHaveBeenCalledTimes(2)
     expect(jobs.size).toBe(1)
     expect([...jobs.values()][0]).toMatchObject({
       amount: 157.89,
@@ -750,7 +750,7 @@ describe("ExecuteRecurringPayment PIX QR", () => {
       ctx.recurring.getCurrentPayment()!,
       "user-1"
     )
-    expect(dispatch).toHaveBeenCalledTimes(2)
+    expect(dispatchConfirmed).toHaveBeenCalledTimes(2)
   })
 })
 

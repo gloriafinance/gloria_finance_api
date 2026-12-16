@@ -2,9 +2,14 @@ module.exports = {
   /**
    * Adds the durable uniqueness constraints used by purchase financial
    * operations. Existing documents are not rewritten or deleted; duplicate
-   * master keys fail the migration explicitly so they can be reviewed first.
+   * keys fail the migration explicitly so they can be reviewed first.
    */
   async up(db) {
+    await assertUniqueBeforeIndex(
+      db.collection("purchases"),
+      ["churchId", "operationId"],
+      { operationId: { $exists: true } }
+    )
     await createIfMissing(
       db.collection("purchases"),
       "idx_purchases_operation_unique",
@@ -18,6 +23,11 @@ module.exports = {
       }
     )
 
+    await assertUniqueBeforeIndex(
+      db.collection("financial_records"),
+      ["churchId", "operationId"],
+      { operationId: { $exists: true } }
+    )
     await createIfMissing(
       db.collection("financial_records"),
       "idx_financial_records_operation_unique",
@@ -50,6 +60,11 @@ module.exports = {
       { unique: true }
     )
 
+    await assertUniqueBeforeIndex(
+      db.collection("movement_bank"),
+      "financialRecordId",
+      { financialRecordId: { $exists: true } }
+    )
     await createIfMissing(
       db.collection("movement_bank"),
       "idx_movement_bank_financial_record_unique",
@@ -86,11 +101,18 @@ async function createIfMissing(collection, name, key, options) {
   }
 }
 
-async function assertUniqueBeforeIndex(collection, field) {
+async function assertUniqueBeforeIndex(collection, fields, match = {}) {
+  const normalizedFields = Array.isArray(fields) ? fields : [fields]
+  const groupId =
+    normalizedFields.length === 1
+      ? `$${normalizedFields[0]}`
+      : Object.fromEntries(
+          normalizedFields.map((field) => [field, `$${field}`])
+        )
   const duplicate = await collection
     .aggregate([
-      { $match: { [field]: { $exists: true } } },
-      { $group: { _id: `$${field}`, count: { $sum: 1 } } },
+      { $match: match },
+      { $group: { _id: groupId, count: { $sum: 1 } } },
       { $match: { count: { $gt: 1 } } },
       { $limit: 1 },
     ])
@@ -98,7 +120,7 @@ async function assertUniqueBeforeIndex(collection, field) {
 
   if (duplicate) {
     throw new Error(
-      `Cannot create unique ${field} index: duplicate value ${duplicate._id}`
+      `Cannot create unique ${normalizedFields.join(", ")} index: duplicate value ${JSON.stringify(duplicate._id)}`
     )
   }
 }

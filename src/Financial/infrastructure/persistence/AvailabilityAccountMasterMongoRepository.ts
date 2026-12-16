@@ -50,8 +50,6 @@ export class AvailabilityAccountMasterMongoRepository
         availabilityAccountMasterId,
         month: params.period.month,
         year: params.period.year,
-        totalOutput: 0,
-        totalInput: 0,
         availabilityAccount: {
           availabilityAccountId: params.account.getAvailabilityAccountId(),
           accountName: params.account.getAccountName(),

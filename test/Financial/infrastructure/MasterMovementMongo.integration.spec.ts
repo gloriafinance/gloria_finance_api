@@ -129,4 +129,60 @@ mongoDescribe("master movement MongoDB atomicity", () => {
       `${marker}-financial`,
     ])
   })
+
+  it("keeps cost-center totals isolated by currency", async () => {
+    const costCenter = CostCenter.fromPrimitives({
+      costCenterId: `${marker}-currency`,
+      churchId: marker,
+      name: "Multi-currency center",
+    })
+    const repository = new (CostCenterMasterMongoRepository as any)()
+
+    await repository.applyMovement({
+      costCenter,
+      availabilityAccount: {
+        availabilityAccountId: `${marker}-brl-account`,
+        accountName: "BRL account",
+        accountType: AccountType.BANK,
+        symbol: "R$",
+      },
+      churchId: marker,
+      costCenterId: `${marker}-currency`,
+      amount: 500,
+      period,
+      financialRecordId: `${marker}-brl-financial`,
+    })
+    await repository.applyMovement({
+      costCenter,
+      availabilityAccount: {
+        availabilityAccountId: `${marker}-usd-account`,
+        accountName: "USD account",
+        accountType: AccountType.BANK,
+        symbol: "$",
+      },
+      churchId: marker,
+      costCenterId: `${marker}-currency`,
+      amount: 100,
+      period,
+      financialRecordId: `${marker}-usd-financial`,
+    })
+
+    const documents = await db
+      .collection("cost_centers_master")
+      .find({ "costCenter.costCenterId": `${marker}-currency` })
+      .toArray()
+
+    expect(documents).toHaveLength(2)
+    expect(
+      documents.map((document) => ({
+        symbol: document.symbol,
+        total: document.total,
+      }))
+    ).toEqual(
+      expect.arrayContaining([
+        { symbol: "R$", total: 500 },
+        { symbol: "$", total: 100 },
+      ])
+    )
+  })
 })

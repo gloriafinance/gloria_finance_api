@@ -53,8 +53,16 @@ export class QueueService {
     queueName: QueueName,
     data: T,
     options?: QueueDispatchOptions
-  ): Promise<void> {
+  ): void {
     return this.dispatcher.dispatch(queueName, data, options)
+  }
+
+  dispatchConfirmed<T>(
+    queueName: QueueName,
+    data: T,
+    options?: QueueDispatchOptions
+  ): Promise<void> {
+    return this.dispatcher.dispatchConfirmed(queueName, data, options)
   }
 
   async shutdown(): Promise<void> {

@@ -64,7 +64,10 @@ function setup() {
     getSymbol: () => "R$",
   }
   const availabilityAccounts = { one: jest.fn().mockResolvedValue(account) }
-  const queue = { dispatch: jest.fn() }
+  const queue = {
+    dispatch: jest.fn(),
+    dispatchConfirmed: jest.fn().mockResolvedValue(undefined),
+  }
   const receipt = {
     storeRemoteReceipt: jest.fn().mockResolvedValue("receipt-key"),
   }
@@ -195,7 +198,7 @@ describe("ProcessRecurringPaymentBankingUpdate", () => {
       },
     })
 
-    const [, args, options] = ctx.queue.dispatch.mock.calls[0]!
+    const [, args, options] = ctx.queue.dispatchConfirmed.mock.calls[0]!
     expect(args).toMatchObject({
       amount: 742.83,
       churchId: "church-1",
@@ -228,7 +231,7 @@ describe("ProcessRecurringPaymentBankingUpdate", () => {
 
     // The provider's value is the authority once the debit exists: the record
     // reports what the bank actually paid, never the locally declared amount.
-    expect(ctx.queue.dispatch.mock.calls[0]?.[1]).toMatchObject({
+    expect(ctx.queue.dispatchConfirmed.mock.calls[0]?.[1]).toMatchObject({
       amount: 782.43,
       financialRecordType: "OUTGO",
       status: "RECONCILED",

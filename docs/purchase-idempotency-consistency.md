@@ -7,7 +7,8 @@ creaba y guardaba `Purchase`, y luego `DispatchCreateFinancialRecord` publicaba
 `CreateFinancialRecordJob`. El job guardaba `FinanceRecord` y publicaba en
 paralelo los jobs de saldo de cuenta, maestro de cuenta y maestro de centro de
 costo. `QueueDispatcher` ejecutaba `queue.add` dentro de un contexto asíncrono,
-pero devolvía `void` y ocultaba tanto colas inexistentes como errores de Redis.
+pero el contrato no permitía confirmar el despacho ni recuperar explícitamente
+un trabajo fallido.
 
 Los repositorios de compra y maestros usaban el `_id` de Mongo como identidad de
 upsert. Reintentar con una nueva instancia del agregado podía crear otro
@@ -42,10 +43,15 @@ Cada efecto derivado del registro financiero recibe ese mismo
   actualización atómica condicionada a que el movimiento no esté aplicado;
 - maestro de cuenta: usa la misma condición atómica y un periodo derivado de la
   fecha contable del registro;
-- maestro de centro de costo: usa una clave de maestro estable, el periodo
-  contable y el mismo marcador de movimiento;
+- maestro de centro de costo: usa una clave de maestro estable por centro,
+  periodo y moneda, además del mismo marcador de movimiento;
 - movimiento bancario: cuando existe, usa `financialRecordId` como identidad
   única durable en MongoDB.
+
+Los trabajos secundarios también reciben `jobId` deterministas derivados del
+registro financiero y del destino (`availability-balance`, `cost-center-master`
+o `bank-movement`). Así, una ejecución repetida puede reintentar un secundario
+fallido, publicar uno que falta o dejar sin cambios uno ya completado.
 
 Si falla un job posterior al registro financiero, el reintento vuelve a publicar
 los trabajos con las mismas claves. Los trabajos ya aplicados quedan protegidos
@@ -54,11 +60,16 @@ se elimina cuando el registro financiero ya fue persistido.
 
 Si el job financiero determinista ya existe en estado `failed`, el dispatcher
 lo recupera con `retry("failed")` en lugar de intentar crear un duplicado que
-BullMQ ignoraría. Los jobs fallidos se conservan para permitir esa recuperación.
+BullMQ ignoraría. Si el job principal está `completed` pero pudo faltar un
+secundario, la opción de recuperación lo vuelve a encolar; los `jobId` de los
+secundarios evitan repetir los efectos ya aplicados. Los jobs fallidos se
+conservan para permitir esa recuperación.
 
-`QueueDispatcher.dispatch` ahora devuelve una `Promise` que sólo se resuelve
-después del `queue.add` o de recuperar un job fallido. Los dispatchers del flujo
-de compra esperan ese resultado y propagan los errores.
+Se conserva `QueueDispatcher.dispatch` para los consumidores existentes que
+trabajan en modo fire-and-forget. Ese método captura y registra los errores para
+evitar rechazos no manejados. Los procesos financieros críticos usan
+`dispatchConfirmed`, que sólo se resuelve después del `queue.add` o de recuperar
+un job fallido, y propaga los errores al flujo llamador.
 
 ## Persistencia e índices
 

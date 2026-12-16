@@ -97,6 +97,9 @@ describe("RecordPurchase idempotency", () => {
     dispatch: jest.fn(async (_name, data, options) => {
       if (options?.jobId) jobs.set(options.jobId, data)
     }),
+    dispatchConfirmed: jest.fn(async (_name, data, options) => {
+      if (options?.jobId) jobs.set(options.jobId, data)
+    }),
   } as unknown as jest.Mocked<IQueueService>
 
   beforeEach(() => {

@@ -25,6 +25,16 @@ export class QueueDispatcher implements IQueueService {
     queueName: QueueName,
     args: T,
     options?: QueueDispatchOptions
+  ): void {
+    void this.dispatchConfirmed(queueName, args, options).catch((error) => {
+      console.error(`Unhandled queue dispatch error for ${queueName}:`, error)
+    })
+  }
+
+  dispatchConfirmed<T>(
+    queueName: QueueName,
+    args: T,
+    options?: QueueDispatchOptions
   ): Promise<void> {
     const currentRequestId = RequestContext.requestId
     const requestId = currentRequestId || crypto.randomUUID()
@@ -54,8 +64,13 @@ export class QueueDispatcher implements IQueueService {
                 const state = await existing.getState()
                 if (state === "failed") {
                   await existing.retry("failed")
+                  return
                 }
-                return
+                if (state !== "completed" || !options.rerunCompleted) {
+                  return
+                }
+
+                await existing.remove()
               }
             }
 

@@ -12,10 +12,12 @@ export class DispatchUpdateStatusFinancialRecord {
 
   constructor(private readonly queueService: IQueueService) {}
 
-  execute(financialRecord: UpdateStatusFinancialRecordQueue) {
+  async execute(
+    financialRecord: UpdateStatusFinancialRecordQueue
+  ): Promise<void> {
     this.logger.info(`DispatchUpdateStatusFinancialRecord`, financialRecord)
 
-    this.queueService.dispatch(
+    await this.queueService.dispatchConfirmed(
       QueueName.UpdateFinancialRecordJob,
       financialRecord
     )
