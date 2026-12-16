@@ -1049,6 +1049,47 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     })
 
     expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 12 })
+    ).toBeNull()
+
+    await createFinancialRecord({
+      financialRecordId: "urn:financialRecord:december-regular-1",
+      amount: 50,
+      date: new Date("2026-12-10T00:00:00.000Z"),
+      financialRecordType: FinancialRecordType.OUTGO,
+      financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+      costCenter: {
+        costCenterId: COST_CENTER_ID,
+        name: "Cost Center",
+      } as never,
+    })
+
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 11 })
+    ).toMatchObject({
+      totalOutput: 100,
+      totalInput: 0,
+    })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 11 })
+    ).toMatchObject({
+      total: 100,
+    })
+
+    await AvailabilityAccountMasterMongoRepository.getInstance().rebuildAvailabilityAccountsMaster(
+      { churchId: CHURCH_ID, year: 2026, month: 11 }
+    )
+    await AvailabilityAccountMasterMongoRepository.getInstance().rebuildAvailabilityAccountsMaster(
+      { churchId: CHURCH_ID, year: 2026, month: 12 }
+    )
+    await CostCenterMasterMongoRepository.getInstance().rebuildCostCentersMaster(
+      { churchId: CHURCH_ID, year: 2026, month: 11 }
+    )
+    await CostCenterMasterMongoRepository.getInstance().rebuildCostCentersMaster(
+      { churchId: CHURCH_ID, year: 2026, month: 12 }
+    )
+
+    expect(
       await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 11 })
     ).toMatchObject({
       totalOutput: 100,
@@ -1056,11 +1097,19 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     })
     expect(
       await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 12 })
-    ).toBeNull()
+    ).toMatchObject({
+      totalOutput: 50,
+      totalInput: 0,
+    })
     expect(
       await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 11 })
     ).toMatchObject({
       total: 100,
+    })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 12 })
+    ).toMatchObject({
+      total: 50,
     })
     const recurring = await db.collection("recurringPayments").findOne({
       recurringPaymentId: "recurring-1",

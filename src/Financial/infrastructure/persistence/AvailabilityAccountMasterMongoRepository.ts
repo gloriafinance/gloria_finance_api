@@ -13,6 +13,7 @@ import {
 import { DatabaseTransaction, Logger } from "@/Shared/adapter"
 import { Collection } from "mongodb"
 import IdentifyAvailabilityAccountMaster from "../../applications/helpers/MasterBalanceIdentifier"
+import { accountingPeriodAggregationFields } from "../../applications/helpers/FinancialAccountingPeriod"
 
 export class AvailabilityAccountMasterMongoRepository
   extends MongoRepository<AvailabilityAccountMaster>
@@ -178,13 +179,6 @@ export class AvailabilityAccountMasterMongoRepository
     const financialRecordsCollection = await this.financialRecordsCollection()
     const masterCollection = await this.collection()
 
-    const startDate = month
-      ? new Date(Date.UTC(year, month - 1, 1))
-      : new Date(Date.UTC(year, 0, 1))
-    const endDate = month
-      ? new Date(Date.UTC(year, month, 1))
-      : new Date(Date.UTC(year + 1, 0, 1))
-
     const pipeline = [
       {
         $match: {
@@ -195,9 +189,17 @@ export class AvailabilityAccountMasterMongoRepository
               FinancialRecordStatus.RECONCILED,
             ],
           },
-          date: { $gte: startDate, $lt: endDate },
           availabilityAccount: { $exists: true },
           "financialConcept.affectsCashFlow": true,
+        },
+      },
+      {
+        $addFields: accountingPeriodAggregationFields(),
+      },
+      {
+        $match: {
+          accountingYear: year,
+          ...(month !== undefined ? { accountingMonth: month } : {}),
         },
       },
       {

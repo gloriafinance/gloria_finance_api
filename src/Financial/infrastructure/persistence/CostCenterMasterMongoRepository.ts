@@ -14,6 +14,7 @@ import { DatabaseTransaction, Logger } from "@/Shared/adapter"
 import { GenericException } from "@/Shared/domain"
 import { Collection } from "mongodb"
 import MasterBalanceIdentifier from "../../applications/helpers/MasterBalanceIdentifier"
+import { accountingPeriodAggregationFields } from "../../applications/helpers/FinancialAccountingPeriod"
 
 export class CostCenterMasterMongoRepository
   extends MongoRepository<CostCenterMaster>
@@ -152,18 +153,10 @@ export class CostCenterMasterMongoRepository
     const financialRecordsCollection = await this.financialRecordsCollection()
     const masterCollection = await this.collection()
 
-    const startDate = month
-      ? new Date(Date.UTC(year, month - 1, 1))
-      : new Date(Date.UTC(year, 0, 1))
-    const endDate = month
-      ? new Date(Date.UTC(year, month, 1))
-      : new Date(Date.UTC(year + 1, 0, 1))
-
     const pipeline = [
       {
         $match: {
           churchId,
-          date: { $gte: startDate, $lt: endDate },
           status: {
             $in: [
               FinancialRecordStatus.CLEARED,
@@ -176,6 +169,15 @@ export class CostCenterMasterMongoRepository
             { "financialConcept.affectsBalance": true }, // inclui movimentos patrimoniais/balance
           ],
           type: { $in: [ConceptType.OUTGO, ConceptType.PURCHASE] },
+        },
+      },
+      {
+        $addFields: accountingPeriodAggregationFields(),
+      },
+      {
+        $match: {
+          accountingYear: year,
+          ...(month !== undefined ? { accountingMonth: month } : {}),
         },
       },
       {

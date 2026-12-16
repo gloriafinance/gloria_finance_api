@@ -74,6 +74,7 @@ No hay `Promise.all()` dentro de transacciones. Los archivos y llamadas externas
 - Si existe `recurringCompetence` (`YYYY-MM`), se usa ese periodo.
 - Si no, se usa el año/mes UTC de la fecha contable de la operación (`date` del registro, fecha de transferencia o fecha de cancelación para sus efectos de reversión).
 - Los maestros de disponibilidad y centro de costo usan ese periodo en su identidad (`month-year-...`) y en sus campos `month`/`year`.
+- La reconstrucción de maestros aplica la misma regla de periodo contable en su agregación (usando `recurringCompetence` válida cuando existe y, en caso contrario, la fecha UTC del registro), por lo que un pago recurrente cuya fecha de pago difiere de su competencia se reconstruye en el periodo de la competencia y no en el de la fecha de pago.
 - El `lastMove` del centro de costo usa la fecha contable de la operación (no la fecha de ejecución del worker).
 
 ### Idempotencia de reejecución
@@ -181,7 +182,7 @@ No ejecutar este procedimiento automáticamente contra producción. Es una guía
 
 ### Reconstrucción de maestros
 
-Los métodos `rebuildAvailabilityAccountsMaster()` y `rebuildCostCentersMaster()` ejecutan la reconstrucción completa dentro de `DatabaseTransaction.run()`: la agregación inicial sobre `financial_records`, los upserts por identificador único y la eliminación de maestros obsoletos del periodo usan la misma sesión MongoDB. Ya no hacen `deleteMany` masivo seguido de `insertMany`: hacen upsert de los maestros vigentes y eliminan únicamente los documentos obsoletos del periodo dentro de la transacción (incluso si la agregación no devuelve registros).
+Los métodos `rebuildAvailabilityAccountsMaster()` y `rebuildCostCentersMaster()` ejecutan la reconstrucción completa dentro de `DatabaseTransaction.run()`: la agregación inicial sobre `financial_records`, los upserts por identificador único y la eliminación de maestros obsoletos del periodo usan la misma sesión MongoDB. Ya no hacen `deleteMany` masivo seguido de `insertMany`: hacen upsert de los maestros vigentes y eliminan únicamente los documentos obsoletos del periodo dentro de la transacción (incluso si la agregación no devuelve registros). El filtro de periodo de la agregación usa el periodo contable derivado de `recurringCompetence` válida o, si no existe, del año/mes UTC de `date`, alineado con `resolveAccountingPeriod()`.
 
 Los endpoints `/api/v1/finance/tools/rebuild/...` exigen además que el mes financiero esté **cerrado** mediante `FinancialMonthValidator.validateClosed` antes de despachar el job; un periodo abierto se rechaza sin encolar. Esta restricción administrativa se mantiene, pero la consistencia no depende exclusivamente de ella.
 
@@ -197,7 +198,7 @@ La identificación del maestro de centro de costo incluye la moneda (`month-year
 ## 9. Resultados de pruebas
 
 - Suite unitaria existente (`MONGO_URI=mongodb://127.0.0.1:1/none bun test`): **636 pass, 30 skip, 2 fail**. Los 2 fallos son preexistentes y ajenos al refactor (`CreateAvailabilityAccount.spec.ts` y `GetPublicChurchByToken.spec.ts`); el resto de la suite pasa.
-- Suite de integración transaccional contra MongoDB real con replica set (`MONGO_TEST_URI=mongodb://127.0.0.1:27028/gloria_finance_tx_test?replicaSet=rs0 bun test test/Financial/integration/financialTransactionConsistency.integration.spec.ts`): **28 pass, 0 fail**. Cubre, además de los casos transaccionales, la reejecución idempotente de cuentas por cobrar, la actualización administrativa de cuentas de disponibilidad sin tocar saldo, el rebuild de centro de costo agrupado/identificado por moneda, el rechazo de rebuild sin moneda, la reconstrucción concurrente con operaciones financieras (escenario 10.000 + 500 + 500 = 11.000), operaciones concurrentes sobre maestros existentes, creación concurrente de maestros inexistentes, dos reconstrucciones simultáneas, rollback ante fallo de escritura y eliminación de obsoletos incluso con agregación vacía.
+- Suite de integración transaccional contra MongoDB real con replica set (`MONGO_TEST_URI=mongodb://127.0.0.1:27028/gloria_finance_tx_test?replicaSet=rs0 bun test test/Financial/integration/financialTransactionConsistency.integration.spec.ts`): **28 pass, 0 fail**. Cubre, además de los casos transaccionales, la reejecución idempotente de cuentas por cobrar, la actualización administrativa de cuentas de disponibilidad sin tocar saldo, el rebuild de centro de costo agrupado/identificado por moneda, el rechazo de rebuild sin moneda, la reconstrucción concurrente con operaciones financieras (escenario 10.000 + 500 + 500 = 11.000), operaciones concurrentes sobre maestros existentes, creación concurrente de maestros inexistentes, dos reconstrucciones simultáneas, rollback ante fallo de escritura, eliminación de obsoletos incluso con agregación vacía, y la reconstrucción por periodo contable de competencia recurrente (noviembre) sin incluirla en diciembre junto con un registro normal de diciembre.
 - `bun run typecheck`: **TypeScript: no new errors against origin/main**.
 - `bun run format:check`: **All matched files use Prettier code style!**
 - `git diff --check`: sin errores.

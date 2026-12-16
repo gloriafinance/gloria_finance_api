@@ -23,3 +23,23 @@ export function resolveAccountingPeriod(
     month: date.getUTCMonth() + 1,
   }
 }
+
+export function accountingPeriodAggregationFields() {
+  const competenceDate = {
+    $dateFromString: {
+      dateString: {
+        $concat: [
+          { $ifNull: ["$recurringCompetence", ""] },
+          "-01T00:00:00.000Z",
+        ],
+      },
+      onError: null,
+    },
+  }
+  const periodDate = { $ifNull: [competenceDate, "$date"] }
+
+  return {
+    accountingYear: { $year: periodDate },
+    accountingMonth: { $month: periodDate },
+  }
+}
