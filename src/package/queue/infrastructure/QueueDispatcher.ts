@@ -85,14 +85,16 @@ export class QueueDispatcher implements IQueueService {
               if (existing) {
                 const state = await existing.getState()
                 if (state === "failed") {
-                  await existing.retry("failed")
+                  await this.retryFinishedJob(existing, "failed")
                   return
                 }
-                if (state !== "completed" || !options.rerunCompleted) {
+                if (state === "completed") {
+                  if (options.rerunCompleted) {
+                    await this.retryFinishedJob(existing, "completed")
+                  }
                   return
                 }
-
-                await existing.remove()
+                return
               }
             }
 
@@ -107,6 +109,31 @@ export class QueueDispatcher implements IQueueService {
         })().then(resolve, reject)
       })
     })
+  }
+
+  private async retryFinishedJob(
+    job: {
+      retry: (state: "completed" | "failed") => Promise<void>
+      getState: () => Promise<string>
+    },
+    state: "completed" | "failed"
+  ): Promise<void> {
+    try {
+      await job.retry(state)
+    } catch (error) {
+      const currentState = await job.getState()
+      if (
+        currentState !== "waiting" &&
+        currentState !== "active" &&
+        currentState !== "delayed" &&
+        currentState !== "prioritized" &&
+        currentState !== "waiting-children" &&
+        currentState !== "paused" &&
+        currentState !== "completed"
+      ) {
+        throw error
+      }
+    }
   }
 
   /**

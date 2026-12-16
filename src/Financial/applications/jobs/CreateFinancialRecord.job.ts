@@ -49,6 +49,15 @@ export class CreateFinancialRecordJob implements IJob {
             financialRecordId: args.financialRecordId,
           })
         : undefined
+    if (existingPurchaseRecord?.getStatus() === FinancialRecordStatus.VOID) {
+      this.logger.info(
+        `Skipping effects for a voided purchase financial record`,
+        {
+          financialRecordId: existingPurchaseRecord.getFinancialRecordId(),
+        }
+      )
+      return
+    }
     const accountingMonth = existingPurchaseRecord
       ? existingPurchaseRecord.getDate()
       : args.recurringCompetence
@@ -103,10 +112,12 @@ export class CreateFinancialRecordJob implements IJob {
         recurringCompetence: args.recurringCompetence,
         bankingExternalReference: args.bankingExternalReference,
       })
+      let persistedFinancialRecord = financialRecord
       if (isPurchaseOperation) {
-        await this.financialRecordRepository.persistIdempotently(
-          financialRecord
-        )
+        persistedFinancialRecord =
+          await this.financialRecordRepository.persistIdempotently(
+            financialRecord
+          )
       } else {
         await this.financialRecordRepository.upsert(financialRecord)
       }
@@ -132,22 +143,28 @@ export class CreateFinancialRecordJob implements IJob {
       this.logger.info(`CreateFinancialRecord committed`, {
         jobName: CreateFinancialRecordJob.name,
         churchId: args.churchId,
-        financialRecordId: financialRecord.getFinancialRecordId(),
+        financialRecordId: persistedFinancialRecord.getFinancialRecordId(),
       })
 
+      const effectArgs = isPurchaseOperation
+        ? this.purchaseEffectArgs(args, persistedFinancialRecord)
+        : args
+      const effectDate = isPurchaseOperation
+        ? persistedFinancialRecord.getDate()
+        : accountingMonth
       const period = {
-        year: accountingMonth.getUTCFullYear(),
-        month: accountingMonth.getUTCMonth() + 1,
+        year: effectDate.getUTCFullYear(),
+        month: effectDate.getUTCMonth() + 1,
       }
       await Promise.all([
         this.dispatchUpdateAvailabilityAccountBalance(
-          args,
-          financialRecord.getFinancialRecordId(),
+          effectArgs,
+          persistedFinancialRecord.getFinancialRecordId(),
           period
         ),
         this.dispatchUpdateCostCenter(
-          args,
-          financialRecord.getFinancialRecordId(),
+          effectArgs,
+          persistedFinancialRecord.getFinancialRecordId(),
           period
         ),
       ])
@@ -246,6 +263,37 @@ export class CreateFinancialRecordJob implements IJob {
 
   private isPurchaseOperation(args: FinancialRecordCreateQueue): boolean {
     return args.operationId?.startsWith("purchase:") ?? false
+  }
+
+  private purchaseEffectArgs(
+    args: FinancialRecordCreateQueue,
+    financialRecord: FinanceRecord
+  ): FinancialRecordCreateQueue {
+    const storedAvailabilityAccount = financialRecord.getAvailabilityAccount()
+    const availabilityAccount = AvailabilityAccount.fromPrimitives({
+      ...args.availabilityAccount.toPrimitives(),
+      ...storedAvailabilityAccount,
+    })
+    availabilityAccount.assignId(args.availabilityAccount.getId())
+
+    const storedCostCenter = financialRecord.getCostCenter()
+    const costCenter = storedCostCenter
+      ? CostCenter.fromPrimitives({
+          ...args.costCenter?.toPrimitives(),
+          ...storedCostCenter,
+          churchId: args.churchId,
+        })
+      : undefined
+
+    return {
+      ...args,
+      amount: financialRecord.getAmount(),
+      date: financialRecord.getDate(),
+      status: financialRecord.getStatus(),
+      financialConcept: financialRecord.getFinancialConcept(),
+      availabilityAccount,
+      costCenter,
+    }
   }
 
   private isRealizedStatus(status: FinancialRecordStatus): boolean {

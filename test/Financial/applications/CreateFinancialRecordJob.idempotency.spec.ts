@@ -171,4 +171,49 @@ describe("CreateFinancialRecordJob idempotency", () => {
     expect(records.size).toBe(1)
     financialYearRepository.one.mockResolvedValue({ isClosed: () => false })
   })
+
+  it("uses the persisted financial data when recovering effects", async () => {
+    const job = new CreateFinancialRecordJob(
+      financialYearRepository,
+      financialRecordRepository,
+      store,
+      queueService
+    )
+
+    await job.handle(args())
+    const callsBeforeRetry = queueService.dispatchConfirmed.mock.calls.length
+
+    await job.handle({ ...args(), amount: 900 })
+
+    const effectCalls =
+      queueService.dispatchConfirmed.mock.calls.slice(callsBeforeRetry)
+    expect(
+      effectCalls.find(
+        (call) => call[0] === "UpdateAvailabilityAccountBalanceJob"
+      )?.[1]?.amount
+    ).toBe(500)
+    expect(
+      effectCalls.find((call) => call[0] === "UpdateCostCenterMasterJob")?.[1]
+        ?.amount
+    ).toBe(500)
+  })
+
+  it("does not reactivate a purchase financial record that is already void", async () => {
+    const job = new CreateFinancialRecordJob(
+      financialYearRepository,
+      financialRecordRepository,
+      store,
+      queueService
+    )
+
+    await job.handle(args())
+    records.get(args().financialRecordId).setStatus(FinancialRecordStatus.VOID)
+    const callsBeforeRetry = queueService.dispatchConfirmed.mock.calls.length
+
+    await job.handle(args())
+
+    expect(queueService.dispatchConfirmed.mock.calls.length).toBe(
+      callsBeforeRetry
+    )
+  })
 })

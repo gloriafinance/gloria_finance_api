@@ -22,6 +22,7 @@ import {
 } from "@/Purchases/domain"
 import { FindCostCenterByCostCenterId } from "@/FinanceConfig/applications"
 import { Logger, Urn } from "@/Shared/adapter"
+import type { IStorageService } from "@/Shared/domain"
 
 export class BasePurchaseRecord {
   private logger = Logger(BasePurchaseRecord.name)
@@ -30,7 +31,8 @@ export class BasePurchaseRecord {
     private readonly purchaseRepository: IPurchaseRepository,
     private readonly financialConfigurationRepository: IFinancialConfigurationRepository,
     protected queueService?: IQueueService,
-    private readonly financialConcept?: IFinancialConceptRepository
+    private readonly financialConcept?: IFinancialConceptRepository,
+    protected readonly storage?: IStorageService
   ) {}
 
   protected async basicRecord(
@@ -81,6 +83,21 @@ export class BasePurchaseRecord {
     const persistedPurchase = operation
       ? await this.purchaseRepository.persistIdempotently(purchase)
       : (await this.purchaseRepository.upsert(purchase), purchase)
+
+    if (
+      operation &&
+      this.storage &&
+      persistedPurchase.getInvoiceFile() !== request.invoice
+    ) {
+      try {
+        await this.storage.deleteFile(request.invoice)
+      } catch (error) {
+        if (error instanceof Error) {
+          Object.assign(error, { purchasePersisted: true })
+        }
+        throw error
+      }
+    }
 
     return { purchase: persistedPurchase, costCenter, operation }
   }

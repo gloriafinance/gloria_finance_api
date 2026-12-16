@@ -1,9 +1,7 @@
 import type { IJob } from "@/package/queue/domain"
-import type {
-  IAvailabilityAccountMasterRepository,
-  IAvailabilityAccountRepository,
-} from "../../domain/interfaces"
-import { AvailabilityAccount, TypeOperationMoney } from "../../domain"
+import type { IAvailabilityAccountRepository } from "@/FinanceConfig/domain"
+import type { IAvailabilityAccountMasterRepository } from "../../domain/interfaces"
+import { TypeOperationMoney } from "../../domain"
 
 import { UpdateAvailabilityAccountMaster } from "@/Financial/applications/UpdateAvailabilityAccountMaster"
 import { Logger } from "@/Shared/adapter"
@@ -31,28 +29,13 @@ export class UpdateAvailabilityAccountBalanceJob implements IJob {
       jobName: UpdateAvailabilityAccountBalanceJob.name,
     })
 
-    let account: AvailabilityAccount
-    if (args.financialRecordId && args.churchId) {
-      account = (await this.availabilityAccountRepository.applyMovement({
-        availabilityAccountId: args.availabilityAccount.availabilityAccountId,
-        churchId: args.churchId,
-        financialRecordId: args.financialRecordId,
-        amount: Number(args.amount),
-        operationType: args.operationType,
-      }))!
-    } else {
-      account = (await this.availabilityAccountRepository.one({
-        availabilityAccountId: args.availabilityAccount.availabilityAccountId,
-      }))!
-
-      if (args.operationType === TypeOperationMoney.MONEY_IN) {
-        account.increaseBalance(Number(args.amount))
-      } else {
-        account.decreaseBalance(Number(args.amount))
-      }
-
-      await this.availabilityAccountRepository.upsert(account)
-    }
+    const account = (await this.availabilityAccountRepository.applyMovement({
+      availabilityAccountId: args.availabilityAccount.availabilityAccountId,
+      churchId: args.churchId ?? args.availabilityAccount.churchId,
+      financialRecordId: args.financialRecordId,
+      amount: Number(args.amount),
+      operationType: args.operationType,
+    }))!
 
     this.logger.info(`UpdateAvailabilityAccountBalance finish`, {
       jobName: UpdateAvailabilityAccountBalanceJob.name,

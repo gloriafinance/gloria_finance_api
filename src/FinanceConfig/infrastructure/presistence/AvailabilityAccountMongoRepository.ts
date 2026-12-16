@@ -31,7 +31,7 @@ export class AvailabilityAccountMongoRepository
   async applyMovement(params: {
     availabilityAccountId: string
     churchId: string
-    financialRecordId: string
+    financialRecordId?: string
     amount: number
     operationType: TypeOperationMoney
   }): Promise<AvailabilityAccount | null> {
@@ -40,19 +40,26 @@ export class AvailabilityAccountMongoRepository
       params.operationType === TypeOperationMoney.MONEY_IN
         ? Number(params.amount)
         : -Number(params.amount)
-    const document = await collection.findOneAndUpdate(
-      {
-        availabilityAccountId: params.availabilityAccountId,
-        churchId: params.churchId,
-        appliedFinancialRecordIds: { $ne: params.financialRecordId },
-      },
-      {
-        $inc: { balance: delta },
-        $set: { lastUpdate: new Date() },
-        $addToSet: { appliedFinancialRecordIds: params.financialRecordId },
-      },
-      { returnDocument: "after" }
-    )
+    const filter = {
+      availabilityAccountId: params.availabilityAccountId,
+      churchId: params.churchId,
+      ...(params.financialRecordId
+        ? { appliedFinancialRecordIds: { $ne: params.financialRecordId } }
+        : {}),
+    }
+    const update: Record<string, unknown> = {
+      $inc: { balance: delta },
+      $set: { lastUpdate: new Date() },
+    }
+    if (params.financialRecordId) {
+      update.$addToSet = {
+        appliedFinancialRecordIds: params.financialRecordId,
+      }
+    }
+
+    const document = await collection.findOneAndUpdate(filter, update, {
+      returnDocument: "after",
+    })
 
     if (document) {
       return AvailabilityAccount.fromPrimitives(document)

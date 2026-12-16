@@ -3,7 +3,11 @@ import { MongoClientFactory } from "@abejarano/ts-mongodb-criteria"
 import { AccountType, AvailabilityAccount } from "@/FinanceConfig/domain"
 import { AvailabilityAccountMasterMongoRepository } from "@/Financial/infrastructure/persistence/AvailabilityAccountMasterMongoRepository"
 import { CostCenterMasterMongoRepository } from "@/Financial/infrastructure/persistence/CostCenterMasterMongoRepository"
-import { CostCenter } from "@/Financial/domain"
+import {
+  ConceptType,
+  CostCenter,
+  FinancialRecordStatus,
+} from "@/Financial/domain"
 import { AvailabilityAccountMongoRepository } from "@/FinanceConfig/infrastructure/presistence/AvailabilityAccountMongoRepository"
 import { TypeOperationMoney } from "@/Financial/domain"
 import type { Db } from "mongodb"
@@ -32,6 +36,7 @@ mongoDescribe("master movement MongoDB atomicity", () => {
     await db?.collection("availability_accounts").deleteMany({
       churchId: marker,
     })
+    await db?.collection("financial_records").deleteMany({ churchId: marker })
     await db
       ?.collection("cost_centers_master")
       .deleteMany({ "costCenter.costCenterId": marker })
@@ -125,6 +130,42 @@ mongoDescribe("master movement MongoDB atomicity", () => {
     ])
   })
 
+  it("keeps traditional availability balance writes atomic", async () => {
+    const availabilityAccountId = `${marker}-traditional-account`
+    await db.collection("availability_accounts").insertOne({
+      availabilityAccountId,
+      churchId: marker,
+      accountName: "Traditional account",
+      accountType: AccountType.BANK,
+      balance: 1000,
+      active: true,
+      symbol: "R$",
+    })
+    const repository = AvailabilityAccountMongoRepository.getInstance()
+
+    await Promise.all([
+      repository.applyMovement({
+        availabilityAccountId,
+        churchId: marker,
+        amount: 100,
+        operationType: TypeOperationMoney.MONEY_OUT,
+      }),
+      repository.applyMovement({
+        availabilityAccountId,
+        churchId: marker,
+        amount: 200,
+        operationType: TypeOperationMoney.MONEY_OUT,
+      }),
+    ])
+
+    const document = await db.collection("availability_accounts").findOne({
+      availabilityAccountId,
+    })
+
+    expect(document?.balance).toBe(700)
+    expect(document?.appliedFinancialRecordIds).toBeUndefined()
+  })
+
   it("initializes the inactive availability accumulator to zero", async () => {
     const account = AvailabilityAccount.fromPrimitives({
       availabilityAccountId: `${marker}-income`,
@@ -206,6 +247,83 @@ mongoDescribe("master movement MongoDB atomicity", () => {
     ])
   })
 
+  it("keeps traditional master movements atomic", async () => {
+    const account = AvailabilityAccount.fromPrimitives({
+      availabilityAccountId: `${marker}-traditional-master-account`,
+      churchId: marker,
+      accountName: "Traditional master account",
+      accountType: AccountType.BANK,
+      symbol: "R$",
+      balance: 0,
+      active: true,
+    })
+    const costCenter = CostCenter.fromPrimitives({
+      costCenterId: `${marker}-traditional-center`,
+      churchId: marker,
+      name: "Traditional center",
+    })
+    const availabilityRepository = new (
+      AvailabilityAccountMasterMongoRepository as any
+    )()
+    const costCenterRepository = new (CostCenterMasterMongoRepository as any)()
+
+    await Promise.all([
+      availabilityRepository.applyMovement({
+        account,
+        amount: 100,
+        operationType: "MONEY_OUT",
+        period,
+      }),
+      availabilityRepository.applyMovement({
+        account,
+        amount: 200,
+        operationType: "MONEY_OUT",
+        period,
+      }),
+      costCenterRepository.applyMovement({
+        costCenter,
+        availabilityAccount: {
+          availabilityAccountId: account.getAvailabilityAccountId(),
+          accountName: account.getAccountName(),
+          accountType: account.getType(),
+          symbol: account.getSymbol(),
+        },
+        churchId: marker,
+        costCenterId: costCenter.getCostCenterId(),
+        amount: 100,
+        period,
+      }),
+      costCenterRepository.applyMovement({
+        costCenter,
+        availabilityAccount: {
+          availabilityAccountId: account.getAvailabilityAccountId(),
+          accountName: account.getAccountName(),
+          accountType: account.getType(),
+          symbol: account.getSymbol(),
+        },
+        churchId: marker,
+        costCenterId: costCenter.getCostCenterId(),
+        amount: 200,
+        period,
+      }),
+    ])
+
+    const availabilityMaster = await db
+      .collection("availability_accounts_master")
+      .findOne({
+        "availabilityAccount.availabilityAccountId":
+          account.getAvailabilityAccountId(),
+      })
+    const costCenterMaster = await db
+      .collection("cost_centers_master")
+      .findOne({
+        "costCenter.costCenterId": costCenter.getCostCenterId(),
+      })
+
+    expect(availabilityMaster?.totalOutput).toBe(300)
+    expect(costCenterMaster?.total).toBe(300)
+  })
+
   it("keeps cost-center totals isolated by currency", async () => {
     const costCenter = CostCenter.fromPrimitives({
       costCenterId: `${marker}-currency`,
@@ -258,6 +376,154 @@ mongoDescribe("master movement MongoDB atomicity", () => {
       expect.arrayContaining([
         { symbol: "R$", total: 500 },
         { symbol: "$", total: 100 },
+      ])
+    )
+  })
+
+  it("preserves availability markers during a rebuild", async () => {
+    const availabilityAccountId = `${marker}-rebuild-account`
+    const financialRecordId = `${marker}-rebuild-availability-financial`
+    const date = new Date(Date.UTC(period.year, period.month - 1, 15))
+
+    await db.collection("financial_records").insertOne({
+      financialRecordId,
+      churchId: marker,
+      amount: 500,
+      date,
+      type: ConceptType.PURCHASE,
+      status: FinancialRecordStatus.CLEARED,
+      availabilityAccount: {
+        availabilityAccountId,
+        accountName: "Rebuild account",
+        accountType: AccountType.BANK,
+        symbol: "R$",
+      },
+      financialConcept: {
+        affectsCashFlow: true,
+      },
+    })
+
+    const repository = new (AvailabilityAccountMasterMongoRepository as any)()
+    await repository.rebuildAvailabilityAccountsMaster({
+      churchId: marker,
+      year: period.year,
+      month: period.month,
+    })
+
+    const account = AvailabilityAccount.fromPrimitives({
+      availabilityAccountId,
+      churchId: marker,
+      accountName: "Rebuild account",
+      accountType: AccountType.BANK,
+      symbol: "R$",
+      balance: 0,
+      active: true,
+    })
+    await repository.applyMovement({
+      account,
+      amount: 500,
+      operationType: "MONEY_OUT",
+      period,
+      financialRecordId,
+    })
+
+    const document = await db
+      .collection("availability_accounts_master")
+      .findOne({
+        "availabilityAccount.availabilityAccountId": availabilityAccountId,
+      })
+
+    expect(document?.totalOutput).toBe(500)
+    expect(document?.appliedFinancialRecordIds).toEqual([financialRecordId])
+  })
+
+  it("preserves cost-center markers and currency separation during a rebuild", async () => {
+    const costCenterId = `${marker}-rebuild-center`
+    const brlFinancialRecordId = `${marker}-rebuild-brl-financial`
+    const usdFinancialRecordId = `${marker}-rebuild-usd-financial`
+    const date = new Date(Date.UTC(period.year, period.month - 1, 16))
+
+    await db.collection("financial_records").insertMany([
+      {
+        financialRecordId: brlFinancialRecordId,
+        churchId: marker,
+        amount: 500,
+        date,
+        type: ConceptType.PURCHASE,
+        status: FinancialRecordStatus.CLEARED,
+        costCenter: { costCenterId, name: "Rebuild center" },
+        availabilityAccount: { symbol: "R$" },
+        financialConcept: { affectsResult: true },
+      },
+      {
+        financialRecordId: usdFinancialRecordId,
+        churchId: marker,
+        amount: 100,
+        date,
+        type: ConceptType.PURCHASE,
+        status: FinancialRecordStatus.CLEARED,
+        costCenter: { costCenterId, name: "Rebuild center" },
+        availabilityAccount: { symbol: "$" },
+        financialConcept: { affectsResult: true },
+      },
+    ])
+
+    const repository = new (CostCenterMasterMongoRepository as any)()
+    await repository.rebuildCostCentersMaster({
+      churchId: marker,
+      year: period.year,
+      month: period.month,
+    })
+
+    const costCenter = CostCenter.fromPrimitives({
+      costCenterId,
+      churchId: marker,
+      name: "Rebuild center",
+    })
+    for (const [symbol, amount, financialRecordId] of [
+      ["R$", 500, brlFinancialRecordId],
+      ["$", 100, usdFinancialRecordId],
+    ] as const) {
+      await repository.applyMovement({
+        costCenter,
+        availabilityAccount: {
+          availabilityAccountId: `${marker}-${symbol}-account`,
+          accountName: `${symbol} account`,
+          accountType: AccountType.BANK,
+          symbol,
+        },
+        churchId: marker,
+        costCenterId,
+        amount,
+        period,
+        financialRecordId,
+      })
+    }
+
+    const documents = await db
+      .collection("cost_centers_master")
+      .find({ "costCenter.costCenterId": costCenterId })
+      .toArray()
+
+    expect(documents).toHaveLength(2)
+    expect(
+      documents.map((document) => ({
+        symbol: document.symbol,
+        total: document.total,
+        ids: document.appliedFinancialRecordIds,
+      }))
+    ).toEqual(
+      expect.arrayContaining([
+        {
+          symbol: "R$",
+          total: 500,
+          ids: [brlFinancialRecordId],
+        },
+        {
+          symbol: "$",
+          total: 100,
+          ids: [usdFinancialRecordId],
+        },
       ])
     )
   })

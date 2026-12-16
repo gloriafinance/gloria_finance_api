@@ -8,7 +8,7 @@ export interface IAvailabilityAccountRepository extends IRepository<Availability
   applyMovement(params: {
     availabilityAccountId: string
     churchId: string
-    financialRecordId: string
+    financialRecordId?: string
     amount: number
     operationType: TypeOperationMoney
   }): Promise<AvailabilityAccount | null>

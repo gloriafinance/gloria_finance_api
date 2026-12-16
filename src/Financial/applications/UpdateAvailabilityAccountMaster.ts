@@ -1,6 +1,5 @@
 import type { IAvailabilityAccountMasterRepository } from "../domain/interfaces"
-import { AvailabilityAccount, AvailabilityAccountMaster } from "../domain"
-import IdentifyAvailabilityAccountMaster from "./helpers/MasterBalanceIdentifier"
+import { AvailabilityAccount } from "../domain"
 import { Logger } from "@/Shared/adapter"
 
 export class UpdateAvailabilityAccountMaster {
@@ -19,41 +18,15 @@ export class UpdateAvailabilityAccountMaster {
   ) {
     this.logger.info(`UpdateAvailabilityAccountMaster`, account)
 
-    if (financialRecordId && period) {
-      await this.availabilityAccountMasterRepository.applyMovement({
-        account,
-        amount: Number(amount),
-        operationType,
-        period,
-        financialRecordId,
-      })
-      return
-    }
-
-    const identifyAvailabilityAccountMaster = IdentifyAvailabilityAccountMaster(
-      account.getAvailabilityAccountId(),
-      period
-    )
-
-    this.logger.info(
-      `Search AvailabilityAccountMaster ${identifyAvailabilityAccountMaster}`
-    )
-
-    let accountMaster = await this.availabilityAccountMasterRepository.one({
-      availabilityAccountMasterId: identifyAvailabilityAccountMaster,
+    const now = new Date()
+    await this.availabilityAccountMasterRepository.applyMovement({
+      account,
+      amount: Number(amount),
+      operationType,
+      period: period ?? { year: now.getFullYear(), month: now.getMonth() + 1 },
+      financialRecordId,
     })
 
-    if (!accountMaster) {
-      this.logger.info(
-        `AvailabilityAccountMaster ${identifyAvailabilityAccountMaster} not found`
-      )
-      accountMaster = AvailabilityAccountMaster.create(account)
-    }
-
-    accountMaster.updateMaster(Number(amount), operationType)
-
-    await this.availabilityAccountMasterRepository.upsert(accountMaster)
-
-    this.logger.info(`UpdateAvailabilityAccountMaster finish`, accountMaster)
+    this.logger.info(`UpdateAvailabilityAccountMaster finish`, account)
   }
 }

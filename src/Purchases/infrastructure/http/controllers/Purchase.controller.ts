@@ -80,7 +80,8 @@ export class PurchaseController {
         AvailabilityAccountMongoRepository.getInstance(),
         FinancialConfigurationMongoRepository.getInstance(),
         FinancialConceptMongoRepository.getInstance(),
-        QueueService.getInstance()
+        QueueService.getInstance(),
+        StorageProviderService.getInstance()
       ).execute(request)
 
       res.status(HttpStatus.CREATED).send({ message: "Purchase recorded" })

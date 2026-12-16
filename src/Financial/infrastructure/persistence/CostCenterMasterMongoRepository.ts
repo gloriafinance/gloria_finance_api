@@ -1,5 +1,6 @@
 import {
   MongoClientFactory,
+  MongoTransaction,
   MongoRepository,
 } from "@abejarano/ts-mongodb-criteria"
 import {
@@ -12,6 +13,7 @@ import {
 import MasterBalanceIdentifier from "@/Financial/applications/helpers/MasterBalanceIdentifier"
 import type { ICostCenterMasterRepository } from "../../domain/interfaces"
 import { Logger } from "@/Shared/adapter"
+import { DatabaseTransaction } from "@/Shared/adapter"
 import { Collection } from "mongodb"
 
 export class CostCenterMasterMongoRepository
@@ -46,14 +48,14 @@ export class CostCenterMasterMongoRepository
     amount: number
     operation?: "add" | "subtract"
     period: { year: number; month: number }
-    financialRecordId: string
+    financialRecordId?: string
   }): Promise<void> {
     const collection = await this.collection()
     const costCenterMasterId = `${MasterBalanceIdentifier(
       params.costCenterId,
       params.period
     )}-${params.availabilityAccount.symbol}`
-    const update = {
+    const update: Record<string, unknown> = {
       $setOnInsert: {
         costCenterMasterId,
         churchId: params.churchId,
@@ -72,11 +74,17 @@ export class CostCenterMasterMongoRepository
             : Number(params.amount),
       },
       $set: { lastMove: new Date() },
-      $addToSet: { appliedFinancialRecordIds: params.financialRecordId },
+    }
+    if (params.financialRecordId) {
+      update.$addToSet = {
+        appliedFinancialRecordIds: params.financialRecordId,
+      }
     }
     const filter = {
       costCenterMasterId,
-      appliedFinancialRecordIds: { $ne: params.financialRecordId },
+      ...(params.financialRecordId
+        ? { appliedFinancialRecordIds: { $ne: params.financialRecordId } }
+        : {}),
     }
 
     try {
@@ -178,6 +186,7 @@ export class CostCenterMasterMongoRepository
             ],
           },
           costCenter: { $exists: true },
+          "availabilityAccount.symbol": { $exists: true },
           $or: [
             { "financialConcept.affectsResult": true },
             { "financialConcept.affectsBalance": true }, // inclui movimentos patrimoniais/balance
@@ -189,14 +198,17 @@ export class CostCenterMasterMongoRepository
         $project: {
           costCenter: "$costCenter",
           costCenterId: "$costCenter.costCenterId",
+          symbol: "$availabilityAccount.symbol",
           amount: { $abs: "$amount" },
           date: "$date",
+          financialRecordId: 1,
         },
       },
       {
         $group: {
-          _id: "$costCenterId",
+          _id: { costCenterId: "$costCenterId", symbol: "$symbol" },
           costCenter: { $first: "$costCenter" },
+          appliedFinancialRecordIds: { $addToSet: "$financialRecordId" },
           total: { $sum: "$amount" },
           lastMove: { $max: "$date" },
         },
@@ -204,61 +216,62 @@ export class CostCenterMasterMongoRepository
       {
         $project: {
           _id: 0,
-          costCenterId: "$_id",
+          costCenterId: "$_id.costCenterId",
+          symbol: "$_id.symbol",
           costCenter: 1,
           total: 1,
           lastMove: 1,
+          appliedFinancialRecordIds: {
+            $filter: {
+              input: "$appliedFinancialRecordIds",
+              as: "financialRecordId",
+              cond: { $ne: ["$$financialRecordId", null] },
+            },
+          },
         },
       },
     ]
 
-    const aggregated = await financialRecordsCollection
-      .aggregate(pipeline)
-      .toArray()
+    await DatabaseTransaction.run(async (transaction) => {
+      const session = MongoTransaction.sessionFor(transaction)
+      const aggregated = await financialRecordsCollection
+        .aggregate(pipeline, { session })
+        .toArray()
 
-    if (!aggregated.length) {
-      this.logger.info(
-        `No cost centers found to rebuild for churchId=${churchId}, year=${year}, month=${month}`
-      )
-      return
-    }
+      if (!aggregated.length) {
+        this.logger.info(
+          `No cost centers found to rebuild for churchId=${churchId}, year=${year}, month=${month}`
+        )
+        return
+      }
 
-    // 2) Escribir en cost_centers_master
-    const masterCollection = await this.collection()
+      const masterCollection = await this.collection()
+      const deleteFilter: any = { churchId, month, year }
+      await masterCollection.deleteMany(deleteFilter, { session })
 
-    const deleteFilter: any = {
-      churchId,
-      month,
-      year,
-    }
-
-    await masterCollection.deleteMany(deleteFilter)
-
-    const docsToInsert = aggregated.map((item) => {
-      const doc: any = {
+      const docsToInsert = aggregated.map((item) => ({
         churchId,
         costCenter: {
           costCenterName: item.costCenter.name,
           costCenterId: item.costCenter.costCenterId,
         },
-
-        costCenterMasterId: `${month ?? 0}-${year}-${item.costCenter.costCenterId}`,
+        costCenterMasterId: `${month ?? 0}-${year}-${item.costCenter.costCenterId}-${item.symbol}`,
         total: item.total ?? 0,
         lastMove: item.lastMove ?? new Date(),
+        symbol: item.symbol,
         month,
         year,
+        appliedFinancialRecordIds: item.appliedFinancialRecordIds ?? [],
+      }))
+
+      if (docsToInsert.length > 0) {
+        await masterCollection.insertMany(docsToInsert, { session })
       }
 
-      return doc
+      this.logger.info(
+        `Rebuilt cost_centers_master with ${docsToInsert.length} docs for churchId=${churchId}, year=${year}, month=${month}`
+      )
     })
-
-    if (docsToInsert.length > 0) {
-      await masterCollection.insertMany(docsToInsert)
-    }
-
-    this.logger.info(
-      `Rebuilt cost_centers_master with ${docsToInsert.length} docs for churchId=${churchId}, year=${year}, month=${month}`
-    )
   }
 
   async fetchCostCenters(filter: {

@@ -48,6 +48,12 @@ Cada efecto derivado del registro financiero recibe ese mismo
 - movimiento bancario: cuando existe, usa `financialRecordId` como identidad
   única durable en MongoDB.
 
+Las escrituras tradicionales y las de Assistance comparten los mismos métodos
+atómicos de movimiento. Las tradicionales omiten el marcador y aplican sólo
+`$inc`; las de Assistance condicionan la actualización por el marcador y usan
+`$addToSet` en la misma operación. Así se evita que un read-modify-write
+tradicional sobrescriba un incremento concurrente.
+
 Los trabajos secundarios también reciben `jobId` deterministas derivados del
 registro financiero y del destino (`availability-balance`, `cost-center-master`
 o `bank-movement`). Así, una ejecución repetida puede reintentar un secundario
@@ -94,6 +100,11 @@ falla explícitamente; no elimina ni combina datos históricos. Debe ejecutarse 
 el ambiente correspondiente antes de habilitar el flujo que dependa de esos
 índices.
 
+Los rebuilds leen los registros realizados del período, reconstruyen los
+marcadores disponibles en esa fuente y escriben el reemplazo dentro de una
+transacción Mongo existente. El rebuild de centros de costo agrupa por centro y
+símbolo para conservar la separación monetaria original.
+
 ## Transacciones y limitaciones reales
 
 La versión instalada de `@abejarano/ts-mongodb-criteria` expone
@@ -123,8 +134,11 @@ continúa fuera del alcance de este cambio.
 
 No se cambia el significado contable ni los importes. Los pagos recurrentes
 siguen usando su digest, su índice y su `jobId` existentes. Los registros
-financieros antiguos no se eliminan ni se reescriben, y los rebuilds existentes
-no fueron convertidos en backfills de marcadores. Se agregaron pruebas para
+financieros antiguos no se eliminan ni se reescriben. Los rebuilds existentes
+conservan los marcadores de los registros efectivamente incluidos en el período
+reconstruido y mantienen separados los centros de costo por moneda; esto no
+constituye un backfill masivo de documentos históricos fuera del período
+solicitado. Se agregaron pruebas para
 reintentos concurrentes, identidades distintas, aislamiento por iglesia,
 conflictos de huella, fallos después de persistir y reejecución de efectos.
 

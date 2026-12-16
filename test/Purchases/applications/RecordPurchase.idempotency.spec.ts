@@ -101,6 +101,9 @@ describe("RecordPurchase idempotency", () => {
       if (options?.jobId) jobs.set(options.jobId, data)
     }),
   } as unknown as jest.Mocked<IQueueService>
+  const storage = {
+    deleteFile: jest.fn().mockResolvedValue(undefined),
+  }
 
   beforeEach(() => {
     stored.clear()
@@ -114,7 +117,8 @@ describe("RecordPurchase idempotency", () => {
       availabilityAccountRepository,
       financialConfigurationRepository,
       financialConceptRepository,
-      queueService
+      queueService,
+      storage as any
     ).execute(input)
 
   it("keeps one purchase and one financial job for concurrent retries", async () => {
@@ -175,5 +179,14 @@ describe("RecordPurchase idempotency", () => {
     const [, financialRecord] = queueService.dispatch.mock.calls[0]!
     expect(financialRecord.purchasePersisted).toBe(true)
     expect(financialRecord.financialRecordId).toContain("urn:financialRecord:")
+  })
+
+  it("deletes a replacement voucher while preserving the persisted voucher", async () => {
+    await execute()
+
+    await execute(request({ invoice: "new-upload.pdf" }))
+
+    expect(storage.deleteFile).toHaveBeenCalledWith("new-upload.pdf")
+    expect([...stored.values()][0].getInvoiceFile()).toBe("invoice-1.pdf")
   })
 })

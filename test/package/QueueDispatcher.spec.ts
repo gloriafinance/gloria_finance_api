@@ -50,15 +50,13 @@ describe("QueueDispatcher", () => {
 
   it("requeues a completed primary job when recovery is requested", async () => {
     const dispatcher = new (QueueDispatcher as any)() as QueueDispatcher
-    const remove = jest.fn().mockResolvedValue(undefined)
-    const add = jest.fn().mockResolvedValue(undefined)
+    const retry = jest.fn().mockResolvedValue(undefined)
     ;(dispatcher as any).registry = {
       getQueue: () => ({
         getJob: jest.fn().mockResolvedValue({
           getState: jest.fn().mockResolvedValue("completed"),
-          remove,
+          retry,
         }),
-        add,
       }),
     }
 
@@ -68,10 +66,62 @@ describe("QueueDispatcher", () => {
       { jobId: "purchase-financial-purchase-abc", rerunCompleted: true }
     )
 
-    expect(remove).toHaveBeenCalledTimes(1)
-    expect(add).toHaveBeenCalledTimes(1)
-    expect(add.mock.calls[0]?.[2]).toMatchObject({
-      jobId: "purchase-financial-purchase-abc",
+    expect(retry).toHaveBeenCalledWith("completed")
+  })
+
+  it("treats a concurrent completed-job recovery as already recovered", async () => {
+    const dispatcher = new (QueueDispatcher as any)() as QueueDispatcher
+    let state = "completed"
+    const retry = jest.fn().mockImplementation(async () => {
+      if (state !== "completed") {
+        throw new Error("job is no longer completed")
+      }
+      state = "waiting"
     })
+    const job = {
+      getState: jest.fn().mockImplementation(async () => state),
+      retry,
+    }
+    ;(dispatcher as any).registry = {
+      getQueue: () => ({
+        getJob: jest.fn().mockResolvedValue(job),
+      }),
+    }
+
+    await Promise.all([
+      dispatcher.dispatchConfirmed(
+        QueueName.CreateFinancialRecordJob,
+        {},
+        { jobId: "purchase-financial-purchase-abc", rerunCompleted: true }
+      ),
+      dispatcher.dispatchConfirmed(
+        QueueName.CreateFinancialRecordJob,
+        {},
+        { jobId: "purchase-financial-purchase-abc", rerunCompleted: true }
+      ),
+    ])
+
+    expect(retry).toHaveBeenCalled()
+  })
+
+  it("treats a retry that completed concurrently as already recovered", async () => {
+    const dispatcher = new (QueueDispatcher as any)() as QueueDispatcher
+    const job = {
+      retry: jest.fn().mockRejectedValue(new Error("job state changed")),
+      getState: jest.fn().mockResolvedValue("completed"),
+    }
+    ;(dispatcher as any).registry = {
+      getQueue: () => ({
+        getJob: jest.fn().mockResolvedValue(job),
+      }),
+    }
+
+    await expect(
+      dispatcher.dispatchConfirmed(
+        QueueName.CreateFinancialRecordJob,
+        {},
+        { jobId: "purchase-financial-purchase-abc", rerunCompleted: true }
+      )
+    ).resolves.toBeUndefined()
   })
 })

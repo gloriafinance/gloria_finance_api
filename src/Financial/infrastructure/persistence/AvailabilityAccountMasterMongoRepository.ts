@@ -8,9 +8,11 @@ import {
 } from "../../domain"
 import {
   MongoClientFactory,
+  MongoTransaction,
   MongoRepository,
 } from "@abejarano/ts-mongodb-criteria"
 import { Logger } from "@/Shared/adapter"
+import { DatabaseTransaction } from "@/Shared/adapter"
 import { Collection } from "mongodb"
 import IdentifyAvailabilityAccountMaster from "@/Financial/applications/helpers/MasterBalanceIdentifier"
 
@@ -38,14 +40,14 @@ export class AvailabilityAccountMasterMongoRepository
     amount: number
     operationType: "MONEY_IN" | "MONEY_OUT"
     period: { year: number; month: number }
-    financialRecordId: string
+    financialRecordId?: string
   }): Promise<void> {
     const collection = await this.collection()
     const availabilityAccountMasterId = IdentifyAvailabilityAccountMaster(
       params.account.getAvailabilityAccountId(),
       params.period
     )
-    const update = {
+    const update: Record<string, unknown> = {
       $setOnInsert: {
         availabilityAccountMasterId,
         month: params.period.month,
@@ -64,11 +66,17 @@ export class AvailabilityAccountMasterMongoRepository
           params.operationType === "MONEY_OUT" ? Number(params.amount) : 0,
       },
       $set: { updatedAt: new Date() },
-      $addToSet: { appliedFinancialRecordIds: params.financialRecordId },
+    }
+    if (params.financialRecordId) {
+      update.$addToSet = {
+        appliedFinancialRecordIds: params.financialRecordId,
+      }
     }
     const filter = {
       availabilityAccountMasterId,
-      appliedFinancialRecordIds: { $ne: params.financialRecordId },
+      ...(params.financialRecordId
+        ? { appliedFinancialRecordIds: { $ne: params.financialRecordId } }
+        : {}),
     }
 
     try {
@@ -199,11 +207,20 @@ export class AvailabilityAccountMasterMongoRepository
           date: { $gte: startDate, $lt: endDate },
           availabilityAccount: { $exists: true },
           "financialConcept.affectsCashFlow": true,
+          type: {
+            $in: [
+              ConceptType.INCOME,
+              ConceptType.OUTGO,
+              ConceptType.PURCHASE,
+              ConceptType.REVERSAL,
+            ],
+          },
         },
       },
       {
         $project: {
           availabilityAccount: "$availabilityAccount",
+          financialRecordId: 1,
           type: "$type",
           absAmount: { $abs: "$amount" },
         },
@@ -212,6 +229,7 @@ export class AvailabilityAccountMasterMongoRepository
         $group: {
           _id: "$availabilityAccount.availabilityAccountId",
           availabilityAccount: { $first: "$availabilityAccount" },
+          appliedFinancialRecordIds: { $addToSet: "$financialRecordId" },
 
           income: {
             $sum: {
@@ -247,57 +265,57 @@ export class AvailabilityAccountMasterMongoRepository
           availabilityAccountId: "$availabilityAccount.availabilityAccountId",
           totalInput: { $subtract: ["$income", "$reversal"] },
           totalOutput: 1,
+          appliedFinancialRecordIds: {
+            $filter: {
+              input: "$appliedFinancialRecordIds",
+              as: "financialRecordId",
+              cond: { $ne: ["$$financialRecordId", null] },
+            },
+          },
         },
       },
     ]
 
-    const aggregated = await financialRecordsCollection
-      .aggregate(pipeline)
-      .toArray()
+    await DatabaseTransaction.run(async (transaction) => {
+      const session = MongoTransaction.sessionFor(transaction)
+      const aggregated = await financialRecordsCollection
+        .aggregate(pipeline, { session })
+        .toArray()
 
-    if (!aggregated.length) {
-      this.logger.info(
-        `No availability accounts found to rebuild for churchId=${churchId}, year=${year}, month=${month}`
-      )
-      return
-    }
+      if (!aggregated.length) {
+        this.logger.info(
+          `No availability accounts found to rebuild for churchId=${churchId}, year=${year}, month=${month}`
+        )
+        return
+      }
 
-    // 2) Escribir en availability_accounts_master
-    const masterCollection = await this.collection()
+      const masterCollection = await this.collection()
+      const deleteFilter: any = { churchId, year }
+      if (month !== undefined) {
+        deleteFilter.month = month
+      }
 
-    const deleteFilter: any = {
-      churchId,
-      year,
-    }
-    if (month !== undefined) {
-      deleteFilter.month = month
-    }
+      await masterCollection.deleteMany(deleteFilter, { session })
 
-    await masterCollection.deleteMany(deleteFilter)
-
-    const docsToInsert = aggregated.map((item) => {
-      const masterId = `${month ?? 0}-${year}-${item.availabilityAccountId}`
-
-      const doc: any = {
-        availabilityAccountMasterId: masterId,
+      const docsToInsert = aggregated.map((item) => ({
+        availabilityAccountMasterId: `${month ?? 0}-${year}-${item.availabilityAccountId}`,
         availabilityAccount: item.availabilityAccount,
         churchId,
         month,
         year,
         totalInput: item.totalInput ?? 0,
         totalOutput: item.totalOutput ?? 0,
+        appliedFinancialRecordIds: item.appliedFinancialRecordIds ?? [],
+      }))
+
+      if (docsToInsert.length > 0) {
+        await masterCollection.insertMany(docsToInsert, { session })
       }
 
-      return doc
+      this.logger.info(
+        `Rebuilt availability_accounts_master with ${docsToInsert.length} docs for churchId=${churchId}, year=${year}, month=${month}`
+      )
     })
-
-    if (docsToInsert.length > 0) {
-      await masterCollection.insertMany(docsToInsert)
-    }
-
-    this.logger.info(
-      `Rebuilt availability_accounts_master with ${docsToInsert.length} docs for churchId=${churchId}, year=${year}, month=${month}`
-    )
   }
 
   async fetchAvailableAccounts(filter: {

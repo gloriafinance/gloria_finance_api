@@ -10,7 +10,7 @@ export interface IAvailabilityAccountMasterRepository extends IRepository<Availa
     amount: number
     operationType: "MONEY_IN" | "MONEY_OUT"
     period: { year: number; month: number }
-    financialRecordId: string
+    financialRecordId?: string
   }): Promise<void>
   search(
     churchId: string,

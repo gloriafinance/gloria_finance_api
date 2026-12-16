@@ -14,7 +14,7 @@ export interface ICostCenterMasterRepository {
     amount: number
     operation?: "add" | "subtract"
     period: { year: number; month: number }
-    financialRecordId: string
+    financialRecordId?: string
   }): Promise<void>
   findById(costCenterMasterId: string): Promise<CostCenterMaster | undefined>
 

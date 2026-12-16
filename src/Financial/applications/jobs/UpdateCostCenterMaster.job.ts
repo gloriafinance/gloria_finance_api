@@ -1,11 +1,8 @@
-import type {
-  ICostCenterMasterRepository,
-  IFinancialConfigurationRepository,
-} from "../../domain/interfaces"
+import type { IFinancialConfigurationRepository } from "@/FinanceConfig/domain"
+import type { ICostCenterMasterRepository } from "../../domain/interfaces"
 
-import { CostCenter, CostCenterMaster } from "../../domain"
-import MasterBalanceIdentifier from "../helpers/MasterBalanceIdentifier"
-import type { IJob } from "@/Shared/domain"
+import { CostCenter } from "../../domain"
+import type { IJob } from "@/package/queue/domain"
 import { Logger } from "@/Shared/adapter"
 
 export type UpdateCostCenterMasterJobRequest = {
@@ -48,41 +45,26 @@ export class UpdateCostCenterMasterJob implements IJob {
         churchId
       ))!
 
-    if (args.financialRecordId && args.period) {
-      await this.costCenterMasterRepository.applyMovement({
-        costCenter,
-        availabilityAccount,
-        churchId,
-        costCenterId,
-        amount,
-        operation,
-        period: args.period,
-        financialRecordId: args.financialRecordId,
-      })
-      return
-    }
-
-    const identify = `${MasterBalanceIdentifier(costCenterId)}-${availabilityAccount.symbol}`
-
-    let costCenterMaster =
-      await this.costCenterMasterRepository.findById(identify)
-
-    if (!costCenterMaster) {
-      costCenterMaster = CostCenterMaster.create(
-        costCenter,
-        availabilityAccount.symbol
-      )
-    }
-
-    costCenterMaster.updateMaster(amount, operation)
-
-    await this.costCenterMasterRepository.upsert(costCenterMaster)
+    await this.costCenterMasterRepository.applyMovement({
+      costCenter,
+      availabilityAccount,
+      churchId,
+      costCenterId,
+      amount,
+      operation,
+      period: args.period ?? {
+        year: new Date().getFullYear(),
+        month: new Date().getMonth() + 1,
+      },
+      financialRecordId: args.financialRecordId,
+    })
 
     this.logger.info(`UpdateCostCenterMaster finish`, {
       jobName: UpdateCostCenterMasterJob.name,
       churchId,
       costCenterId,
-      balance: costCenterMaster?.toPrimitives?.(),
+      amount,
+      operation,
     })
   }
 }

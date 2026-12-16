@@ -2,6 +2,7 @@ import type { IPurchaseRepository } from "../domain/interfaces"
 import type { RecordPurchaseRequest } from "../domain/requests"
 
 import type { IQueueService } from "@/package/queue/domain"
+import type { IStorageService } from "@/Shared/domain"
 import { SearchAvailabilityAccount } from "@/FinanceConfig/applications"
 import type {
   IAvailabilityAccountRepository,
@@ -16,13 +17,15 @@ export class RecordPurchase extends BasePurchaseRecord {
     private readonly availabilityAccountRepository: IAvailabilityAccountRepository,
     financialConfigurationRepository: IFinancialConfigurationRepository,
     financialConcept: IFinancialConceptRepository,
-    queueService: IQueueService
+    queueService: IQueueService,
+    storage?: IStorageService
   ) {
     super(
       purchaseRepository,
       financialConfigurationRepository,
       queueService,
-      financialConcept
+      financialConcept,
+      storage
     )
   }
 
