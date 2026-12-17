@@ -1,5 +1,6 @@
 import { describe, expect, it, jest } from "bun:test"
 import { PDFDocument } from "pdf-lib"
+import sharp = require("sharp")
 import {
   MAX_ATTACHMENTS,
   MAX_ATTACHMENT_BYTES,
@@ -193,14 +194,16 @@ describe("TelegramReceiptStorage", () => {
   })
 
   it("rejects a JPEG truncated after a valid header", async () => {
-    const jpegWithOnlyHeader = Buffer.from(
-      JPEG_RECEIPT_BASE64,
-      "base64"
-    ).subarray(0, 20)
+    const completeJpeg = Buffer.from(JPEG_RECEIPT_BASE64, "base64")
+    const scanStart = completeJpeg.indexOf(Buffer.from([0xff, 0xda]))
+    const scanLength = completeJpeg.readUInt16BE(scanStart + 2)
+    const truncatedJpeg = completeJpeg.subarray(0, scanStart + 2 + scanLength)
+    const metadata = await sharp(truncatedJpeg).metadata()
+    expect(metadata).toMatchObject({ format: "jpeg", width: 1, height: 1 })
     const { service, uploadFile } = createFixture([
       {
         mimeType: "image/jpeg",
-        data: jpegWithOnlyHeader.toString("base64"),
+        data: truncatedJpeg.toString("base64"),
       },
     ])
 
@@ -253,19 +256,35 @@ describe("TelegramReceiptStorage", () => {
   })
 
   it("rejects a set of images over the accumulated pixel budget", async () => {
-    const imageData = Buffer.from(PNG_RECEIPT_BASE64, "base64")
-    const dimensionsPerImage = Math.floor(MAX_RECEIPT_PIXELS_TOTAL / 2) + 1
-    imageData.writeUInt32BE(dimensionsPerImage, 16)
-    imageData.writeUInt32BE(1, 20)
-    const downloads = [1, 2].map(() => ({
+    const width = 2500
+    const height = Math.floor(MAX_RECEIPT_PIXELS_TOTAL / 4 / width) + 1
+    const imageData = await sharp({
+      create: {
+        width,
+        height,
+        channels: 3,
+        background: { r: 255, g: 255, b: 255 },
+      },
+    })
+      .png()
+      .toBuffer()
+    const metadata = await sharp(imageData).metadata()
+    const pixelsPerImage = metadata.width! * metadata.height!
+    expect(metadata.format).toBe("png")
+    expect(pixelsPerImage).toBeLessThan(MAX_RECEIPT_PIXELS_PER_IMAGE)
+    expect(pixelsPerImage * 4).toBeGreaterThan(MAX_RECEIPT_PIXELS_TOTAL)
+
+    const downloads = Array.from({ length: 4 }, () => ({
       mimeType: "image/png",
       data: imageData.toString("base64"),
     }))
     const { service, uploadFile } = createFixture(downloads)
 
     await expect(
-      service.store([attachment("image/png", 1), attachment("image/png", 2)])
-    ).rejects.toThrow("pixel limit")
+      service.store(
+        Array.from({ length: 4 }, (_, index) => attachment("image/png", index))
+      )
+    ).rejects.toThrow("Telegram receipt images exceed the pixel limit")
     expect(uploadFile).not.toHaveBeenCalled()
   })
 
