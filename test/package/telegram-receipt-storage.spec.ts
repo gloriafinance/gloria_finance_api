@@ -1,12 +1,16 @@
 import { describe, expect, it, jest } from "bun:test"
 import { PDFDocument } from "pdf-lib"
-import { TelegramReceiptStorage } from "@/package/chatbot/services/TelegramReceiptStorage"
 import {
   MAX_ATTACHMENTS,
   MAX_ATTACHMENT_BYTES,
   MAX_TOTAL_ATTACHMENT_BYTES,
   type TelegramAttachment,
 } from "@/package/chatbot/types/TelegramFlow.type"
+import {
+  MAX_RECEIPT_PIXELS_PER_IMAGE,
+  MAX_RECEIPT_PIXELS_TOTAL,
+  TelegramReceiptStorage,
+} from "@/package/chatbot/services/TelegramReceiptStorage"
 import {
   JPEG_RECEIPT_BASE64,
   PNG_RECEIPT_BASE64,
@@ -39,15 +43,19 @@ describe("TelegramReceiptStorage", () => {
 
     const reference = await service.store([attachment("image/jpeg", 1)])
     const uploaded = uploadFile.mock.calls[0]![0]
-    const pdf = await PDFDocument.load(uploaded.data)
+    const pdf = await PDFDocument.load(await uploaded.arrayBuffer())
 
     expect(reference).toBe("2026/12/receipt.pdf")
+    expect(uploadFile).toHaveBeenCalledTimes(1)
+    expect("data" in uploaded).toBe(false)
+    expect(JSON.stringify(uploaded)).not.toContain("%PDF")
+    expect(uploaded.type).toBe("application/pdf")
     expect(pdf.getPageCount()).toBe(1)
     expect(pdf.getPage(0).getWidth()).toBe(1)
     expect(pdf.getPage(0).getHeight()).toBe(1)
     expect(uploaded).toMatchObject({
       name: "invoice.pdf",
-      mimetype: "application/pdf",
+      type: "application/pdf",
     })
   })
 
@@ -57,7 +65,9 @@ describe("TelegramReceiptStorage", () => {
     ])
 
     await service.store([attachment("image/png", 1)])
-    const pdf = await PDFDocument.load(uploadFile.mock.calls[0]![0].data)
+    const pdf = await PDFDocument.load(
+      await uploadFile.mock.calls[0]![0].arrayBuffer()
+    )
 
     expect(pdf.getPageCount()).toBe(1)
     expect(pdf.getPage(0).getWidth()).toBe(1)
@@ -74,7 +84,9 @@ describe("TelegramReceiptStorage", () => {
       attachment("image/png", 1),
       attachment("image/jpeg", 2),
     ])
-    const pdf = await PDFDocument.load(uploadFile.mock.calls[0]![0].data)
+    const pdf = await PDFDocument.load(
+      await uploadFile.mock.calls[0]![0].arrayBuffer()
+    )
 
     expect(pdf.getPageCount()).toBe(2)
     expect(pdf.getPageIndices()).toEqual([0, 1])
@@ -163,6 +175,97 @@ describe("TelegramReceiptStorage", () => {
     await expect(
       service.store([attachment("image/jpeg", 1)])
     ).rejects.toBeDefined()
+    expect(uploadFile).not.toHaveBeenCalled()
+  })
+
+  it("rejects a corrupt PNG without uploading a PDF", async () => {
+    const { service, uploadFile } = createFixture([
+      {
+        mimeType: "image/png",
+        data: Buffer.from("not a PNG").toString("base64"),
+      },
+    ])
+
+    await expect(
+      service.store([attachment("image/png", 1)])
+    ).rejects.toBeDefined()
+    expect(uploadFile).not.toHaveBeenCalled()
+  })
+
+  it("rejects a JPEG truncated after a valid header", async () => {
+    const jpegWithOnlyHeader = Buffer.from(
+      JPEG_RECEIPT_BASE64,
+      "base64"
+    ).subarray(0, 20)
+    const { service, uploadFile } = createFixture([
+      {
+        mimeType: "image/jpeg",
+        data: jpegWithOnlyHeader.toString("base64"),
+      },
+    ])
+
+    await expect(
+      service.store([attachment("image/jpeg", 1)])
+    ).rejects.toBeDefined()
+    expect(uploadFile).not.toHaveBeenCalled()
+  })
+
+  it("does not upload a partial PDF when the last image fails", async () => {
+    const { service, uploadFile } = createFixture([
+      { mimeType: "image/jpeg", data: JPEG_RECEIPT_BASE64 },
+      {
+        mimeType: "image/png",
+        data: Buffer.from("not a PNG").toString("base64"),
+      },
+    ])
+
+    await expect(
+      service.store([attachment("image/jpeg", 1), attachment("image/png", 2)])
+    ).rejects.toBeDefined()
+    expect(uploadFile).not.toHaveBeenCalled()
+  })
+
+  it("rejects an image whose real format differs from the declared MIME", async () => {
+    const { service, uploadFile } = createFixture([
+      { mimeType: "image/jpeg", data: PNG_RECEIPT_BASE64 },
+    ])
+
+    await expect(service.store([attachment("image/jpeg", 1)])).rejects.toThrow(
+      "does not match"
+    )
+    expect(uploadFile).not.toHaveBeenCalled()
+  })
+
+  it("rejects an image over the per-image pixel limit before decoding it", async () => {
+    const oversizedDimensions = Buffer.from(PNG_RECEIPT_BASE64, "base64")
+    oversizedDimensions.writeUInt32BE(MAX_RECEIPT_PIXELS_PER_IMAGE + 1, 16)
+    const { service, uploadFile } = createFixture([
+      {
+        mimeType: "image/png",
+        data: oversizedDimensions.toString("base64"),
+      },
+    ])
+
+    await expect(service.store([attachment("image/png", 1)])).rejects.toThrow(
+      "pixel limit"
+    )
+    expect(uploadFile).not.toHaveBeenCalled()
+  })
+
+  it("rejects a set of images over the accumulated pixel budget", async () => {
+    const imageData = Buffer.from(PNG_RECEIPT_BASE64, "base64")
+    const dimensionsPerImage = Math.floor(MAX_RECEIPT_PIXELS_TOTAL / 2) + 1
+    imageData.writeUInt32BE(dimensionsPerImage, 16)
+    imageData.writeUInt32BE(1, 20)
+    const downloads = [1, 2].map(() => ({
+      mimeType: "image/png",
+      data: imageData.toString("base64"),
+    }))
+    const { service, uploadFile } = createFixture(downloads)
+
+    await expect(
+      service.store([attachment("image/png", 1), attachment("image/png", 2)])
+    ).rejects.toThrow("pixel limit")
     expect(uploadFile).not.toHaveBeenCalled()
   })
 
