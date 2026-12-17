@@ -37,6 +37,10 @@ is an embedded additive field, so no migration or backfill is required:
 historical and manual documents without `items.total` remain valid and keep
 their existing behavior.
 
+The web frontend already sends and displays item totals. A historical frontend
+fallback may display zero when a read response omits `items.total`; this is
+documented as an independent observation and is not changed by this API PR.
+
 The `purchases.purchaseId` unique index is created by
 `20261216140000-add-purchase-id-unique-index.js`. The migration checks for
 historical duplicates first and aborts without deleting or merging documents.

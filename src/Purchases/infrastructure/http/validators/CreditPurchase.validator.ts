@@ -5,6 +5,7 @@ import type {
 } from "bun-platform-kit"
 import { Validator } from "node-input-validator"
 import { HttpStatus } from "@/Shared/domain"
+import { deserializePurchaseItemTotals } from "./PurchaseItemTotal.validator"
 
 const normalizeArrayField = (
   payload: Record<string, any>,
@@ -68,6 +69,12 @@ export default async (
     }
   }
 
+  const itemTotals = deserializePurchaseItemTotals(payload.items)
+  if (!itemTotals.valid) {
+    return res.status(HttpStatus.UNPROCESSABLE_ENTITY).send(itemTotals.errors)
+  }
+  payload.items = itemTotals.items
+
   if (!Array.isArray(payload.installments)) {
     const normalizedInstallments = normalizeArrayField(payload, "installments")
     if (normalizedInstallments.length) {
@@ -121,7 +128,7 @@ export default async (
     "items.*.quantity": "required|numeric",
     "items.*.price": "required|numeric",
     "items.*.name": "required|string",
-    "items.*.total": "sometimes|numeric|min:0",
+    "items.*.total": "sometimes|numeric",
 
     supplierId: "required|string",
     amountTotal: "sometimes|numeric",

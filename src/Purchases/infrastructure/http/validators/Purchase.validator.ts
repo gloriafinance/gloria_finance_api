@@ -6,6 +6,7 @@ import type {
   ServerRequest,
   ServerResponse,
 } from "bun-platform-kit"
+import { deserializePurchaseItemTotals } from "./PurchaseItemTotal.validator"
 
 export default async (
   req: ServerRequest,
@@ -32,6 +33,12 @@ export default async (
       }, [])
   }
 
+  const itemTotals = deserializePurchaseItemTotals(payload.items)
+  if (!itemTotals.valid) {
+    return res.status(HttpStatus.UNPROCESSABLE_ENTITY).send(itemTotals.errors)
+  }
+  payload.items = itemTotals.items
+
   const rule = {
     financialConceptId: "required|string",
     purchaseDate: "required|dateFormat:YYYY-MM-DD",
@@ -42,7 +49,7 @@ export default async (
     "items.*.quantity": "required|numeric",
     "items.*.price": "required|numeric",
     "items.*.name": "required|string",
-    "items.*.total": "sometimes|numeric|min:0",
+    "items.*.total": "sometimes|numeric",
     availabilityAccountId: "required|string",
   }
   const v = new Validator(payload, rule)

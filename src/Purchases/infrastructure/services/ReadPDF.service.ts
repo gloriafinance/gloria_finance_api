@@ -10,8 +10,12 @@ import type { PurchaseItem } from "@/Purchases/domain"
 
 const logger = Logger("ReadPDFService")
 
+export type ExtractedPurchaseItem = PurchaseItem & {
+  total: number
+}
+
 export type ExtractedPurchase = {
-  items: PurchaseItem[]
+  items: ExtractedPurchaseItem[]
 
   purchaseDate: Date
   total: number
