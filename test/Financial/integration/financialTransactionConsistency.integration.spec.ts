@@ -33,6 +33,7 @@ import { CreateInternalTransfer } from "@/Financial/applications/financeRecord/C
 import { ReverseInternalTransfer } from "@/Financial/applications/financeRecord/ReverseInternalTransfer"
 import { RecordPurchase } from "@/Purchases/applications/RecordPurchase"
 import { Purchase } from "@/Purchases/domain"
+import type { PurchaseItem } from "@/Purchases/domain"
 import { PayAccountPayable } from "@/AccountsPayable/applications/PayAccountPayable"
 import { PayAccountReceivable } from "@/AccountsReceivable/applications/PayAccountReceivable"
 import {
@@ -339,21 +340,26 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
   }
 
   function purchaseRequest(
-    overrides: { sessionId?: string; total?: number } = {}
+    overrides: {
+      sessionId?: string
+      total?: number
+      tax?: number
+      items?: PurchaseItem[]
+    } = {}
   ) {
     return {
       churchId: CHURCH_ID,
       financialConceptId: "concept-purchase",
       purchaseDate: new Date("2026-10-15T00:00:00.000Z"),
-      tax: 0,
+      tax: overrides.tax ?? 0,
       description: "Assistance purchase",
       invoice: "voucher-key",
-      items: [{ quantity: 1, price: 500, name: "Item" }],
+      items: overrides.items ?? [{ quantity: 1, price: 500, name: "Item" }],
       availabilityAccountId: "account-idempotent",
       costCenterId: COST_CENTER_ID,
       createdBy: "user-1",
       sessionId: overrides.sessionId ?? "assistance-session-1",
-      total: overrides.total ?? 500,
+      total: overrides.total === undefined ? 500 : overrides.total,
     }
   }
 
@@ -556,6 +562,66 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     expect(
       await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 })
     ).toMatchObject({ total: 500 })
+  })
+
+  it("preserves item net totals and uses the purchase total for finance", async () => {
+    await seedPurchaseConcept()
+    await seedAccount("account-idempotent", {
+      accountType: AccountType.BANK,
+      balance: 10000,
+      symbol: "R$",
+      bankId: BANK_ID,
+    })
+
+    const request = purchaseRequest({
+      total: 85.92,
+      tax: 7.5,
+      items: [{ name: "Produto", quantity: 48, price: 1.89, total: 85.92 }],
+    })
+    const purchase = await createPurchaseUseCase().execute(request)
+    const stored = await db.collection("purchases").findOne({
+      purchaseId: purchase.getPurchaseId(),
+    })
+    const financialRecord = await db.collection("financial_records").findOne({
+      "reference.entityId": purchase.getPurchaseId(),
+    })
+
+    expect(stored?.items).toEqual([
+      { name: "Produto", quantity: 48, price: 1.89, total: 85.92 },
+    ])
+    expect(financialRecord?.amount).toBe(85.92)
+    expect(financialRecord?.amount).not.toBe(85.92 + 7.5)
+  })
+
+  it("makes a changed item net total conflict with the same Assistance identity", async () => {
+    await seedPurchaseConcept()
+    await seedAccount("account-idempotent", {
+      accountType: AccountType.BANK,
+      balance: 10000,
+      symbol: "R$",
+      bankId: BANK_ID,
+    })
+
+    const request = purchaseRequest({
+      total: 85.92,
+      items: [{ name: "Produto", quantity: 48, price: 1.89, total: 85.92 }],
+    })
+    const useCase = createPurchaseUseCase()
+    const first = await useCase.execute(request)
+    const retry = await useCase.execute({
+      ...request,
+      items: [{ name: "Produto", quantity: 48, price: 1.89, total: 85.92 }],
+    })
+
+    expect(retry.getPurchaseId()).toBe(first.getPurchaseId())
+    await expect(
+      useCase.execute({
+        ...request,
+        items: [{ name: "Produto", quantity: 48, price: 1.89, total: 85.93 }],
+      })
+    ).rejects.toThrow("Purchase operation identity")
+    expect(await db.collection("purchases").countDocuments()).toBe(1)
+    expect(await db.collection("financial_records").countDocuments()).toBe(1)
   })
 
   it("rejects a retry while the linked financial record is void", async () => {

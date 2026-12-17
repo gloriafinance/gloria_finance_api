@@ -6,16 +6,16 @@ import { tmpdir } from "node:os"
 import type { BunMultipartFile } from "bun-platform-kit"
 import { Logger } from "@/Shared/adapter/CustomLogger"
 import { GenericException } from "@/Shared/domain"
+import type { PurchaseItem } from "@/Purchases/domain"
 
 const logger = Logger("ReadPDFService")
 
+export type ExtractedPurchaseItem = PurchaseItem & {
+  total: number
+}
+
 export type ExtractedPurchase = {
-  items: Array<{
-    quantity: number
-    price: number
-    total: number
-    name: string
-  }>
+  items: ExtractedPurchaseItem[]
 
   purchaseDate: Date
   total: number
