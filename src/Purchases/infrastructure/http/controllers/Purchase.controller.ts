@@ -26,12 +26,7 @@ import {
 } from "@/AccountsPayable/infrastructure/persistence"
 import { FinancialMonthValidator } from "@/ConsolidatedFinancial/applications"
 import { FinancialYearMongoRepository } from "@/ConsolidatedFinancial/infrastructure"
-import {
-  FinancialConceptMongoRepository,
-  FinancialConfigurationMongoRepository,
-} from "@/FinanceConfig/infrastructure/presistence"
-import { AvailabilityAccountMongoRepository } from "@/Financial/infrastructure/persistence"
-import { createCreateFinancialRecord } from "@/Financial/infrastructure/factories/FinancialRecordUseCaseFactory"
+import { FinancialConfigurationMongoRepository } from "@/FinanceConfig/infrastructure/presistence"
 import CreditPurchaseValidator from "@/Purchases/infrastructure/http/validators/CreditPurchase.validator.ts"
 import { mergePdfFilesService } from "@/Purchases/infrastructure/services/MergePdfFiles.service.ts"
 import { readPurchaseFromPdfs } from "@/Purchases/infrastructure/services/ReadPDF.service.ts"
@@ -43,15 +38,11 @@ import {
   StorageProviderService,
 } from "@/Shared/infrastructure"
 import domainResponse from "../../../../Shared/helpers/domainResponse"
-import {
-  RecordPurchase,
-  RegisterCreditPurchases,
-  SearchPurchase,
-} from "../../../applications"
+import { RegisterCreditPurchases, SearchPurchase } from "../../../applications"
 import { PurchaseMongoRepository } from "../../persistence/PurchaseMongoRepository"
 import PurchasePaginateDto from "../dto/PurchasePaginate.dto"
 import PurchaseValidator from "../validators/Purchase.validator"
-import { FinanceRecordMongoRepository } from "@/Financial/infrastructure/persistence/FinanceRecordMongoRepository"
+import { createRecordPurchase } from "@/Purchases/infrastructure/factories/PurchaseUseCaseFactory"
 
 type RecordPurchasePayload = Omit<
   RecordPurchaseRequest,
@@ -77,14 +68,7 @@ export class PurchaseController {
       this.rejectSessionId(body)
       request = await this.preparePayload(body, req)
 
-      await new RecordPurchase(
-        PurchaseMongoRepository.getInstance(),
-        AvailabilityAccountMongoRepository.getInstance(),
-        FinancialConfigurationMongoRepository.getInstance(),
-        FinancialConceptMongoRepository.getInstance(),
-        createCreateFinancialRecord(),
-        FinanceRecordMongoRepository.getInstance()
-      ).execute(request)
+      await createRecordPurchase().execute(request)
 
       res.status(HttpStatus.CREATED).send({ message: "Purchase recorded" })
     } catch (e) {

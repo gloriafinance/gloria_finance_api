@@ -61,6 +61,10 @@ type FlowText = ReturnType<typeof telegramFlowText>
 export class TelegramFlowService {
   private readonly logger = Logger(TelegramFlowService.name)
   private readonly renderer: TelegramFlowRenderer
+  private readonly dispatchPurchaseRegistration: (
+    operation: TelegramPendingOperation,
+    lang: string
+  ) => Promise<void>
 
   constructor(
     private readonly sessions: TelegramSessionStore,
@@ -69,8 +73,14 @@ export class TelegramFlowService {
     private readonly catalogs: TelegramFinancialCatalogs,
     private readonly bot: TelegramFlowBot,
     private readonly dispatch: (session: TelegramSession) => Promise<void>,
-    private readonly pendingOperations: TelegramPendingOperationStore = TelegramPendingOperationService.getInstance()
+    private readonly pendingOperations: TelegramPendingOperationStore = TelegramPendingOperationService.getInstance(),
+    dispatchPurchaseRegistration?: (
+      operation: TelegramPendingOperation,
+      lang: string
+    ) => Promise<void>
   ) {
+    this.dispatchPurchaseRegistration =
+      dispatchPurchaseRegistration ?? (async () => undefined)
     this.renderer = new TelegramFlowRenderer(bot)
   }
 
@@ -570,6 +580,7 @@ export class TelegramFlowService {
     lang: string
   ): Promise<void> {
     const text = telegramFlowText(lang)
+    let operationToDispatch: TelegramPendingOperation | undefined
     try {
       await this.pendingOperations.run(sessionId, async (pending, save) => {
         if (!pending) {
@@ -650,10 +661,7 @@ export class TelegramFlowService {
               .editMessageReplyMarkup(actor.chatId, event.messageId, [])
               .catch(() => undefined)
           }
-          await this.bot.sendTelegramMessage(
-            actor.chatId,
-            text.conceptSelected(pending.selectedFinancialConcept?.name ?? "")
-          )
+          operationToDispatch = pending
           return
         }
 
@@ -793,6 +801,7 @@ export class TelegramFlowService {
         pending.status = "RESOLVED"
         pending.updatedAt = Date.now()
         await save(pending)
+        operationToDispatch = pending
 
         this.logger.info("telegram.pending_operation.resolved", {
           sessionId,
@@ -806,13 +815,16 @@ export class TelegramFlowService {
             .editMessageReplyMarkup(actor.chatId, event.messageId, [])
             .catch(() => undefined)
         }
-
-        // 9. Notificar que la compra está preparada para su registro
+      })
+      if (operationToDispatch) {
+        await this.dispatchPurchaseRegistration(operationToDispatch, lang)
         await this.bot.sendTelegramMessage(
           actor.chatId,
-          text.conceptSelected(matchedActive.label)
+          text.conceptSelected(
+            operationToDispatch.selectedFinancialConcept?.name ?? ""
+          )
         )
-      })
+      }
     } catch (error) {
       this.logger.error("telegram.pending_operation.error", {
         sessionId,

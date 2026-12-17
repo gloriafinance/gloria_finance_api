@@ -1,25 +1,24 @@
 # Flujo de compras por Telegram — diagramas
 
 > Diagrama de proceso del flujo de **compras** implementado en
-> `src/package/chatbot`, desde el mensaje del usuario hasta el envío a
-> Glória Assistance. No se crea ningún asiento financiero: el resultado queda
-> en caché para un consumidor futuro.
+> `src/package/chatbot`, desde el mensaje del usuario hasta el registro
+> financiero confirmado por `RecordPurchase`.
 
 ## Actores y componentes
 
-| Componente | Rol | Código |
-|---|---|---|
-| Telegram | Canal privado del usuario vinculado | API externa |
-| `TelegramController` | Webhook `/webhooks/telegram`; valida el secret y normaliza el update | `src/Webhook/infrastructure/http/controllers/Telegram.controller.ts` |
-| `TelegramFlowService` | Máquina de estados de la conversación | `src/package/chatbot/services/TelegramFlow.service.ts` |
-| `TelegramSessionService` | Lock, deduplicación por `updateId` y sesión en Redis | `src/package/chatbot/services/TelegramSession.service.ts` |
-| `FinancialTools` | Catálogos de centros de costo, cuentas y conceptos | `src/package/chatbot/services/chatbot/FinancialTools.ts` |
-| MongoDB | Usuarios, iglesia, catálogos financieros | Repositorios existentes |
-| BullMQ | Cola `TelegramAssistanceJob` | `src/package/chatbot/services/TelegramFlow.factory.ts` |
-| `TelegramAssistanceJob` | Valida la sesión y prepara la petición | `src/package/chatbot/jobs/TelegramAssistance.job.ts` |
-| `TelegramChatBotService` | Envía mensajes y descarga adjuntos | `src/package/chatbot/services/ChatBot.service.ts` |
-| `GCPAuthService` | ID token de Google vía ADC, cacheado 50 min | `src/package/gcp/infrastructure/GCPAuth.service.ts` |
-| Glória Assistance | Extracción de la factura (contrato v2) | Servicio externo |
+| Componente               | Rol                                                                  | Código                                                               |
+| ------------------------ | -------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| Telegram                 | Canal privado del usuario vinculado                                  | API externa                                                          |
+| `TelegramController`     | Webhook `/webhooks/telegram`; valida el secret y normaliza el update | `src/Webhook/infrastructure/http/controllers/Telegram.controller.ts` |
+| `TelegramFlowService`    | Máquina de estados de la conversación                                | `src/package/chatbot/services/TelegramFlow.service.ts`               |
+| `TelegramSessionService` | Lock, deduplicación por `updateId` y sesión en Redis                 | `src/package/chatbot/services/TelegramSession.service.ts`            |
+| `FinancialTools`         | Catálogos de centros de costo, cuentas y conceptos                   | `src/package/chatbot/services/chatbot/FinancialTools.ts`             |
+| MongoDB                  | Usuarios, iglesia, catálogos financieros                             | Repositorios existentes                                              |
+| BullMQ                   | Cola `TelegramAssistanceJob`                                         | `src/package/chatbot/services/TelegramFlow.factory.ts`               |
+| `TelegramAssistanceJob`  | Valida la sesión y prepara la petición                               | `src/package/chatbot/jobs/TelegramAssistance.job.ts`                 |
+| `TelegramChatBotService` | Envía mensajes y descarga adjuntos                                   | `src/package/chatbot/services/ChatBot.service.ts`                    |
+| `GCPAuthService`         | ID token de Google vía ADC, cacheado 50 min                          | `src/package/gcp/infrastructure/GCPAuth.service.ts`                  |
+| Glória Assistance        | Extracción de la factura (contrato v2)                               | Servicio externo                                                     |
 
 ---
 
@@ -106,9 +105,61 @@ sequenceDiagram
     JOB->>AS: POST /v1/extractions (Bearer + Idempotency-Key)
     AS-->>JOB: respuesta v2 (status, purchase, issues)
     JOB->>RD: cachea el resultado 48 h
-    JOB-->>TG: "Datos preparados por Glória Assistance"
-    TG-->>U: resultado (sin asiento financiero)
+    alt VALID + MATCHED
+        JOB->>JOB: revalida contexto y catálogos
+        JOB->>DB: valida mes financiero UTC
+        JOB->>CB: almacena comprobante PDF
+        JOB->>DB: ejecuta RecordPurchase
+        DB-->>JOB: compra y movimiento confirmados
+        JOB->>RD: guarda registro REGISTERED
+        JOB-->>TG: confirmación definitiva
+    else VALID + UNDEFINED/ERROR
+        JOB-->>TG: solicita selección manual de concepto
+        TG-->>U: conceptos compatibles
+    else INVALID/INCOMPLETE/REVIEW_REQUIRED
+        JOB-->>TG: informa que no puede registrar
+    end
+    TG-->>U: resultado del procesamiento
 ```
+
+La respuesta de Assistance cacheada representa una **extracción completada**;
+no representa una compra registrada hasta que `RecordPurchase.execute()` termina
+con éxito y su transacción queda confirmada.
+
+## 1.1 Registro y selección manual
+
+`TelegramPurchaseRegistration` es el único coordinador de la integración. Usa
+`session.action` como autoridad y acepta únicamente `PURCHASE`. Antes de
+almacenar el comprobante y antes de ejecutar el caso de uso vuelve a validar el
+usuario, permiso `purchases:manage`, iglesia, concepto PURCHASE, centro de
+costo, cuenta de disponibilidad no perteneciente a inversión, moneda explícita,
+datos documentales y mes financiero UTC.
+
+Para `VALID + MATCHED` el job registra automáticamente. Para
+`VALID + UNDEFINED` o `VALID + ERROR`, la selección de concepto se persiste
+primero como `RESOLVED` y luego se encola la continuación en la misma cola
+`TelegramAssistanceJob`, con un `jobId` estable. La continuación reutiliza la
+respuesta cacheada y nunca vuelve a llamar a Assistance. Si falla el encolado,
+un callback repetido recupera la continuación; el lock Redis solo protege la
+persistencia de la selección.
+
+`INVALID`, `INCOMPLETE` y `REVIEW_REQUIRED` no generan compras.
+
+## 1.2 Idempotencia y recuperación
+
+La identidad lógica es `Purchase.deterministicPurchaseId(churchId, sessionId)`.
+Antes de subir un comprobante se consulta la compra existente. Si existe, se
+reutiliza su `invoice` y se vuelve a ejecutar `RecordPurchase` para comprobar la
+equivalencia completa; la existencia de una compra por sí sola no se considera
+suficiente. En una carrera, la referencia de la compra ganadora se reutiliza y
+se verifica de nuevo. Conflictos de importe, productos, concepto, cuenta o
+centro de costo se rechazan.
+
+Un archivo generado por el intento actual solo se elimina cuando se confirma
+que no quedó asociado a una compra persistida. Ante un resultado transaccional
+incierto o una compra confirmada no se elimina. Si falla únicamente la
+notificación posterior, el estado `REGISTERED` permite reintentar la entrega
+sin crear otra compra ni subir otro comprobante.
 
 ---
 
@@ -154,7 +205,11 @@ flowchart TD
     D -- sí --> E{"catálogos siguen activos?"}
     E -- no --> R1
     E -- sí --> F{"resultado en caché?"}
-    F -- sí --> OK1["Notifica generado<br/>termina"]
+    F -- sí --> CACHED{"registro en caché?"}
+    CACHED -- REGISTERED --> OK1["Reintenta confirmación<br/>sin registrar de nuevo"]
+    CACHED -- pendiente --> MANUAL{"selección RESOLVED?"}
+    MANUAL -- sí --> REG["Revalida y registra<br/>sin llamar a Assistance"]
+    MANUAL -- no --> OK2["Reutiliza extracción"]
     F -- no --> G{"país y locale soportados?"}
     G -- no --> R3["Notifica región no soportada"]
     G -- sí --> H{"conceptos PURCHASE<br/>entre 1 y 200?"}
@@ -165,7 +220,7 @@ flowchart TD
     I -- sí --> J["Descarga adjuntos<br/>1–10, ≤ 20 MiB"]
     J --> K["Token GCP + POST a Assistance"]
     K --> L["Cachea resultado 48 h"]
-    L --> OK2["Notifica datos preparados"]
+    L --> OK3["Registra automáticamente si VALID + MATCHED"]
     K -. error técnico .-> ERR
 ```
 
@@ -200,14 +255,14 @@ flowchart TD
 
 ## 5. Fallos y reintentos
 
-| Situación | Comportamiento |
-|---|---|
-| Redis ocupado (lock) | El webhook responde 500; Telegram reintenta el update |
-| Update repetido | Se ignora por `updateId` durante 48 h |
-| Permiso revocado, catálogo inactivo, región no soportada, sin conceptos o adjuntos fuera de límite | Se notifica al usuario y el job termina sin reintento |
-| Telegram o Assistance con error técnico | El job reintenta 3 veces con backoff exponencial de 5 s; al agotarse avisa del fallo final |
-| Resultado ya generado | Se reutiliza la caché y no se vuelve a llamar a Assistance |
-| Sesión sin terminar | TTL de 30 min; el usuario debe reiniciar la compra |
+| Situación                                                                                          | Comportamiento                                                                             |
+| -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Redis ocupado (lock)                                                                               | El webhook responde 500; Telegram reintenta el update                                      |
+| Update repetido                                                                                    | Se ignora por `updateId` durante 48 h                                                      |
+| Permiso revocado, catálogo inactivo, región no soportada, sin conceptos o adjuntos fuera de límite | Se notifica al usuario y el job termina sin reintento                                      |
+| Telegram o Assistance con error técnico                                                            | El job reintenta 3 veces con backoff exponencial de 5 s; al agotarse avisa del fallo final |
+| Resultado ya generado                                                                              | Se reutiliza la caché y no se vuelve a llamar a Assistance                                 |
+| Sesión sin terminar                                                                                | TTL de 30 min; el usuario debe reiniciar la compra                                         |
 
 ## Referencias
 

@@ -34,12 +34,28 @@ export type TelegramNotification = {
 export type TelegramAssistanceFailureCategory =
   "document" | "unavailable" | "timeout" | "internal"
 
+export type TelegramPurchaseRegistrationStatus = "REGISTERED" | "FAILED"
+
+export type TelegramPurchaseRegistrationState = {
+  status: TelegramPurchaseRegistrationStatus
+  category?:
+    | "document"
+    | "authorization"
+    | "catalog"
+    | "currency"
+    | "period"
+    | "conflict"
+    | "technical"
+  updatedAt: number
+}
+
 export type TelegramAssistanceSuccessState = {
   version: 4
   kind: "SUCCESS"
   result: GloriaAssistanceResponse
   financialConcepts: GloriaAssistanceFinancialConcept[]
   pendingOperation?: TelegramPendingOperation
+  registration?: TelegramPurchaseRegistrationState
   notification: TelegramNotification
 }
 
@@ -125,6 +141,10 @@ function parseSuccessState(
   const pendingOperation = isPendingOperation(value.pendingOperation)
     ? value.pendingOperation
     : undefined
+  const registration = isPurchaseRegistrationState(value.registration)
+    ? value.registration
+    : undefined
+  if (value.registration !== undefined && !registration) return undefined
   if (
     notification.deliveryType === "MANUAL_CONCEPT_PROMPT" &&
     !isPendingOperation(pendingOperation)
@@ -144,6 +164,7 @@ function parseSuccessState(
     result: value.result,
     financialConcepts,
     ...(pendingOperation !== undefined ? { pendingOperation } : {}),
+    ...(registration !== undefined ? { registration } : {}),
     notification,
   }
 }
@@ -302,6 +323,26 @@ function isFailureCategory(
     value === "unavailable" ||
     value === "timeout" ||
     value === "internal"
+  )
+}
+
+function isPurchaseRegistrationState(
+  value: unknown
+): value is TelegramPurchaseRegistrationState {
+  if (!isRecord(value)) return false
+  const category = value.category
+  return (
+    (value.status === "REGISTERED" || value.status === "FAILED") &&
+    (category === undefined ||
+      category === "document" ||
+      category === "authorization" ||
+      category === "catalog" ||
+      category === "currency" ||
+      category === "period" ||
+      category === "conflict" ||
+      category === "technical") &&
+    typeof value.updatedAt === "number" &&
+    Number.isFinite(value.updatedAt)
   )
 }
 

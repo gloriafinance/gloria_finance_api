@@ -150,6 +150,15 @@ function fixture(
       messages.push(payload.message)
       return { queued: false, confirmed: true }
     })
+  const purchaseRegistration = {
+    execute: jest.fn(async () => ({
+      purchase: {},
+      financialConceptName: "Compra operativa",
+      costCenterName: "Cost Center",
+      availabilityAccountName: "Account",
+      currencySymbol: "R$",
+    })),
+  }
 
   const deps = {
     bot: {
@@ -172,6 +181,7 @@ function fixture(
     cache: cache as unknown as Pick<Redis, "get" | "set">,
     isFinalAttempt,
     notify,
+    purchaseRegistration,
     pendingOperations: {
       get: getPendingOperation,
       create: createPendingOperation,
@@ -199,6 +209,7 @@ function fixture(
     sendOptions,
     sendTelegramMessage,
     notify,
+    purchaseRegistration,
   }
 }
 
@@ -230,9 +241,9 @@ describe("TelegramAssistanceJob", () => {
       172800
     )
     const message = f.messages.at(-1)!
-    expect(message).toContain("VALID")
-    expect(message).toContain("10.00 BRL")
-    expect(message).toContain("Compra operativa (MATCHED)")
+    expect(message).toContain("Compra registrada")
+    expect(message).toContain("R$ 10.00")
+    expect(message).toContain("Compra operativa")
   })
 
   it("reports the extraction status and issues to the user", async () => {
@@ -339,8 +350,8 @@ describe("TelegramAssistanceJob", () => {
       172800
     )
     const message = f.messages.at(-1)!
-    expect(message).toContain("VALID")
-    expect(message).toContain("Compra operativa (MATCHED)")
+    expect(message).toContain("Compra registrada")
+    expect(message).toContain("Compra operativa")
   })
 
   it("uses the historical catalog when the active concept was deactivated", async () => {
@@ -349,7 +360,7 @@ describe("TelegramAssistanceJob", () => {
     await f.job.handle(session())
 
     expect(f.generate).not.toHaveBeenCalled()
-    expect(f.messages.at(-1)).toContain("Compra operativa (MATCHED)")
+    expect(f.messages.at(-1)).toContain("Compra operativa")
   })
 
   it("rejects the operation when the permission was revoked", async () => {

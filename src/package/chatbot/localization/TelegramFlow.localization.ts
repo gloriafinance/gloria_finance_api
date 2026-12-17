@@ -66,6 +66,14 @@ const catalogs = {
       "Não foi possível identificar automaticamente o conceito financeiro. Selecione o conceito correspondente.",
     conceptSelected: (concept: string) =>
       `Conceito financeiro selecionado: ${concept}. A compra está preparada para seu registro. Nenhum lançamento foi registrado ainda.`,
+    registrationFailed:
+      "Não foi possível registrar a compra. Nenhum lançamento financeiro foi confirmado. Verifique os dados ou contate o suporte.",
+    registered: "✅ Compra registrada com sucesso",
+    registeredDate: "Data da compra:",
+    registeredAmount: "Importe:",
+    registeredConcept: "Conceito financeiro:",
+    registeredCostCenter: "Centro de custo:",
+    registeredAccount: "Conta de disponibilidade:",
   },
   es: {
     welcome: "Selecciona la operación deseada.",
@@ -131,6 +139,14 @@ const catalogs = {
       "No pude identificar automáticamente el concepto financiero. Selecciona el concepto correspondiente.",
     conceptSelected: (concept: string) =>
       `Concepto financiero seleccionado: ${concept}. La compra está preparada para su registro. Todavía no se ha registrado ningún movimiento.`,
+    registrationFailed:
+      "No se pudo registrar la compra. No se confirmó ningún movimiento financiero. Verifica los datos o contacta con soporte.",
+    registered: "✅ Compra registrada correctamente",
+    registeredDate: "Fecha de compra:",
+    registeredAmount: "Importe:",
+    registeredConcept: "Concepto financiero:",
+    registeredCostCenter: "Centro de costo:",
+    registeredAccount: "Cuenta de disponibilidad:",
   },
   en: {
     welcome: "Select an operation.",
@@ -196,6 +212,14 @@ const catalogs = {
       "Could not automatically identify the financial concept. Select the corresponding concept.",
     conceptSelected: (concept: string) =>
       `Financial concept selected: ${concept}. The purchase is ready to be recorded. No financial entry has been recorded yet.`,
+    registrationFailed:
+      "The purchase could not be recorded. No financial entry was confirmed. Check the data or contact support.",
+    registered: "✅ Purchase recorded successfully",
+    registeredDate: "Purchase date:",
+    registeredAmount: "Amount:",
+    registeredConcept: "Financial concept:",
+    registeredCostCenter: "Cost center:",
+    registeredAccount: "Availability account:",
   },
 }
 export const telegramFlowText = (lang: string) =>
@@ -340,4 +364,28 @@ export function telegramManualConceptSelectionMessage(
   lines.push(text.manualConceptPrompt)
 
   return lines.join("\n")
+}
+
+export function telegramPurchaseRegistered(
+  lang: string,
+  params: {
+    purchaseDate: string
+    total: string
+    currencySymbol: string
+    financialConceptName: string
+    costCenterName: string
+    availabilityAccountName: string
+  }
+): string {
+  const text = telegramFlowText(lang)
+  const formattedDate =
+    formatPurchaseDate(params.purchaseDate) ?? params.purchaseDate
+  return [
+    text.registered,
+    text.registeredDate + " " + formattedDate,
+    text.registeredAmount + " " + params.currencySymbol + " " + params.total,
+    text.registeredConcept + " " + params.financialConceptName,
+    text.registeredCostCenter + " " + params.costCenterName,
+    text.registeredAccount + " " + params.availabilityAccountName,
+  ].join("\n")
 }

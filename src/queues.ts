@@ -23,7 +23,10 @@ import { QueueService } from "@/package/queue/infrastructure/QueueService"
 import { TelegramNotificationJob } from "@/package/chatbot"
 import { TelegramAssistanceNotificationJob } from "@/package/chatbot/jobs/TelegramAssistanceNotification.job"
 import { TelegramAssistanceJob } from "@/package/chatbot/jobs/TelegramAssistance.job"
-import { TELEGRAM_ASSISTANCE_JOB } from "@/package/chatbot/services/TelegramFlow.factory"
+import {
+  buildTelegramPurchaseRegistration,
+  TELEGRAM_ASSISTANCE_JOB,
+} from "@/package/chatbot/services/TelegramFlow.factory"
 import { dispatchTelegramNotification } from "@/package/chatbot/services/TelegramNotificationDispatcher"
 
 export const Queues = (): IListQueue[] => [
@@ -68,7 +71,12 @@ export const Queues = (): IListQueue[] => [
   {
     name: TELEGRAM_ASSISTANCE_JOB,
     useClass: TelegramAssistanceJob,
-    inject: [{ notify: dispatchTelegramNotification }],
+    inject: [
+      {
+        notify: dispatchTelegramNotification,
+        purchaseRegistration: buildTelegramPurchaseRegistration(),
+      },
+    ],
   },
   {
     name: NotifyFCMJob.name,

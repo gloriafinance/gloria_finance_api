@@ -138,17 +138,26 @@ Respuesta JSON v2:
 `purchase` es `null` cuando no existe una compra compatible. `financialConcept` es
 opcional: `MATCHED` incluye el `financialConceptId` elegido por Assistance; `UNDEFINED`
 indica que no se pudo determinar un concepto; `ERROR` que la clasificación falló;
-`NOT_EVALUATED` que la extracción no está `VALID`. El mensaje final de Telegram muestra
-este estado y, si hay match, el nombre del concepto.
+`NOT_EVALUATED` que la extracción no está `VALID`. Una respuesta `VALID + MATCHED`
+continúa automáticamente con el registro; `VALID + UNDEFINED/ERROR` solicita una
+selección manual. Los estados documentales no válidos no crean compras.
 
-El job acepta la respuesta y la almacena durante 48 horas en
-`telegram:assistance:result:v2:<encoded churchId>:<encoded userId>:<sessionId>`.
-No confía ni ejecuta la extracción. Un consumidor futuro debe validar el DTO real de
-compra/registro financiero, resolver el `financialConceptId` de la compra dentro de la
-iglesia, validar el período y los permisos, almacenar los documentos de respaldo,
-confirmar y registrar la operación de forma idempotente. Assistance debe respetar
-`Idempotency-Key` para evitar generaciones repetidas cuando la red o Redis fallan después
-de una respuesta exitosa.
+El job valida y almacena la respuesta durante 48 horas en
+`telegram:assistance:result:v2:<encoded churchId>:<encoded userId>:<sessionId>` antes
+de iniciar cualquier registro. `TelegramPurchaseRegistration` reutiliza el contexto
+original, revalida usuario, permiso, iglesia, catálogos, moneda, datos documentales y
+mes financiero UTC, convierte explícitamente los decimales y construye el
+`RecordPurchaseRequest`. Solo `RecordPurchase` confirma la compra y el movimiento
+financiero.
+
+La identidad lógica es `Purchase.deterministicPurchaseId(churchId, sessionId)`. Antes
+de almacenar un nuevo PDF se consulta la compra existente y se reutiliza su `invoice`.
+Los reintentos y carreras vuelven a ejecutar `RecordPurchase` para validar compra y
+registro financiero, sin aceptar conflictos de contenido. Si la notificación falla
+después de una transacción confirmada, el estado cacheado `REGISTERED` permite
+reentregarla sin registrar ni almacenar nuevamente. Assistance debe respetar
+`Idempotency-Key` para evitar generaciones repetidas cuando la red o Redis fallan
+después de una respuesta exitosa.
 
 ### Despliegue coordinado
 
@@ -165,13 +174,12 @@ siete días para revisión. Se envía una notificación de fallo final de mejor 
 usuario vinculado autorizado.
 
 Los rechazos de contrato/datos (permiso revocado, catálogo inactivo, operación no
-disponible, región no soportada, sin conceptos de compra, adjuntos fuera de límite) se
-notifican al usuario y el job termina sin reintentos. Los fallos técnicos (Telegram,
-red o Assistance no disponible) se reintentan y, al agotarse, avisan del fallo final.
-
-La reconciliación manual de los jobs fallidos y el registro durable del asiento
-financiero quedan fuera de este flujo. No desplegar sin confirmar la retención de datos y
-el comportamiento de extremo a extremo.
+disponible, región no soportada, sin conceptos de compra, adjuntos fuera de límite,
+moneda incompatible, período cerrado o documento inválido) se notifican al usuario y
+terminan sin reintentos. Los fallos técnicos de Telegram, red, Assistance o del
+registro se reintentan; al agotarse se persiste un resultado terminal y se avisa del
+fallo final. La selección manual persiste `RESOLVED` antes de encolar la continuación;
+un callback repetido recupera un fallo de encolado sin llamar nuevamente a Assistance.
 
 ## Observabilidad
 
