@@ -346,9 +346,14 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
   }
 
   function createTelegramPurchaseRegistration() {
+    let uploadNumber = 0
     const receiptStorage = {
-      store: jest.fn(async () => "telegram/invoice.pdf"),
+      store: jest.fn(async () => {
+        uploadNumber += 1
+        return `telegram/invoice-${uploadNumber}.pdf`
+      }),
     }
+    const storage = { deleteFile: jest.fn(async () => undefined) }
     const user = {
       isActive: true,
       hasTelegramBotConnected: () => true,
@@ -369,11 +374,12 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       ),
       receiptStorage,
       recordPurchase: createPurchaseUseCase(),
-      storage: { deleteFile: jest.fn(async () => undefined) },
+      storage,
     }
     return {
       service: new TelegramPurchaseRegistration(dependencies),
       receiptStorage,
+      storage,
     }
   }
 
@@ -692,10 +698,36 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     expect(await db.collection("financial_records").countDocuments()).toBe(1)
     expect(await db.collection("movement_bank").countDocuments()).toBe(1)
     expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 914.08 })
-    expect(registration.receiptStorage.store).toHaveBeenCalled()
-    expect(await db.collection("purchases").findOne({})).toMatchObject({
-      invoice: "telegram/invoice.pdf",
-    })
+    const storedInvoices = await Promise.all(
+      registration.receiptStorage.store.mock.results.map(
+        (result) => result.value
+      )
+    )
+    const winner = await db.collection("purchases").findOne({})
+    const winnerInvoice = winner?.invoice
+    const deletedInvoices = registration.storage.deleteFile.mock.calls.map(
+      ([invoice]) => invoice
+    )
+
+    expect(registration.receiptStorage.store.mock.calls.length).toBeGreaterThan(
+      1
+    )
+    expect(new Set(storedInvoices).size).toBe(storedInvoices.length)
+    expect(winnerInvoice).toBeDefined()
+    expect(storedInvoices).toContain(winnerInvoice)
+    expect(deletedInvoices).not.toContain(winnerInvoice)
+    expect(
+      deletedInvoices.every((invoice) => storedInvoices.includes(invoice))
+    ).toBe(true)
+    expect(new Set(deletedInvoices).size).toBe(deletedInvoices.length)
+
+    const uploadsBeforeRetry =
+      registration.receiptStorage.store.mock.calls.length
+    await registration.service.execute(input)
+    expect(registration.receiptStorage.store).toHaveBeenCalledTimes(
+      uploadsBeforeRetry
+    )
+    expect(await db.collection("purchases").countDocuments()).toBe(1)
   })
 
   it("returns the confirmed purchase on sequential Assistance retries", async () => {

@@ -233,7 +233,13 @@ export class TelegramAssistanceJob implements IJob {
     const text = telegramFlowText(session.lang)
     const context = telegramLogContext(session)
 
-    if (!(await access.can(session, session.action))) {
+    let authorized: boolean
+    try {
+      authorized = await access.can(session, session.action)
+    } catch (cause) {
+      throw new TelegramRecoveryError(cause)
+    }
+    if (!authorized) {
       this.logger.warn("telegram.assistance.rejected", {
         ...context,
         reason: "permission_revoked",

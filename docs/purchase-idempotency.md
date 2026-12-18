@@ -65,8 +65,10 @@ Automatic registration jobs use the `telegram-assistance-registration-` prefix;
 manual continuations use `telegram-purchase-registration-`. Jobs with the old
 pre-activation identity are not treated as registration jobs, so historical
 extractions cannot register accidentally. Notification delivery generations are
-updated with an atomic Redis Lua compare-and-set on `deliveryId`; a stale worker
-cannot overwrite a later notification state. A registered purchase is recovered
+updated by parsing and serializing the state in TypeScript, then using Lua only
+for an atomic raw-value compare-and-set. This preserves empty arrays, `null`
+values, the complete Assistance payload, and the existing 48-hour TTL; a stale
+worker cannot overwrite a later notification state. A registered purchase is recovered
 from `REGISTERED` for notification delivery only, while an extraction retry
 re-enters `RecordPurchase`, which validates the deterministic purchase and its
 financial record without creating a duplicate.

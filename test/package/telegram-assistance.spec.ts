@@ -469,6 +469,29 @@ describe("TelegramAssistanceJob", () => {
     expect(f.messages.at(-1)).toContain("Verifica el movimiento")
   })
 
+  it("preserves a registered result when authorization lookup fails", async () => {
+    const f = fixture({ cached: cachedSuccess })
+    await f.job.handle(session())
+    expect(f.purchaseRegistration.execute).toHaveBeenCalledTimes(1)
+    const writesBeforeRecovery = f.cache.set.mock.calls.length
+
+    f.can.mockRejectedValueOnce(new Error("Mongo authorization timeout"))
+    await expect(f.job.handle(session())).rejects.toThrow(
+      "Telegram Assistance recovery could not be completed"
+    )
+    expect(f.purchaseRegistration.execute).toHaveBeenCalledTimes(1)
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(f.cache.set).toHaveBeenCalledTimes(writesBeforeRecovery)
+
+    f.isFinalAttempt.mockResolvedValueOnce(true)
+    f.can.mockRejectedValueOnce(new Error("Mongo authorization timeout"))
+    await expect(f.job.handle(session())).rejects.toMatchObject({
+      name: "UnrecoverableError",
+    })
+    expect(f.purchaseRegistration.execute).toHaveBeenCalledTimes(1)
+    expect(f.messages.at(-1)).toContain("Verifica el movimiento")
+  })
+
   it("uses the historical catalog when the active concept was deactivated", async () => {
     const f = fixture({ cached: cachedSuccess, concepts: [] })
 

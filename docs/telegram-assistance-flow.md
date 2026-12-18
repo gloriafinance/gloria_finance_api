@@ -161,6 +161,18 @@ incierto o una compra confirmada no se elimina. Si falla únicamente la
 notificación posterior, el estado `REGISTERED` permite reintentar la entrega
 sin crear otra compra ni subir otro comprobante.
 
+La continuación manual lleva en el job BullMQ la selección, el contexto de
+identidad y los datos necesarios para revalidar la operación. La extracción
+documental validada permanece en Redis; el job no la copia como una segunda
+fuente ni vuelve a llamar a Assistance. El estado de notificación se actualiza
+con un compare-and-set atómico del valor JSON bruto: TypeScript conserva su
+estructura y Lua solo compara y escribe, renovando el TTL de 48 horas.
+
+Los jobs históricos creados antes de activar el registro automático conservan
+su identidad y se dejan terminar o revisar según su flujo original. No se
+reactivan para registrar compras ni se eliminan trabajos financieros; solo los
+jobs con la identidad de registro autorizada pueden ejecutar `RecordPurchase`.
+
 ---
 
 ## 2. Estados de la conversación

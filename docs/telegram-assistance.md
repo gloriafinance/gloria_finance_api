@@ -172,6 +172,23 @@ seleccionado y la extracción validada, por lo que puede continuar aunque expire
 operación pendiente; si falta información verificable, falla explícitamente y no llama
 a Assistance.
 
+La extracción documental continúa siendo la fuente cacheada en Redis; el job de
+continuación manual solo transporta la selección y el contexto necesarios para
+revalidar identidad, iglesia, usuario, sesión, operación y concepto. No existe una
+segunda copia duradera de la extracción ni una nueva llamada a Assistance.
+
+La actualización de una notificación usa `JSON.parse`/`JSON.stringify` en
+TypeScript y un compare-and-set Lua sobre el valor JSON bruto. Así se preservan
+arrays vacíos, valores nulos y el contenido documental completo. Si el valor
+concurrente cambió, solo se reintenta de forma acotada mientras `deliveryId` siga
+siendo la misma generación; cada escritura conserva el TTL de 48 horas.
+
+Los jobs pendientes creados antes de activar el registro automático se consideran
+históricos: no se reactivan para crear compras ni se borran trabajos financieros.
+El operador puede dejarlos finalizar por su flujo anterior o revisarlos según el
+procedimiento operativo; únicamente un job con el prefijo de registro autorizado
+puede ejecutar `TelegramPurchaseRegistration`.
+
 ### Despliegue coordinado
 
 El contrato v2 requiere actualizar `gloria-assistance` (schema de petición, prompt y
@@ -252,3 +269,9 @@ bun run typecheck
 
 Se necesitan pruebas de integración con Redis, Telegram y Assistance reales antes del
 release.
+
+## Referencias de arquitectura y decisiones
+
+- [Arquitectura](https://app.notion.com/p/4305e45f3f2581099392e9840c372ee3)
+- [Registro de decisiones](https://app.notion.com/p/4305e45f3f2581ce8f42db5dd1b192af)
+- [Política documental](https://app.notion.com/p/4305e45f3f258155a330d22badfd3392)
