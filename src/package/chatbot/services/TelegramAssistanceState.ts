@@ -42,7 +42,6 @@ export type TelegramPurchaseRegistrationState = {
     | "document"
     | "authorization"
     | "catalog"
-    | "currency"
     | "period"
     | "conflict"
     | "technical"
@@ -86,7 +85,19 @@ export type ParsedTelegramAssistanceSuccessState = Omit<
 export type ParsedTelegramAssistanceState =
   ParsedTelegramAssistanceSuccessState | TelegramAssistanceFailureState
 
-export type TelegramAssistanceCache = Pick<Redis, "get" | "set">
+export type TelegramAssistanceCache = Pick<Redis, "get" | "set" | "eval">
+
+const MARK_NOTIFICATION_STATUS_LUA = `
+local raw = redis.call('GET', KEYS[1])
+if not raw then return 0 end
+local state = cjson.decode(raw)
+if type(state.notification) ~= 'table' then return 0 end
+if state.notification.deliveryId ~= ARGV[1] then return 0 end
+state.notification.status = ARGV[2]
+state.notification.updatedAt = tonumber(ARGV[3])
+redis.call('SET', KEYS[1], cjson.encode(state), 'EX', ARGV[4])
+return 1
+`
 
 export function parseTelegramAssistanceState(
   value: unknown
@@ -107,27 +118,16 @@ export async function markTelegramNotificationStatus(
   status: TelegramNotificationStatus,
   expectedDeliveryId: string
 ): Promise<boolean> {
-  const raw = await cache.get(key)
-  if (!raw) return false
-
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return false
-  }
-
-  const state = parseTelegramAssistanceState(parsed)
-  if (!state) return false
-  if (state.notification.deliveryId !== expectedDeliveryId) return false
-
-  state.notification = {
-    ...state.notification,
+  const result = await cache.eval(
+    MARK_NOTIFICATION_STATUS_LUA,
+    1,
+    key,
+    expectedDeliveryId,
     status,
-    updatedAt: Date.now(),
-  }
-  await cache.set(key, JSON.stringify(state), "EX", 172800)
-  return true
+    String(Date.now()),
+    "172800"
+  )
+  return result === 1 || result === "1"
 }
 
 function parseSuccessState(
@@ -339,7 +339,6 @@ function isPurchaseRegistrationState(
       category === "document" ||
       category === "authorization" ||
       category === "catalog" ||
-      category === "currency" ||
       category === "period" ||
       category === "conflict" ||
       category === "technical") &&

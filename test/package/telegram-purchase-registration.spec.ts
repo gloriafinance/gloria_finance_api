@@ -35,7 +35,7 @@ const response = (
   ...overrides,
 })
 
-function fixture() {
+function fixture(symbol = "R$") {
   const user = {
     isActive: true,
     hasTelegramBotConnected: () => true,
@@ -47,7 +47,7 @@ function fixture() {
   const account = {
     getChurchId: () => "church-1",
     getType: () => AccountType.CASH,
-    getSymbol: () => "R$",
+    getSymbol: () => symbol,
     getAccountName: () => "Cash",
     toPrimitives: () => ({ active: true }),
   }
@@ -142,17 +142,63 @@ describe("TelegramPurchaseRegistration", () => {
     expect(f.execute).not.toHaveBeenCalled()
   })
 
-  it("rejects an incompatible currency without financial persistence", async () => {
-    const f = fixture()
-    f.input.response = response({
-      purchase: { ...response().purchase!, currency: "USD" },
-    })
+  it("uses the explicitly selected account symbol without validating document currency", async () => {
+    for (const symbol of ["R$", "$", "Bs"]) {
+      const f = fixture(symbol)
+      f.input.response = response({
+        purchase: { ...response().purchase!, currency: "USD" },
+      })
 
-    await expect(f.service.execute(f.input)).rejects.toMatchObject({
-      category: "currency",
+      await f.service.execute(f.input)
+
+      expect(f.execute).toHaveBeenCalledWith(
+        expect.objectContaining({ invoice: "invoice-current" })
+      )
+    }
+  })
+
+  it("recovers an existing purchase after catalog deactivation and period closure", async () => {
+    const f = fixture()
+    f.purchaseRepository.one.mockResolvedValueOnce({
+      getInvoiceFile: () => "invoice-existing",
+    } as never)
+    f.deps.financialMonth.validate = jest.fn(async () => {
+      throw new Error("month closed")
     })
+    f.deps.concepts.one = jest.fn(
+      async () =>
+        ({
+          getChurchId: () => "church-1",
+          getType: () => ConceptType.PURCHASE,
+          isDisable: () => true,
+          getName: () => "Office purchase",
+        }) as never
+    )
+    f.deps.configuration.findCostCenterByCostCenterId = jest.fn(
+      async () =>
+        ({
+          getChurchId: () => "church-1",
+          getCostCenterName: () => "Administration",
+          toPrimitives: () => ({ active: false }),
+        }) as never
+    )
+    f.deps.accounts.one = jest.fn(
+      async () =>
+        ({
+          getChurchId: () => "church-1",
+          getType: () => AccountType.CASH,
+          getSymbol: () => "R$",
+          getAccountName: () => "Cash",
+          toPrimitives: () => ({ active: false }),
+        }) as never
+    )
+
+    await f.service.execute(f.input)
+
     expect(f.store).not.toHaveBeenCalled()
-    expect(f.execute).not.toHaveBeenCalled()
+    expect(f.execute).toHaveBeenCalledWith(
+      expect.objectContaining({ invoice: "invoice-existing" })
+    )
   })
 
   it("reuses the existing invoice during a retry", async () => {

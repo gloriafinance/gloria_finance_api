@@ -40,6 +40,10 @@ import { FinancialYearMongoRepository } from "@/ConsolidatedFinancial/infrastruc
 import { StorageProviderService } from "@/Shared/infrastructure"
 
 export const TELEGRAM_ASSISTANCE_JOB = "TelegramAssistanceJob"
+const TELEGRAM_ASSISTANCE_REGISTRATION_JOB_PREFIX =
+  "telegram-assistance-registration-"
+const TELEGRAM_PURCHASE_REGISTRATION_JOB_PREFIX =
+  "telegram-purchase-registration-"
 const logger = Logger("TelegramAssistanceDispatch")
 
 export const buildTelegramAccess = () =>
@@ -189,13 +193,26 @@ export async function dispatchTelegramPurchaseRegistration(
 }
 
 export function buildTelegramAssistanceJobId(sessionId: string): string {
-  return `telegram-assistance-${sessionId}`
+  return `${TELEGRAM_ASSISTANCE_REGISTRATION_JOB_PREFIX}${sessionId}`
 }
 
 export function buildTelegramPurchaseRegistrationJobId(
   sessionId: string
 ): string {
-  return `telegram-purchase-registration-${sessionId}`
+  return `${TELEGRAM_PURCHASE_REGISTRATION_JOB_PREFIX}${sessionId}`
+}
+
+export function isTelegramPurchaseRegistrationJob(jobId: string): boolean {
+  return (
+    jobId.startsWith(TELEGRAM_ASSISTANCE_REGISTRATION_JOB_PREFIX) ||
+    jobId.startsWith(TELEGRAM_PURCHASE_REGISTRATION_JOB_PREFIX)
+  )
+}
+
+export function isTelegramManualPurchaseRegistrationJob(
+  jobId: string
+): boolean {
+  return jobId.startsWith(TELEGRAM_PURCHASE_REGISTRATION_JOB_PREFIX)
 }
 
 let telegramFlow: TelegramFlowService | undefined

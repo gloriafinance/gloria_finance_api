@@ -122,6 +122,21 @@ describe("TelegramAssistanceState", () => {
         stored = value
         return "OK"
       },
+      eval: async (
+        _script,
+        _keyCount,
+        _key,
+        expectedDeliveryId,
+        status,
+        updatedAt
+      ) => {
+        const state = JSON.parse(stored)
+        if (state.notification.deliveryId !== expectedDeliveryId) return 0
+        state.notification.status = status
+        state.notification.updatedAt = Number(updatedAt)
+        stored = JSON.stringify(state)
+        return 1
+      },
     }
 
     const updated = await markTelegramNotificationStatus(

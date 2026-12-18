@@ -17,6 +17,8 @@ import {
   buildTelegramAccess,
   buildTelegramCatalogs,
   buildTelegramPurchaseRegistration,
+  isTelegramManualPurchaseRegistrationJob,
+  isTelegramPurchaseRegistrationJob,
 } from "../services/TelegramFlow.factory"
 import {
   TelegramPurchaseRegistrationError,
@@ -47,6 +49,7 @@ import {
   telegramFlowText,
   telegramManualConceptSelectionMessage,
   telegramPurchaseRegistered,
+  telegramPurchaseRegistrationFailureMessage,
 } from "../localization/TelegramFlow.localization"
 import {
   dispatchTelegramNotification,
@@ -161,6 +164,21 @@ export class TelegramAssistanceJob implements IJob {
         )
         throw new UnrecoverableError(error.message)
       }
+      if (error instanceof TelegramRegisteredNotificationError) {
+        if (!(await this.deps.isFinalAttempt(session.jobId))) {
+          throw error
+        }
+        this.logger.error(
+          "telegram.assistance.registered_notification_retry_exhausted",
+          {
+            ...telegramLogContext(session),
+            error: logErrorMessage(error.cause),
+            registrationState: "REGISTERED",
+            recovery: "notification_only",
+          }
+        )
+        throw new UnrecoverableError(error.message)
+      }
       if (error instanceof TelegramPostGenerationError) {
         this.logger.error("telegram.assistance.post_generation_failed", {
           ...telegramLogContext(session),
@@ -207,31 +225,17 @@ export class TelegramAssistanceJob implements IJob {
     }
 
     const existing = await this.deps.pendingOperations.get(session.sessionId)
-    if (
+    const existingBelongsToSession =
       existing &&
       existing.churchId === session.churchId &&
       existing.userId === session.userId &&
       existing.chatId === session.chatId
-    ) {
-      if (existing.status === "RESOLVED" || existing.status === "CANCELLED") {
-        if (existing.status === "CANCELLED") {
-          this.logger.info("telegram.assistance.pending_already_handled", {
-            ...context,
-            status: existing.status,
-          })
-          return
-        }
-      }
-      if (existing.status === "PENDING" && existing.expiresAt > Date.now()) {
-        this.logger.info("telegram.assistance.pending_prompt_exists", context)
-        return
-      }
-    }
-
-    if (!(await this.selectionsAreActive(session))) {
-      await this.notifyImmediate(session, text.rejected)
-      return
-    }
+        ? existing
+        : undefined
+    const registrationJob = isTelegramPurchaseRegistrationJob(session.jobId)
+    const manualContinuation = isTelegramManualPurchaseRegistrationJob(
+      session.jobId
+    )
 
     // Keep the validated result temporarily so notification delivery can be
     // retried without invoking Assistance again.
@@ -278,13 +282,29 @@ export class TelegramAssistanceJob implements IJob {
           await this.notifyStoredNotification(session, key, currentState)
           return
         }
-        if (existing?.status === "RESOLVED") {
-          await this.registerPurchase(session, key, currentState, existing)
+        if (manualContinuation) {
+          this.assertManualContinuation(session, existingBelongsToSession)
+          await this.registerPurchase(
+            session,
+            key,
+            currentState,
+            existingBelongsToSession || undefined
+          )
+          return
+        }
+        if (existingBelongsToSession?.status === "RESOLVED") {
+          await this.registerPurchase(
+            session,
+            key,
+            currentState,
+            existingBelongsToSession
+          )
           return
         }
         if (
           result.status === "VALID" &&
-          result.financialConcept.status === "MATCHED"
+          result.financialConcept.status === "MATCHED" &&
+          registrationJob
         ) {
           await this.registerPurchase(session, key, currentState)
           return
@@ -294,10 +314,36 @@ export class TelegramAssistanceJob implements IJob {
       }
     }
 
+    if (existingBelongsToSession?.status === "CANCELLED") {
+      if (manualContinuation) {
+        throw new TelegramAssistanceProcessingError(
+          "Manual purchase registration was cancelled"
+        )
+      }
+      this.logger.info("telegram.assistance.pending_already_handled", {
+        ...context,
+        status: existingBelongsToSession.status,
+      })
+      return
+    }
+    if (
+      existingBelongsToSession?.status === "PENDING" &&
+      existingBelongsToSession.expiresAt > Date.now()
+    ) {
+      this.logger.info("telegram.assistance.pending_prompt_exists", context)
+      return
+    }
+
     // A resolved manual selection must always reuse the cached Assistance
     // response. It is never allowed to invoke Assistance again.
-    if (existing?.status === "RESOLVED") {
-      this.logger.warn("telegram.assistance.manual_result_missing", context)
+    if (manualContinuation || existingBelongsToSession?.status === "RESOLVED") {
+      throw new TelegramAssistanceProcessingError(
+        "Manual purchase registration data expired"
+      )
+    }
+
+    if (!(await this.selectionsAreActive(session))) {
+      await this.notifyImmediate(session, text.rejected)
       return
     }
 
@@ -511,8 +557,13 @@ export class TelegramAssistanceJob implements IJob {
       attachments: pending?.attachments ?? session.data.attachments,
       response: state.result,
       requestedFinancialConcepts: state.financialConcepts,
-      ...(pending?.selectedFinancialConcept
-        ? { selectedFinancialConceptId: pending.selectedFinancialConcept.id }
+      ...((pending?.selectedFinancialConcept?.id ??
+      session.data.financialConceptId)
+        ? {
+            selectedFinancialConceptId:
+              pending?.selectedFinancialConcept?.id ??
+              session.data.financialConceptId,
+          }
         : {}),
     }
     const result = await this.deps.purchaseRegistration.execute(input)
@@ -542,6 +593,33 @@ export class TelegramAssistanceJob implements IJob {
     await this.notifyStoredNotification(session, key, registeredState)
   }
 
+  private assertManualContinuation(
+    session: TelegramAssistanceJobData,
+    pending: TelegramPendingOperation | undefined
+  ): void {
+    const selectedId = session.data.financialConceptId
+    if (!selectedId) {
+      throw new TelegramAssistanceProcessingError(
+        "Manual purchase concept selection is missing"
+      )
+    }
+    if (!pending) return
+    if (
+      pending.status !== "RESOLVED" ||
+      pending.sessionId !== session.sessionId ||
+      pending.operationType !== session.action ||
+      pending.churchId !== session.churchId ||
+      pending.userId !== session.userId ||
+      pending.chatId !== session.chatId ||
+      pending.telegramUserId !== session.telegramUserId ||
+      pending.selectedFinancialConcept?.id !== selectedId
+    ) {
+      throw new TelegramAssistanceProcessingError(
+        "Manual purchase continuation identity is invalid"
+      )
+    }
+  }
+
   private async handleRegistrationFailure(
     session: TelegramAssistanceJobData,
     error: TelegramPurchaseRegistrationError
@@ -567,7 +645,10 @@ export class TelegramAssistanceJob implements IJob {
       },
       notification: this.buildNotification(
         session,
-        telegramFlowText(session.lang).registrationFailed,
+        telegramPurchaseRegistrationFailureMessage(
+          session.lang,
+          error.category
+        ),
         "MESSAGE",
         `${result.requestId}:registration-failed`
       ),
@@ -636,7 +717,9 @@ export class TelegramAssistanceJob implements IJob {
   private async notifyStoredNotification(
     session: TelegramAssistanceJobData,
     key: string,
-    state: Pick<TelegramAssistanceState, "notification">
+    state: Pick<TelegramAssistanceState, "notification"> & {
+      registration?: TelegramAssistanceSuccessState["registration"]
+    }
   ): Promise<void> {
     if (
       state.notification.status === "DELIVERED" ||
@@ -673,6 +756,9 @@ export class TelegramAssistanceJob implements IJob {
         error: logErrorMessage(cause),
         notificationStatus: "PENDING",
       })
+      if (state.registration?.status === "REGISTERED") {
+        throw new TelegramRegisteredNotificationError(cause)
+      }
       throw new TelegramPostGenerationError(cause)
     }
   }
@@ -946,6 +1032,21 @@ class TelegramRegistrationStatePersistenceError extends Error {
       `Telegram Assistance registration state could not be persisted: ${normalized.message}`
     )
     this.name = "TelegramRegistrationStatePersistenceError"
+    this.cause = normalized
+    Object.setPrototypeOf(this, new.target.prototype)
+  }
+}
+
+class TelegramRegisteredNotificationError extends Error {
+  override readonly cause: Error
+
+  constructor(cause: unknown) {
+    const normalized =
+      cause instanceof Error ? cause : new Error(logErrorMessage(cause))
+    super(
+      `Registered purchase notification could not be delivered: ${normalized.message}`
+    )
+    this.name = "TelegramRegisteredNotificationError"
     this.cause = normalized
     Object.setPrototypeOf(this, new.target.prototype)
   }

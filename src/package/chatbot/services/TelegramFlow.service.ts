@@ -74,13 +74,12 @@ export class TelegramFlowService {
     private readonly bot: TelegramFlowBot,
     private readonly dispatch: (session: TelegramSession) => Promise<void>,
     private readonly pendingOperations: TelegramPendingOperationStore = TelegramPendingOperationService.getInstance(),
-    dispatchPurchaseRegistration?: (
+    dispatchPurchaseRegistration: (
       operation: TelegramPendingOperation,
       lang: string
     ) => Promise<void>
   ) {
-    this.dispatchPurchaseRegistration =
-      dispatchPurchaseRegistration ?? (async () => undefined)
+    this.dispatchPurchaseRegistration = dispatchPurchaseRegistration
     this.renderer = new TelegramFlowRenderer(bot)
   }
 
@@ -581,6 +580,7 @@ export class TelegramFlowService {
   ): Promise<void> {
     const text = telegramFlowText(lang)
     let operationToDispatch: TelegramPendingOperation | undefined
+    let shouldInvalidateButtons = false
     try {
       await this.pendingOperations.run(sessionId, async (pending, save) => {
         if (!pending) {
@@ -657,9 +657,7 @@ export class TelegramFlowService {
             sessionId,
           })
           if (this.bot.editMessageReplyMarkup) {
-            await this.bot
-              .editMessageReplyMarkup(actor.chatId, event.messageId, [])
-              .catch(() => undefined)
+            shouldInvalidateButtons = true
           }
           operationToDispatch = pending
           return
@@ -815,14 +813,15 @@ export class TelegramFlowService {
         })
 
         // 8. Invalidar los botones anteriores
-        if (this.bot.editMessageReplyMarkup) {
+        shouldInvalidateButtons = true
+      })
+      if (operationToDispatch) {
+        await this.dispatchPurchaseRegistration(operationToDispatch, lang)
+        if (shouldInvalidateButtons && this.bot.editMessageReplyMarkup) {
           await this.bot
             .editMessageReplyMarkup(actor.chatId, event.messageId, [])
             .catch(() => undefined)
         }
-      })
-      if (operationToDispatch) {
-        await this.dispatchPurchaseRegistration(operationToDispatch, lang)
         await this.bot.sendTelegramMessage(
           actor.chatId,
           text.conceptSelected(

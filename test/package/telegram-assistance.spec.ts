@@ -80,7 +80,7 @@ const session = (
   sessionId: "session-1",
   requestId: "erp-request-1",
   correlationId: "session-1",
-  jobId: "telegram-assistance-session-1",
+  jobId: "telegram-assistance-registration-session-1",
   action: "PURCHASE",
   lang: "es",
   country: "BR",
@@ -135,6 +135,24 @@ function fixture(
       cachedValue = value
       return "OK"
     }),
+    eval: jest.fn(
+      async (
+        _script: string,
+        _keyCount: number,
+        _key: string,
+        expectedDeliveryId: string,
+        status: string,
+        updatedAt: string
+      ) => {
+        if (cachedValue == null) return 0
+        const state = JSON.parse(cachedValue)
+        if (state.notification.deliveryId !== expectedDeliveryId) return 0
+        state.notification.status = status
+        state.notification.updatedAt = Number(updatedAt)
+        cachedValue = JSON.stringify(state)
+        return 1
+      }
+    ),
   }
   const isFinalAttempt = jest.fn(async () => false)
   const can = jest.fn(async () => options.allowed ?? true)
@@ -348,15 +366,22 @@ describe("TelegramAssistanceJob", () => {
 
     expect(f.generate).not.toHaveBeenCalled()
     expect(f.downloadFile).not.toHaveBeenCalled()
-    expect(f.cache.set).toHaveBeenCalledWith(
-      RESULT_KEY,
-      expect.stringContaining('"status":"DELIVERED"'),
-      "EX",
-      172800
-    )
+    expect(f.cache.eval).toHaveBeenCalled()
+    expect(
+      JSON.parse((await f.cache.get(RESULT_KEY))!).notification.status
+    ).toBe("DELIVERED")
     const message = f.messages.at(-1)!
     expect(message).toContain("Compra registrada")
     expect(message).toContain("Compra operativa")
+  })
+
+  it("does not auto-register a job created before registration activation", async () => {
+    const f = fixture({ cached: cachedSuccess })
+
+    await f.job.handle(session({ jobId: "telegram-assistance-session-1" }))
+
+    expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+    expect(f.generate).not.toHaveBeenCalled()
   })
 
   it("retries registration state persistence after a committed purchase", async () => {
@@ -698,12 +723,12 @@ describe("TelegramAssistanceJob", () => {
     expect(JSON.parse((await f.cache.get(RESULT_KEY))!).kind).toBe("SUCCESS")
   })
 
-  it("keeps SUCCESS when notification dispatch fails after persistence", async () => {
-    const f = fixture({
-      notify: jest.fn(async () => {
-        throw new Error("notification queue unavailable")
-      }),
-    })
+  it("retries only the notification after a registered purchase", async () => {
+    const notify = jest
+      .fn<NonNullable<TelegramAssistanceDependencies["notify"]>>()
+      .mockRejectedValueOnce(new Error("notification queue unavailable"))
+      .mockResolvedValueOnce({ queued: false, confirmed: true })
+    const f = fixture({ notify })
     f.generate.mockResolvedValueOnce({
       ...assistanceResult,
       financialConcept: {
@@ -712,13 +737,20 @@ describe("TelegramAssistanceJob", () => {
       },
     })
 
-    await expect(f.job.handle(session())).rejects.toMatchObject({
-      name: "UnrecoverableError",
-    })
+    await expect(f.job.handle(session())).rejects.toThrow(
+      "notification queue unavailable"
+    )
     expect(f.generate).toHaveBeenCalledTimes(1)
     const stored = JSON.parse((await f.cache.get(RESULT_KEY))!)
     expect(stored.kind).toBe("SUCCESS")
+    expect(stored.registration.status).toBe("REGISTERED")
     expect(stored.notification.status).toBe("PENDING")
+
+    await f.job.handle(session())
+
+    expect(f.generate).toHaveBeenCalledTimes(1)
+    expect(f.purchaseRegistration.execute).toHaveBeenCalledTimes(1)
+    expect(notify).toHaveBeenCalledTimes(2)
   })
 
   it("defers a retryable Assistance failure until BullMQ exhausts attempts", async () => {

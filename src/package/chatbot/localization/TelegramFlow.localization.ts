@@ -65,12 +65,22 @@ const catalogs = {
     manualConceptPrompt:
       "Não foi possível identificar automaticamente o conceito financeiro. Selecione o conceito correspondente.",
     conceptSelected: (concept: string) =>
-      `Conceito financeiro selecionado: ${concept}. A compra está preparada para seu registro. Nenhum lançamento foi registrado ainda.`,
-    registrationFailed:
-      "Não foi possível registrar a compra. Nenhum lançamento financeiro foi confirmado. Verifique os dados ou contate o suporte.",
+      `Conceito financeiro selecionado: ${concept}. A continuação do registro foi enviada para processamento.`,
+    registrationDocument:
+      "Não foi possível registrar a compra porque o documento contém dados inválidos.",
+    registrationAuthorization:
+      "Não foi possível registrar a compra porque sua autorização ou identidade não está mais válida.",
+    registrationCatalog:
+      "Não foi possível registrar a compra porque a configuração financeira selecionada não está mais disponível.",
+    registrationPeriod:
+      "Não foi possível registrar a compra porque o período financeiro está fechado ou indisponível.",
+    registrationConflict:
+      "Não foi possível registrar a compra porque a operação já possui dados diferentes registrados.",
+    registrationTechnical:
+      "Não foi possível confirmar o registro da compra. Verifique o lançamento no Glória Finance ou contate o suporte.",
     registered: "✅ Compra registrada com sucesso",
     registeredDate: "Data da compra:",
-    registeredAmount: "Importe:",
+    registeredAmount: "Valor:",
     registeredConcept: "Conceito financeiro:",
     registeredCostCenter: "Centro de custo:",
     registeredAccount: "Conta de disponibilidade:",
@@ -138,12 +148,22 @@ const catalogs = {
     manualConceptPrompt:
       "No pude identificar automáticamente el concepto financiero. Selecciona el concepto correspondiente.",
     conceptSelected: (concept: string) =>
-      `Concepto financiero seleccionado: ${concept}. La compra está preparada para su registro. Todavía no se ha registrado ningún movimiento.`,
-    registrationFailed:
-      "No se pudo registrar la compra. No se confirmó ningún movimiento financiero. Verifica los datos o contacta con soporte.",
+      `Concepto financiero seleccionado: ${concept}. La continuación del registro fue enviada para procesamiento.`,
+    registrationDocument:
+      "No se pudo registrar la compra porque el documento contiene datos inválidos.",
+    registrationAuthorization:
+      "No se pudo registrar la compra porque tu autorización o identidad ya no es válida.",
+    registrationCatalog:
+      "No se pudo registrar la compra porque la configuración financiera seleccionada ya no está disponible.",
+    registrationPeriod:
+      "No se pudo registrar la compra porque el período financiero está cerrado o no está disponible.",
+    registrationConflict:
+      "No se pudo registrar la compra porque la operación ya tiene datos diferentes registrados.",
+    registrationTechnical:
+      "No se pudo confirmar el registro de la compra. Verifica el movimiento en Glória Finance o contacta con soporte.",
     registered: "✅ Compra registrada correctamente",
     registeredDate: "Fecha de compra:",
-    registeredAmount: "Importe:",
+    registeredAmount: "Valor:",
     registeredConcept: "Concepto financiero:",
     registeredCostCenter: "Centro de costo:",
     registeredAccount: "Cuenta de disponibilidad:",
@@ -211,9 +231,19 @@ const catalogs = {
     manualConceptPrompt:
       "Could not automatically identify the financial concept. Select the corresponding concept.",
     conceptSelected: (concept: string) =>
-      `Financial concept selected: ${concept}. The purchase is ready to be recorded. No financial entry has been recorded yet.`,
-    registrationFailed:
-      "The purchase could not be recorded. No financial entry was confirmed. Check the data or contact support.",
+      `Financial concept selected: ${concept}. The registration continuation was queued for processing.`,
+    registrationDocument:
+      "The purchase could not be recorded because the document contains invalid data.",
+    registrationAuthorization:
+      "The purchase could not be recorded because your authorization or identity is no longer valid.",
+    registrationCatalog:
+      "The purchase could not be recorded because the selected financial configuration is no longer available.",
+    registrationPeriod:
+      "The purchase could not be recorded because the financial period is closed or unavailable.",
+    registrationConflict:
+      "The purchase could not be recorded because the operation already has different stored data.",
+    registrationTechnical:
+      "The purchase registration could not be confirmed. Check Glória Finance or contact support.",
     registered: "✅ Purchase recorded successfully",
     registeredDate: "Purchase date:",
     registeredAmount: "Amount:",
@@ -388,4 +418,22 @@ export function telegramPurchaseRegistered(
     text.registeredCostCenter + " " + params.costCenterName,
     text.registeredAccount + " " + params.availabilityAccountName,
   ].join("\n")
+}
+
+export type TelegramRegistrationFailureCategory =
+  "document" | "authorization" | "catalog" | "period" | "conflict" | "technical"
+
+export function telegramPurchaseRegistrationFailureMessage(
+  lang: string,
+  category: TelegramRegistrationFailureCategory
+): string {
+  const text = telegramFlowText(lang)
+  return {
+    document: text.registrationDocument,
+    authorization: text.registrationAuthorization,
+    catalog: text.registrationCatalog,
+    period: text.registrationPeriod,
+    conflict: text.registrationConflict,
+    technical: text.registrationTechnical,
+  }[category]
 }

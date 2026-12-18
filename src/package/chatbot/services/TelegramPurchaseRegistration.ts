@@ -27,12 +27,6 @@ import type {
   TelegramAttachment,
 } from "../types/TelegramFlow.type"
 
-const ASSISTANCE_CURRENCY_SYMBOL: Readonly<Record<string, string>> = {
-  BRL: "R$",
-  USD: "US$",
-  VES: "Bs.",
-}
-
 export type TelegramPurchaseRegistrationInput = TelegramActor & {
   action: TelegramAction
   sessionId: string
@@ -54,13 +48,7 @@ export type TelegramPurchaseRegistrationResult = {
 }
 
 export type TelegramPurchaseRegistrationFailureCategory =
-  | "document"
-  | "authorization"
-  | "catalog"
-  | "currency"
-  | "period"
-  | "conflict"
-  | "technical"
+  "document" | "authorization" | "catalog" | "period" | "conflict" | "technical"
 
 export class TelegramPurchaseRegistrationError extends Error {
   constructor(
@@ -147,67 +135,6 @@ export class TelegramPurchaseRegistration {
     }))
 
     const financialConceptId = this.resolveFinancialConceptId(input, response)
-    const [financialConcept, costCenter, availabilityAccount] =
-      await Promise.all([
-        this.deps.concepts.one({
-          financialConceptId,
-          churchId: input.churchId,
-          active: true,
-          type: ConceptType.PURCHASE,
-        }),
-        this.deps.configuration.findCostCenterByCostCenterId(
-          input.costCenterId,
-          input.churchId
-        ),
-        this.deps.accounts.one({
-          availabilityAccountId: input.availabilityAccountId,
-          churchId: input.churchId,
-          active: true,
-        }),
-      ])
-
-    if (
-      !financialConcept ||
-      financialConcept.getChurchId() !== input.churchId ||
-      financialConcept.getType() !== ConceptType.PURCHASE ||
-      financialConcept.isDisable()
-    ) {
-      throw this.failure("catalog", "Financial concept is not active")
-    }
-    if (
-      !costCenter ||
-      costCenter.getChurchId() !== input.churchId ||
-      costCenter.toPrimitives().active !== true
-    ) {
-      throw this.failure("catalog", "Cost center is not active")
-    }
-    if (
-      !availabilityAccount ||
-      availabilityAccount.getChurchId() !== input.churchId ||
-      availabilityAccount.toPrimitives().active !== true ||
-      availabilityAccount.getType() === AccountType.INVESTMENT
-    ) {
-      throw this.failure("catalog", "Availability account is not eligible")
-    }
-
-    const expectedSymbol = ASSISTANCE_CURRENCY_SYMBOL[purchase.currency ?? ""]
-    if (!expectedSymbol || availabilityAccount.getSymbol() !== expectedSymbol) {
-      throw this.failure("currency", "Document currency is incompatible")
-    }
-
-    try {
-      await this.deps.financialMonth.validate({
-        churchId: input.churchId,
-        month: purchaseDate.getUTCMonth() + 1,
-        year: purchaseDate.getUTCFullYear(),
-      })
-    } catch (error) {
-      if (error instanceof DomainException) {
-        throw this.failure("period", "Financial month is unavailable", error)
-      }
-      throw error
-    }
-
     const deterministicPurchaseId = Purchase.deterministicPurchaseId(
       input.churchId,
       input.sessionId
@@ -216,8 +143,69 @@ export class TelegramPurchaseRegistration {
       purchaseId: deterministicPurchaseId,
       churchId: input.churchId,
     })
+    const [financialConcept, costCenter, availabilityAccount] =
+      await Promise.all([
+        this.deps.concepts.one({
+          financialConceptId,
+          churchId: input.churchId,
+        }),
+        this.deps.configuration.findCostCenterByCostCenterId(
+          input.costCenterId,
+          input.churchId
+        ),
+        this.deps.accounts.one({
+          availabilityAccountId: input.availabilityAccountId,
+          churchId: input.churchId,
+        }),
+      ])
+
+    if (
+      !financialConcept ||
+      financialConcept.getChurchId() !== input.churchId ||
+      financialConcept.getType() !== ConceptType.PURCHASE ||
+      (!existing && financialConcept.isDisable())
+    ) {
+      throw this.failure("catalog", "Financial concept is not active")
+    }
+    if (
+      !costCenter ||
+      costCenter.getChurchId() !== input.churchId ||
+      (!existing && costCenter.toPrimitives().active !== true)
+    ) {
+      throw this.failure("catalog", "Cost center is not active")
+    }
+    if (
+      !availabilityAccount ||
+      availabilityAccount.getChurchId() !== input.churchId ||
+      (!existing &&
+        (!availabilityAccount.toPrimitives().active ||
+          availabilityAccount.getType() === AccountType.INVESTMENT))
+    ) {
+      throw this.failure("catalog", "Availability account is not eligible")
+    }
+
+    if (!existing) {
+      try {
+        await this.deps.financialMonth.validate({
+          churchId: input.churchId,
+          month: purchaseDate.getUTCMonth() + 1,
+          year: purchaseDate.getUTCFullYear(),
+        })
+      } catch (error) {
+        if (error instanceof DomainException) {
+          throw this.failure("period", "Financial month is unavailable", error)
+        }
+        throw error
+      }
+    }
 
     let invoice = existing?.getInvoiceFile()
+    if (existing && !invoice) {
+      throw this.failure(
+        "conflict",
+        "Existing purchase has no comprobante reference"
+      )
+    }
     let generatedInvoice: string | undefined
     if (!invoice) {
       generatedInvoice = await this.deps.receiptStorage.store(input.attachments)

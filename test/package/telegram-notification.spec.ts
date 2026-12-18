@@ -10,6 +10,23 @@ function createCache(initial: unknown) {
       value = next
       return "OK"
     }),
+    eval: jest.fn(
+      async (
+        _script: string,
+        _keyCount: number,
+        _key: string,
+        expectedDeliveryId: string,
+        status: string,
+        updatedAt: string
+      ) => {
+        const parsed = JSON.parse(value)
+        if (parsed.notification.deliveryId !== expectedDeliveryId) return 0
+        parsed.notification.status = status
+        parsed.notification.updatedAt = Number(updatedAt)
+        value = JSON.stringify(parsed)
+        return 1
+      }
+    ),
     read: () => JSON.parse(value),
   }
 }
