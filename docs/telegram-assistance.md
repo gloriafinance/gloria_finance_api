@@ -24,10 +24,11 @@ selección manual usa la misma continuación antes de confirmar el movimiento.
 
 - Compra: centro de costo → cuenta de disponibilidad → descripción del propósito →
   fotos de la factura.
-- Ingreso y gasto: **ocultos del menú** hasta que Glória Assistance soporte esas
-  operaciones. Sus definiciones ya usan el mismo paso de descripción y no piden concepto
-  financiero: ingreso es cuenta → descripción → fotos; gasto es centro de costo →
-  cuenta → descripción → fotos. El motor y el job solo despachan `PURCHASE`.
+- Ingreso y gasto: **ocultos del menú** y deshabilitados para ejecución en el worker.
+  Sus definiciones ya usan el mismo paso de descripción y no piden concepto financiero:
+  ingreso es cuenta → descripción → fotos; gasto es centro de costo → cuenta →
+  descripción → fotos. El cliente de Assistance admite `PURCHASE` y `EXPENSE`, pero el
+  motor y el job solo despachan `PURCHASE` hasta las tareas ERP EXPENSE 03 y 04.
 
 La descripción de la operación es texto libre del usuario: 3–160 caracteres, sin
 comandos ni etiquetas del menú. El bot la pide como «¿Para qué fue la compra?» y muestra
@@ -60,11 +61,12 @@ existente, incluida su política de caché actual.
 
 Una sola operación sin terminar por usuario/iglesia/chat vinculados. TTL de la sesión en
 Redis: 30 minutos desde la última mutación de estado. Usar /cancel o el botón inline
-Cancelar. Los archivos se referencian por el file ID de Telegram, con un máximo de diez
-archivos JPEG/PNG de 5 MiB cada uno y 20 MiB acumulados. Cada foto de un álbum es una
-actualización separada. Esperar la confirmación del bot para cada comprobante antes de
-presionar Finalizar. El bot exige un Finalizar explícito en lugar de adivinar cuándo
-terminó un álbum.
+Cancelar. Los archivos se referencian por el file ID de Telegram. `PURCHASE` admite hasta
+diez archivos JPEG/PNG de 5 MiB cada uno y 20 MiB acumulados; `EXPENSE` requiere
+exactamente una imagen cuando se habilite. Cada foto de un álbum es una actualización
+separada. Esperar la confirmación del bot para cada comprobante antes de presionar
+Finalizar. El bot exige un Finalizar explícito en lugar de adivinar cuándo terminó un
+álbum.
 
 El lock de Redis serializa las actualizaciones de la sesión, su lease se verifica en cada
 escritura y las solicitudes ocupadas reciben un error HTTP reintentable. Los IDs de
@@ -101,20 +103,23 @@ Cuerpo JSON:
 }
 ```
 
-- `operationType` es la acción de la sesión; el MVP solo admite `PURCHASE`.
+- `operationType` es la acción de la sesión; el cliente admite `PURCHASE` y `EXPENSE`,
+  pero solo `PURCHASE` está habilitado para ejecución en el worker.
 - `provider`, `model` y `reasoningEffort` salen de las variables de entorno.
 - `lang` es `pt-BR`, `es-VE`, `es` o `en`; `country` es `BR` o `VE`.
 - `description` es el propósito escrito por el usuario (3–160 caracteres).
-- `financialConcepts` son los conceptos activos de tipo `PURCHASE` de la iglesia,
-  cargados por el job inmediatamente antes de llamar a Assistance. El máximo acordado es
-  200; una lista vacía se rechaza con un mensaje al usuario y sin llamar al servicio.
+- `financialConcepts` son los conceptos activos de la iglesia, cargados por el job
+  inmediatamente antes de llamar a Assistance: `PURCHASE` usa conceptos PURCHASE y
+  `EXPENSE` usa conceptos OUTGO. El máximo acordado es 200; una lista vacía se rechaza
+  con un mensaje al usuario y sin llamar al servicio.
   Cada concepto puede incluir `description` (máx. 500); el job la envía cuando existe.
-- `images[i]` es Base64 estándar con padding, **sin** prefijo `data:`; entre 1 y 10
-  imágenes JPEG/PNG de 5 MiB cada una y 20 MiB acumulados.
+- `images[i]` es Base64 estándar con padding, **sin** prefijo `data:`; `PURCHASE` envía
+  entre 1 y 10 imágenes JPEG/PNG de 5 MiB cada una y 20 MiB acumulados; `EXPENSE` envía
+  exactamente una imagen.
 - La URL base debe ser HTTPS, sin credenciales embebidas; el cliente añade
   `/v1/extractions`.
 
-Respuesta JSON v2:
+Respuesta JSON v2 para `PURCHASE`:
 
 ```json
 {
@@ -139,11 +144,18 @@ Respuesta JSON v2:
 ```
 
 `purchase` es `null` cuando no existe una compra compatible. `financialConcept` es
-opcional: `MATCHED` incluye el `financialConceptId` elegido por Assistance; `UNDEFINED`
+obligatorio: `MATCHED` incluye el `financialConceptId` elegido por Assistance; `UNDEFINED`
 indica que no se pudo determinar un concepto; `ERROR` que la clasificación falló;
 `NOT_EVALUATED` que la extracción no está `VALID`. Una respuesta `VALID + MATCHED`
 continúa automáticamente con el registro; `VALID + UNDEFINED/ERROR` solicita una
 selección manual. Los estados documentales no válidos no crean compras.
+
+Para `EXPENSE`, la respuesta no contiene `purchase`; contiene `expense`, obligatorio y
+nullable, con los campos `date`, `currency` y `amount` (`string | null`). El importe se
+mantiene como string decimal. El contrato vigente está definido por los schemas de
+[request](https://github.com/gloriafinance/gloria-assistance/blob/main/schemas/request.schema.json),
+[response](https://github.com/gloriafinance/gloria-assistance/blob/main/schemas/response.schema.json)
+y [EXPENSE_EXTRACTION_CONTRACT.md](https://github.com/gloriafinance/gloria-assistance/blob/main/docs/EXPENSE_EXTRACTION_CONTRACT.md).
 
 El job valida y almacena la respuesta durante 48 horas en
 `telegram:assistance:state:v4:<encoded churchId>:<encoded userId>:<sessionId>` antes

@@ -34,7 +34,11 @@ import {
   toAssistanceCountry,
   toAssistanceLocale,
 } from "../services/AssistanceContract"
-import { TELEGRAM_FLOWS, isComplete } from "../types/TelegramFlow.definition"
+import {
+  TELEGRAM_FLOWS,
+  isActionAvailable,
+  isComplete,
+} from "../types/TelegramFlow.definition"
 import {
   MAX_TOTAL_ATTACHMENT_BYTES,
   type TelegramAssistanceJobData,
@@ -248,6 +252,14 @@ export class TelegramAssistanceJob implements IJob {
       return
     }
     if (!isAssistanceOperation(session.action)) {
+      this.logger.warn("telegram.assistance.rejected", {
+        ...context,
+        reason: "action_unavailable",
+      })
+      await this.notifyImmediate(session, text.notAvailable)
+      return
+    }
+    if (!isActionAvailable(session.action)) {
       this.logger.warn("telegram.assistance.rejected", {
         ...context,
         reason: "action_unavailable",

@@ -275,7 +275,7 @@ function fixture(
 }
 
 describe("TelegramAssistanceJob", () => {
-  it("prepares an EXPENSE request and never registers it as a purchase", async () => {
+  it("rejects a disabled EXPENSE before downloading or calling Assistance", async () => {
     const f = fixture()
     f.generate.mockResolvedValueOnce(expenseAssistanceResult)
 
@@ -293,26 +293,13 @@ describe("TelegramAssistanceJob", () => {
       })
     )
 
-    expect(f.generate).toHaveBeenCalledWith({
-      requestId: "erp-request-1",
-      correlationId: "session-1",
-      operationType: "EXPENSE",
-      lang: "es",
-      country: "BR",
-      description: "Abastecimento",
-      financialConcepts: [
-        { financialConceptId: "concept-1", name: "Compra operativa" },
-      ],
-      images: ["BASE64"],
-    })
+    expect(f.downloadFile).not.toHaveBeenCalled()
+    expect(f.generate).not.toHaveBeenCalled()
     expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
-    expect(f.messages.at(-1)).toContain("20.00 BRL")
-    expect(JSON.parse((await f.cache.get(RESULT_KEY))!).result).toEqual(
-      expenseAssistanceResult
-    )
+    expect(f.messages.at(-1)).toBe(telegramFlowText("es").notAvailable)
   })
 
-  it("notifies EXPENSE classification states without creating a purchase selection", async () => {
+  it("rejects EXPENSE classifications while the worker operation is disabled", async () => {
     for (const status of ["MATCHED", "UNDEFINED", "ERROR"] as const) {
       const f = fixture()
       f.generate.mockResolvedValueOnce({
@@ -337,13 +324,15 @@ describe("TelegramAssistanceJob", () => {
         })
       )
 
+      expect(f.downloadFile).not.toHaveBeenCalled()
+      expect(f.generate).not.toHaveBeenCalled()
       expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
       expect(f.createPendingOperation).not.toHaveBeenCalled()
-      expect(f.messages.at(-1)).toContain("20.00 BRL")
+      expect(f.messages.at(-1)).toBe(telegramFlowText("es").notAvailable)
     }
   })
 
-  it("revalidates and delivers a cached EXPENSE without invoking Assistance again", async () => {
+  it("rejects a cached EXPENSE before reading or delivering its result", async () => {
     const f = fixture({ cached: cachedExpenseSuccess })
 
     await f.job.handle(
@@ -363,7 +352,7 @@ describe("TelegramAssistanceJob", () => {
     expect(f.generate).not.toHaveBeenCalled()
     expect(f.downloadFile).not.toHaveBeenCalled()
     expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
-    expect(f.messages.at(-1)).toBe("Gasto procesado correctamente")
+    expect(f.messages.at(-1)).toBe(telegramFlowText("es").notAvailable)
   })
 
   it("rejects multiple EXPENSE images before downloading or calling Assistance", async () => {
@@ -387,7 +376,7 @@ describe("TelegramAssistanceJob", () => {
     expect(f.downloadFile).not.toHaveBeenCalled()
     expect(f.generate).not.toHaveBeenCalled()
     expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
-    expect(f.messages.at(-1)).toBe(telegramFlowText("es").rejected)
+    expect(f.messages.at(-1)).toBe(telegramFlowText("es").notAvailable)
   })
 
   it("loads purchase concepts and sends one Assistance request", async () => {

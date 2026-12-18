@@ -220,7 +220,10 @@ function isExpense(value: unknown): value is GloriaAssistanceExpense {
     (value.date === null || isValidDate(value.date)) &&
     isStringOrNull(value.currency) &&
     (value.currency === null || CURRENCY_PATTERN.test(value.currency)) &&
-    (value.amount === null || isDecimal(value.amount))
+    (value.amount === null ||
+      (typeof value.amount === "string" &&
+        value.amount.length <= 64 &&
+        isDecimal(value.amount)))
   )
 }
 

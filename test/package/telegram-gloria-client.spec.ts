@@ -375,6 +375,73 @@ describe("GloriaAssistanceClient", () => {
     ).rejects.toMatchObject({ category: "invalid_success_response" })
   })
 
+  it("enforces the 64-character EXPENSE amount limit without numeric conversion", async () => {
+    const amount64 = `1${"0".repeat(61)}.0`
+    expect(amount64).toHaveLength(64)
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify(
+          expenseResponse({
+            expense: {
+              date: "2026-09-17",
+              currency: "BRL",
+              amount: amount64,
+            },
+          })
+        ),
+        { status: 200 }
+      )
+    )
+    await expect(
+      new GloriaAssistanceClient(options()).generate(expenseRequest)
+    ).resolves.toMatchObject({ status: "VALID", operationType: "EXPENSE" })
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify(
+          expenseResponse({
+            expense: {
+              date: "2026-09-17",
+              currency: "BRL",
+              amount: `${amount64}0`,
+            },
+          })
+        ),
+        { status: 200 }
+      )
+    )
+    await expect(
+      new GloriaAssistanceClient(options()).generate(expenseRequest)
+    ).rejects.toMatchObject({ category: "invalid_success_response" })
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify(
+          expenseResponse({
+            status: "INCOMPLETE",
+            expense: { date: "2026-09-17", currency: null, amount: null },
+            financialConcept: {
+              financialConceptId: null,
+              status: "NOT_EVALUATED",
+            },
+            issues: [
+              {
+                code: "MISSING_FIELD",
+                field: "/expense/amount",
+                message: "Amount is missing",
+              },
+            ],
+          })
+        ),
+        { status: 200 }
+      )
+    )
+    await expect(
+      new GloriaAssistanceClient(options()).generate(expenseRequest)
+    ).resolves.toMatchObject({ status: "INCOMPLETE" })
+  })
+
   it("rejects operation-mismatched and cross-operation response fields", async () => {
     fetchMock.mockResolvedValueOnce(
       new Response(
