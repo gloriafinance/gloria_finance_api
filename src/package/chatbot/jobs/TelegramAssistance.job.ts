@@ -146,6 +146,21 @@ export class TelegramAssistanceJob implements IJob {
         await this.handleRegistrationFailure(session, error)
         return
       }
+      if (error instanceof TelegramRegistrationStatePersistenceError) {
+        if (!(await this.deps.isFinalAttempt(session.jobId))) {
+          throw error
+        }
+        this.logger.error(
+          "telegram.assistance.registration_state_persist_exhausted",
+          {
+            ...telegramLogContext(session),
+            error: logErrorMessage(error.cause),
+            financialCommitMayExist: true,
+            recovery: "cached_extraction_remains_available",
+          }
+        )
+        throw new UnrecoverableError(error.message)
+      }
       if (error instanceof TelegramPostGenerationError) {
         this.logger.error("telegram.assistance.post_generation_failed", {
           ...telegramLogContext(session),
@@ -573,7 +588,7 @@ export class TelegramAssistanceJob implements IJob {
         RESULT_TTL_SECONDS
       )
     } catch (cause) {
-      throw new TelegramPostGenerationError(cause)
+      throw new TelegramRegistrationStatePersistenceError(cause)
     }
   }
 
@@ -638,7 +653,8 @@ export class TelegramAssistanceJob implements IJob {
         const markedDelivered = await markTelegramNotificationStatus(
           this.deps.cache,
           key,
-          "DELIVERED"
+          "DELIVERED",
+          state.notification.deliveryId
         )
         if (!markedDelivered) {
           throw new Error(
@@ -917,6 +933,21 @@ class TelegramPostGenerationError extends UnrecoverableError {
     this.name = "UnrecoverableError"
     Object.setPrototypeOf(this, new.target.prototype)
     this.cause = normalized
+  }
+}
+
+class TelegramRegistrationStatePersistenceError extends Error {
+  override readonly cause: Error
+
+  constructor(cause: unknown) {
+    const normalized =
+      cause instanceof Error ? cause : new Error(logErrorMessage(cause))
+    super(
+      `Telegram Assistance registration state could not be persisted: ${normalized.message}`
+    )
+    this.name = "TelegramRegistrationStatePersistenceError"
+    this.cause = normalized
+    Object.setPrototypeOf(this, new.target.prototype)
   }
 }
 

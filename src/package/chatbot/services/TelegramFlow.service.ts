@@ -719,11 +719,16 @@ export class TelegramFlowService {
         }
 
         // 5. Consultar nuevamente el catálogo financiero
-        const activeConcepts = await this.catalogs.list(
-          pending.churchId,
-          pending.operationType,
-          "FINANCIAL_CONCEPT"
+        const allowedConceptIds = new Set(
+          pending.options.map((option) => option.id)
         )
+        const activeConcepts = (
+          await this.catalogs.list(
+            pending.churchId,
+            pending.operationType,
+            "FINANCIAL_CONCEPT"
+          )
+        ).filter((concept) => allowedConceptIds.has(concept.id))
 
         // Handle Pagination: next / previous
         if (value === "next" || value === "previous") {

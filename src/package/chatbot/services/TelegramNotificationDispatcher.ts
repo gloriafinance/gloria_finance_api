@@ -22,7 +22,10 @@ export async function dispatchTelegramNotification(
     throw new Error("Telegram Assistance notification queue unavailable")
   }
 
-  const jobId = buildTelegramAssistanceNotificationJobId(payload.sessionId)
+  const jobId = buildTelegramAssistanceNotificationJobId(
+    payload.sessionId,
+    payload.deliveryId
+  )
   const existing = await queue.getJob(jobId)
   if (existing) {
     const state = await existing.getState()

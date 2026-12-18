@@ -104,7 +104,8 @@ export function parseTelegramAssistanceState(
 export async function markTelegramNotificationStatus(
   cache: TelegramAssistanceCache,
   key: string,
-  status: TelegramNotificationStatus
+  status: TelegramNotificationStatus,
+  expectedDeliveryId: string
 ): Promise<boolean> {
   const raw = await cache.get(key)
   if (!raw) return false
@@ -118,6 +119,7 @@ export async function markTelegramNotificationStatus(
 
   const state = parseTelegramAssistanceState(parsed)
   if (!state) return false
+  if (state.notification.deliveryId !== expectedDeliveryId) return false
 
   state.notification = {
     ...state.notification,

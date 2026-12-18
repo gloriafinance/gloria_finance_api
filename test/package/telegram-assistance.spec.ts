@@ -108,6 +108,7 @@ function fixture(
     concepts?: typeof defaultConcepts
     notify?: TelegramAssistanceDependencies["notify"]
     cacheWriteError?: Error
+    cacheWriteErrors?: Error[]
   } = {}
 ) {
   const messages: string[] = []
@@ -123,10 +124,14 @@ function fixture(
   }))
   const generate = jest.fn(async () => assistanceResult)
   let cachedValue = options.cached ?? null
+  let cacheWriteAttempt = 0
   const cache = {
     get: jest.fn(async () => cachedValue),
     set: jest.fn(async (_key: string, value: string) => {
-      if (options.cacheWriteError) throw options.cacheWriteError
+      const configuredError =
+        options.cacheWriteErrors?.[cacheWriteAttempt++] ??
+        options.cacheWriteError
+      if (configuredError) throw configuredError
       cachedValue = value
       return "OK"
     }),
@@ -352,6 +357,25 @@ describe("TelegramAssistanceJob", () => {
     const message = f.messages.at(-1)!
     expect(message).toContain("Compra registrada")
     expect(message).toContain("Compra operativa")
+  })
+
+  it("retries registration state persistence after a committed purchase", async () => {
+    const f = fixture({
+      cached: cachedSuccess,
+      cacheWriteErrors: [new Error("Redis registration state timeout")],
+    })
+
+    await expect(f.job.handle(session())).rejects.toThrow(
+      "Redis registration state timeout"
+    )
+    expect(f.purchaseRegistration.execute).toHaveBeenCalledTimes(1)
+    expect(f.generate).not.toHaveBeenCalled()
+
+    await f.job.handle(session())
+
+    expect(f.purchaseRegistration.execute).toHaveBeenCalledTimes(2)
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(f.messages.at(-1)).toContain("Compra registrada")
   })
 
   it("uses the historical catalog when the active concept was deactivated", async () => {

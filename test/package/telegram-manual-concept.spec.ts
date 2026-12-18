@@ -1058,6 +1058,25 @@ describe("Telegram Manual Financial Concept Selection", () => {
       expect(recoveredKeyboard[0][0].callback_data).toBe("c:session-1:1:0")
     })
 
+    it("15b. No ofrece conceptos agregados después de la extracción", async () => {
+      const pending = createInitialPendingOperation()
+      const f = createFlowFixture({
+        pendingOperation: pending,
+        activeConcepts: [
+          { id: "c-11", label: "Concept 11 agregado" },
+          { id: "c-1", label: "Concept 1" },
+        ],
+      })
+
+      await f.sendCallback(pendingOperationCallbackData(pending, "next"))
+
+      const updated = (await f.pendingStore.get("session-1"))!
+      expect(updated.options.map((option) => option.id)).toEqual(["c-1"])
+      expect(updated.options).not.toContainEqual(
+        expect.objectContaining({ id: "c-11" })
+      )
+    })
+
     it("16. Callback obsoleto revalida permisos y rechaza si fueron revocados", async () => {
       const pending = createInitialPendingOperation("session-1", {
         page: 1,

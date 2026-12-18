@@ -41,7 +41,8 @@ describe("Telegram BullMQ job IDs", () => {
     )
     expectBullMqJobIdToBeValid(
       buildTelegramAssistanceNotificationJobId(
-        "550e8400-e29b-41d4-a716-446655440000"
+        "550e8400-e29b-41d4-a716-446655440000",
+        "delivery-1"
       )
     )
   })
@@ -91,5 +92,14 @@ describe("Telegram BullMQ job IDs", () => {
     } finally {
       getQueue.mockRestore()
     }
+  })
+
+  it("uses a separate job identity for each delivery generation", () => {
+    const sessionId = "session-1"
+    expect(
+      buildTelegramAssistanceNotificationJobId(sessionId, "prompt")
+    ).not.toBe(
+      buildTelegramAssistanceNotificationJobId(sessionId, "registered")
+    )
   })
 })

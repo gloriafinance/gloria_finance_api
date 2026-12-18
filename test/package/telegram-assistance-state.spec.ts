@@ -127,7 +127,8 @@ describe("TelegramAssistanceState", () => {
     const updated = await markTelegramNotificationStatus(
       cache,
       "state-key",
-      "DELIVERED"
+      "DELIVERED",
+      "delivery-1"
     )
 
     expect(updated).toBe(true)
