@@ -4,6 +4,10 @@ export * from "./TelegramLinkCache"
 export * from "./localization/TelegramLinkReply.localization"
 export { TelegramChatBotService } from "./services/ChatBot.service"
 export { TelegramReceiptStorage } from "./services/TelegramReceiptStorage"
+export {
+  TelegramPurchaseRegistration,
+  TelegramPurchaseRegistrationError,
+} from "./services/TelegramPurchaseRegistration"
 
 import type { IJob } from "@/package/queue/domain"
 import { Logger } from "@/Shared/adapter"

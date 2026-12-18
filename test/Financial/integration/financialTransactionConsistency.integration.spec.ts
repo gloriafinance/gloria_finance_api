@@ -12,6 +12,7 @@ import {
   MongoRepository,
 } from "@abejarano/ts-mongodb-criteria"
 import { FinancialYearMongoRepository } from "@/ConsolidatedFinancial/infrastructure"
+import { FinancialMonthValidator } from "@/ConsolidatedFinancial/applications"
 import { FinanceRecordMongoRepository } from "@/Financial/infrastructure/persistence/FinanceRecordMongoRepository"
 import { AvailabilityAccountMongoRepository } from "@/FinanceConfig/infrastructure/presistence/AvailabilityAccountMongoRepository"
 import { AvailabilityAccountMasterMongoRepository } from "@/Financial/infrastructure/persistence/AvailabilityAccountMasterMongoRepository"
@@ -34,6 +35,11 @@ import { ReverseInternalTransfer } from "@/Financial/applications/financeRecord/
 import { RecordPurchase } from "@/Purchases/applications/RecordPurchase"
 import { Purchase } from "@/Purchases/domain"
 import type { PurchaseItem } from "@/Purchases/domain"
+import {
+  TelegramPurchaseRegistration,
+  type TelegramPurchaseRegistrationDependencies,
+} from "@/package/chatbot/services/TelegramPurchaseRegistration"
+import type { GloriaAssistanceResponse } from "@/package/chatbot/services/GloriaAssistance.client"
 import { PayAccountPayable } from "@/AccountsPayable/applications/PayAccountPayable"
 import { PayAccountReceivable } from "@/AccountsReceivable/applications/PayAccountReceivable"
 import {
@@ -339,6 +345,95 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     )
   }
 
+  function createTelegramPurchaseRegistration() {
+    let uploadNumber = 0
+    const receiptStorage = {
+      store: jest.fn(async () => {
+        uploadNumber += 1
+        return `telegram/invoice-${uploadNumber}.pdf`
+      }),
+    }
+    const storage = { deleteFile: jest.fn(async () => undefined) }
+    const user = {
+      isActive: true,
+      hasTelegramBotConnected: () => true,
+      getChurchId: () => CHURCH_ID,
+      getTelegramId: () => "telegram-user-1",
+      getTelegramChatId: () => "telegram-chat-1",
+      getName: () => "ERP User",
+    }
+    const dependencies: TelegramPurchaseRegistrationDependencies = {
+      access: { can: jest.fn(async () => true) },
+      users: { findByUserId: jest.fn(async () => user as never) },
+      accounts: AvailabilityAccountMongoRepository.getInstance(),
+      configuration: FinancialConfigurationMongoRepository.getInstance(),
+      concepts: FinancialConceptMongoRepository.getInstance(),
+      purchases: PurchaseMongoRepository.getInstance(),
+      financialMonth: new FinancialMonthValidator(
+        FinancialYearMongoRepository.getInstance()
+      ),
+      receiptStorage,
+      recordPurchase: createPurchaseUseCase(),
+      storage,
+    }
+    return {
+      service: new TelegramPurchaseRegistration(dependencies),
+      receiptStorage,
+      storage,
+    }
+  }
+
+  function telegramPurchaseResponse(
+    classification: "MATCHED" | "UNDEFINED"
+  ): GloriaAssistanceResponse {
+    return {
+      requestId: "assistance-integration-1",
+      operationType: "PURCHASE",
+      status: "VALID",
+      purchase: {
+        purchaseDate: "2026-10-15",
+        currency: "BRL",
+        total: "85.92",
+        tax: "7.50",
+        items: [
+          { name: "Product", quantity: "48", price: "1.89", total: "85.92" },
+        ],
+      },
+      issues: [],
+      financialConcept: {
+        financialConceptId:
+          classification === "MATCHED" ? "concept-purchase" : null,
+        status: classification,
+      },
+    }
+  }
+
+  function telegramPurchaseInput(
+    sessionId: string,
+    response: GloriaAssistanceResponse,
+    selectedFinancialConceptId?: string
+  ) {
+    return {
+      churchId: CHURCH_ID,
+      userId: "user-1",
+      chatId: "telegram-chat-1",
+      telegramUserId: "telegram-user-1",
+      action: "PURCHASE" as const,
+      sessionId,
+      description: "Office purchase",
+      costCenterId: COST_CENTER_ID,
+      availabilityAccountId: ACCOUNT_BANK_ID,
+      attachments: [
+        { fileId: "telegram-file-1", mimeType: "image/jpeg", messageId: 1 },
+      ],
+      response,
+      requestedFinancialConcepts: [
+        { financialConceptId: "concept-purchase", name: "Purchase" },
+      ],
+      ...(selectedFinancialConceptId ? { selectedFinancialConceptId } : {}),
+    }
+  }
+
   function purchaseRequest(
     overrides: {
       sessionId?: string
@@ -533,6 +628,112 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     ).toMatchObject({
       total: 125,
     })
+  })
+
+  it("registers an automatic Telegram purchase with one financial effect", async () => {
+    await seedPurchaseConcept()
+    const registration = createTelegramPurchaseRegistration()
+
+    const result = await registration.service.execute(
+      telegramPurchaseInput(
+        "telegram-automatic-integration",
+        telegramPurchaseResponse("MATCHED")
+      )
+    )
+
+    expect(result.currencySymbol).toBe("R$")
+    expect(await db.collection("purchases").countDocuments()).toBe(1)
+    expect(await db.collection("financial_records").countDocuments()).toBe(1)
+    expect(await db.collection("movement_bank").countDocuments()).toBe(1)
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 914.08 })
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 10 })
+    ).toMatchObject({ totalOutput: 85.92 })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 })
+    ).toMatchObject({ total: 85.92 })
+    expect(
+      await db.collection("purchases").findOne({
+        purchaseId: result.purchase.getPurchaseId(),
+      })
+    ).toMatchObject({ invoice: "telegram/invoice-1.pdf" })
+  })
+
+  it("registers a manual Telegram concept continuation and preserves net item totals", async () => {
+    await seedPurchaseConcept()
+    const registration = createTelegramPurchaseRegistration()
+
+    await registration.service.execute(
+      telegramPurchaseInput(
+        "telegram-manual-integration",
+        telegramPurchaseResponse("UNDEFINED"),
+        "concept-purchase"
+      )
+    )
+
+    const purchase = await db.collection("purchases").findOne({})
+    const financialRecord = await db.collection("financial_records").findOne({})
+    expect(purchase?.items).toEqual([
+      { name: "Product", quantity: 48, price: 1.89, total: 85.92 },
+    ])
+    expect(purchase?.invoice).toBe("telegram/invoice-1.pdf")
+    expect(financialRecord?.amount).toBe(85.92)
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 914.08 })
+    expect(await db.collection("movement_bank").countDocuments()).toBe(1)
+  })
+
+  it("keeps one Telegram purchase and one financial effect across concurrent registrations", async () => {
+    await seedPurchaseConcept()
+    const registration = createTelegramPurchaseRegistration()
+    const input = telegramPurchaseInput(
+      "telegram-concurrent-integration",
+      telegramPurchaseResponse("MATCHED")
+    )
+
+    await Promise.all(
+      Array.from({ length: 10 }, () => registration.service.execute(input))
+    )
+
+    expect(await db.collection("purchases").countDocuments()).toBe(1)
+    expect(await db.collection("financial_records").countDocuments()).toBe(1)
+    expect(await db.collection("movement_bank").countDocuments()).toBe(1)
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 914.08 })
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 10 })
+    ).toMatchObject({ totalOutput: 85.92 })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 })
+    ).toMatchObject({ total: 85.92 })
+    const storedInvoices = await Promise.all(
+      registration.receiptStorage.store.mock.results.map(
+        (result) => result.value
+      )
+    )
+    const winner = await db.collection("purchases").findOne({})
+    const winnerInvoice = winner?.invoice
+    const deletedInvoices = registration.storage.deleteFile.mock.calls.map(
+      ([invoice]) => invoice
+    )
+
+    expect(registration.receiptStorage.store.mock.calls.length).toBeGreaterThan(
+      1
+    )
+    expect(new Set(storedInvoices).size).toBe(storedInvoices.length)
+    expect(winnerInvoice).toBeDefined()
+    expect(storedInvoices).toContain(winnerInvoice)
+    expect(deletedInvoices).not.toContain(winnerInvoice)
+    expect(
+      deletedInvoices.every((invoice) => storedInvoices.includes(invoice))
+    ).toBe(true)
+    expect(new Set(deletedInvoices).size).toBe(deletedInvoices.length)
+
+    const uploadsBeforeRetry =
+      registration.receiptStorage.store.mock.calls.length
+    await registration.service.execute(input)
+    expect(registration.receiptStorage.store).toHaveBeenCalledTimes(
+      uploadsBeforeRetry
+    )
+    expect(await db.collection("purchases").countDocuments()).toBe(1)
   })
 
   it("returns the confirmed purchase on sequential Assistance retries", async () => {

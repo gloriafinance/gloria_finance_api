@@ -8,12 +8,14 @@ import {
 import { telegramFlowText } from "@/package/chatbot/localization/TelegramFlow.localization"
 import type { GloriaAssistanceResponse } from "@/package/chatbot/services/GloriaAssistance.client"
 import { GloriaAssistanceError } from "@/package/chatbot/services/GloriaAssistance.client"
+import { TelegramPurchaseRegistrationError } from "@/package/chatbot/services/TelegramPurchaseRegistration"
 import type {
   CatalogStep,
   TelegramAttachment,
   TelegramAssistanceJobData,
   TelegramSession,
 } from "@/package/chatbot/types/TelegramFlow.type"
+import type { TelegramPendingOperation } from "@/package/chatbot/types/TelegramPendingOperation.type"
 
 const RESULT_KEY = "telegram:assistance:state:v4:church-1:user-1:session-1"
 
@@ -70,6 +72,15 @@ const cachedSuccess = JSON.stringify({
   },
 })
 
+const cachedRegistered = (() => {
+  const state = JSON.parse(cachedSuccess)
+  return JSON.stringify({
+    ...state,
+    registration: { status: "REGISTERED", updatedAt: 1 },
+    notification: { ...state.notification, status: "DELIVERED" },
+  })
+})()
+
 const session = (
   overrides: Partial<TelegramAssistanceJobData> = {}
 ): TelegramAssistanceJobData => ({
@@ -80,7 +91,7 @@ const session = (
   sessionId: "session-1",
   requestId: "erp-request-1",
   correlationId: "session-1",
-  jobId: "telegram-assistance-session-1",
+  jobId: "telegram-assistance-registration-session-1",
   action: "PURCHASE",
   lang: "es",
   country: "BR",
@@ -108,6 +119,8 @@ function fixture(
     concepts?: typeof defaultConcepts
     notify?: TelegramAssistanceDependencies["notify"]
     cacheWriteError?: Error
+    cacheWriteErrors?: Error[]
+    pendingOperation?: TelegramPendingOperation
   } = {}
 ) {
   const messages: string[] = []
@@ -123,19 +136,38 @@ function fixture(
   }))
   const generate = jest.fn(async () => assistanceResult)
   let cachedValue = options.cached ?? null
+  let cacheWriteAttempt = 0
   const cache = {
     get: jest.fn(async () => cachedValue),
-    set: jest.fn(async (_key: string, value: string) => {
-      if (options.cacheWriteError) throw options.cacheWriteError
+    set: jest.fn(async (_key: string, value: string, ...args: unknown[]) => {
+      const configuredError =
+        options.cacheWriteErrors?.[cacheWriteAttempt++] ??
+        options.cacheWriteError
+      if (configuredError) throw configuredError
+      if (args.includes("NX") && cachedValue != null) return null
       cachedValue = value
       return "OK"
     }),
+    eval: jest.fn(
+      async (
+        _script: string,
+        _keyCount: number,
+        _key: string,
+        expectedRaw: string,
+        nextRaw: string,
+        _ttl: string
+      ) => {
+        if (cachedValue == null || cachedValue !== expectedRaw) return 0
+        cachedValue = nextRaw
+        return 1
+      }
+    ),
   }
   const isFinalAttempt = jest.fn(async () => false)
   const can = jest.fn(async () => options.allowed ?? true)
 
   const createPendingOperation = jest.fn(async () => true)
-  const getPendingOperation = jest.fn(async () => undefined)
+  const getPendingOperation = jest.fn(async () => options.pendingOperation)
   const sendOptions = jest.fn(async (_chatId: string, message: string) => {
     messages.push(message)
   })
@@ -150,6 +182,15 @@ function fixture(
       messages.push(payload.message)
       return { queued: false, confirmed: true }
     })
+  const purchaseRegistration = {
+    execute: jest.fn(async () => ({
+      purchase: {},
+      financialConceptName: "Compra operativa",
+      costCenterName: "Cost Center",
+      availabilityAccountName: "Account",
+      currencySymbol: "R$",
+    })),
+  }
 
   const deps = {
     bot: {
@@ -172,6 +213,7 @@ function fixture(
     cache: cache as unknown as Pick<Redis, "get" | "set">,
     isFinalAttempt,
     notify,
+    purchaseRegistration,
     pendingOperations: {
       get: getPendingOperation,
       create: createPendingOperation,
@@ -199,6 +241,7 @@ function fixture(
     sendOptions,
     sendTelegramMessage,
     notify,
+    purchaseRegistration,
   }
 }
 
@@ -230,9 +273,9 @@ describe("TelegramAssistanceJob", () => {
       172800
     )
     const message = f.messages.at(-1)!
-    expect(message).toContain("VALID")
-    expect(message).toContain("10.00 BRL")
-    expect(message).toContain("Compra operativa (MATCHED)")
+    expect(message).toContain("Compra registrada")
+    expect(message).toContain("R$ 10.00")
+    expect(message).toContain("Compra operativa")
   })
 
   it("reports the extraction status and issues to the user", async () => {
@@ -332,15 +375,168 @@ describe("TelegramAssistanceJob", () => {
 
     expect(f.generate).not.toHaveBeenCalled()
     expect(f.downloadFile).not.toHaveBeenCalled()
-    expect(f.cache.set).toHaveBeenCalledWith(
-      RESULT_KEY,
-      expect.stringContaining('"status":"DELIVERED"'),
-      "EX",
-      172800
-    )
+    expect(f.cache.eval).toHaveBeenCalled()
+    expect(
+      JSON.parse((await f.cache.get(RESULT_KEY))!).notification.status
+    ).toBe("DELIVERED")
     const message = f.messages.at(-1)!
-    expect(message).toContain("VALID")
-    expect(message).toContain("Compra operativa (MATCHED)")
+    expect(message).toContain("Compra registrada")
+    expect(message).toContain("Compra operativa")
+  })
+
+  it("does not auto-register a job created before registration activation", async () => {
+    const f = fixture({ cached: cachedSuccess })
+
+    await f.job.handle(session({ jobId: "telegram-assistance-session-1" }))
+
+    expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+    expect(f.generate).not.toHaveBeenCalled()
+  })
+
+  it("does not reactivate a historical job when its resolved selection is present", async () => {
+    const f = fixture({
+      cached: cachedSuccess,
+      pendingOperation: {
+        sessionId: "session-1",
+        requestId: "assistance-1",
+        operationType: "PURCHASE",
+        churchId: "church-1",
+        userId: "user-1",
+        chatId: "100",
+        telegramUserId: "100",
+        costCenterId: "cost-1",
+        availabilityAccountId: "account-1",
+        description: "Compra de toner",
+        attachments: [],
+        assistanceResponse: assistanceResult,
+        options: [{ id: "concept-1", label: "Compra operativa" }],
+        selectedFinancialConcept: {
+          id: "concept-1",
+          name: "Compra operativa",
+        },
+        status: "RESOLVED",
+        revision: 1,
+        page: 0,
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+      },
+    })
+
+    await f.job.handle(session({ jobId: "telegram-assistance-session-1" }))
+
+    expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+    expect(f.generate).not.toHaveBeenCalled()
+  })
+
+  it("does not invoke Assistance for a historical job without a cached extraction", async () => {
+    const f = fixture()
+
+    await f.job.handle(session({ jobId: "telegram-assistance-session-1" }))
+
+    expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(f.downloadFile).not.toHaveBeenCalled()
+  })
+
+  it("retries registration state persistence after a committed purchase", async () => {
+    const f = fixture({
+      cached: cachedSuccess,
+      cacheWriteErrors: [new Error("Redis registration state timeout")],
+    })
+
+    await expect(f.job.handle(session())).rejects.toThrow(
+      "Redis registration state timeout"
+    )
+    expect(f.purchaseRegistration.execute).toHaveBeenCalledTimes(1)
+    expect(f.generate).not.toHaveBeenCalled()
+
+    await f.job.handle(session())
+
+    expect(f.purchaseRegistration.execute).toHaveBeenCalledTimes(2)
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(f.messages.at(-1)).toContain("Compra registrada")
+  })
+
+  it("preserves the cached registered result when Redis recovery reads fail", async () => {
+    const f = fixture({ cached: cachedSuccess })
+    await f.job.handle(session())
+    expect(f.purchaseRegistration.execute).toHaveBeenCalledTimes(1)
+    const writesBeforeRecovery = f.cache.set.mock.calls.length
+    f.cache.get.mockRejectedValueOnce(new Error("Redis read timeout"))
+
+    await expect(f.job.handle(session())).rejects.toThrow(
+      "Telegram Assistance recovery could not be completed"
+    )
+    expect(f.purchaseRegistration.execute).toHaveBeenCalledTimes(1)
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(f.cache.set).toHaveBeenCalledTimes(writesBeforeRecovery)
+
+    f.isFinalAttempt.mockResolvedValueOnce(true)
+    f.cache.get.mockRejectedValueOnce(new Error("Redis read timeout"))
+    await expect(f.job.handle(session())).rejects.toMatchObject({
+      name: "UnrecoverableError",
+    })
+    expect(f.purchaseRegistration.execute).toHaveBeenCalledTimes(1)
+    expect(f.messages.at(-1)).toContain("Verifica el movimiento")
+  })
+
+  it("preserves a registered result when authorization lookup fails", async () => {
+    const f = fixture({ cached: cachedSuccess })
+    await f.job.handle(session())
+    expect(f.purchaseRegistration.execute).toHaveBeenCalledTimes(1)
+    const writesBeforeRecovery = f.cache.set.mock.calls.length
+
+    f.can.mockRejectedValueOnce(new Error("Mongo authorization timeout"))
+    await expect(f.job.handle(session())).rejects.toThrow(
+      "Telegram Assistance recovery could not be completed"
+    )
+    expect(f.purchaseRegistration.execute).toHaveBeenCalledTimes(1)
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(f.cache.set).toHaveBeenCalledTimes(writesBeforeRecovery)
+
+    f.isFinalAttempt.mockResolvedValueOnce(true)
+    f.can.mockRejectedValueOnce(new Error("Mongo authorization timeout"))
+    await expect(f.job.handle(session())).rejects.toMatchObject({
+      name: "UnrecoverableError",
+    })
+    expect(f.purchaseRegistration.execute).toHaveBeenCalledTimes(1)
+    expect(f.messages.at(-1)).toContain("Verifica el movimiento")
+  })
+
+  it("preserves a registered purchase when a permission denial notification fails", async () => {
+    const f = fixture({ cached: cachedRegistered, allowed: false })
+    f.sendTelegramMessage.mockRejectedValueOnce(new Error("Telegram down"))
+    f.isFinalAttempt.mockResolvedValueOnce(true)
+
+    await expect(f.job.handle(session())).rejects.toMatchObject({
+      name: "UnrecoverableError",
+    })
+
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+    expect(f.notify).not.toHaveBeenCalled()
+    const stored = JSON.parse((await f.cache.get(RESULT_KEY))!)
+    expect(stored.kind).toBe("SUCCESS")
+    expect(stored.registration.status).toBe("REGISTERED")
+  })
+
+  it("does not overwrite a registered purchase with a registration failure", async () => {
+    const f = fixture({ cached: cachedSuccess })
+    f.purchaseRegistration.execute.mockImplementationOnce(async () => {
+      await f.cache.set(RESULT_KEY, cachedRegistered)
+      throw new TelegramPurchaseRegistrationError(
+        "conflict",
+        false,
+        "Purchase operation conflicts with stored data"
+      )
+    })
+
+    await f.job.handle(session())
+
+    const stored = JSON.parse((await f.cache.get(RESULT_KEY))!)
+    expect(stored.kind).toBe("SUCCESS")
+    expect(stored.registration.status).toBe("REGISTERED")
+    expect(f.notify).not.toHaveBeenCalled()
   })
 
   it("uses the historical catalog when the active concept was deactivated", async () => {
@@ -349,7 +545,7 @@ describe("TelegramAssistanceJob", () => {
     await f.job.handle(session())
 
     expect(f.generate).not.toHaveBeenCalled()
-    expect(f.messages.at(-1)).toContain("Compra operativa (MATCHED)")
+    expect(f.messages.at(-1)).toContain("Compra operativa")
   })
 
   it("rejects the operation when the permission was revoked", async () => {
@@ -663,12 +859,12 @@ describe("TelegramAssistanceJob", () => {
     expect(JSON.parse((await f.cache.get(RESULT_KEY))!).kind).toBe("SUCCESS")
   })
 
-  it("keeps SUCCESS when notification dispatch fails after persistence", async () => {
-    const f = fixture({
-      notify: jest.fn(async () => {
-        throw new Error("notification queue unavailable")
-      }),
-    })
+  it("retries only the notification after a registered purchase", async () => {
+    const notify = jest
+      .fn<NonNullable<TelegramAssistanceDependencies["notify"]>>()
+      .mockRejectedValueOnce(new Error("notification queue unavailable"))
+      .mockResolvedValueOnce({ queued: false, confirmed: true })
+    const f = fixture({ notify })
     f.generate.mockResolvedValueOnce({
       ...assistanceResult,
       financialConcept: {
@@ -677,13 +873,20 @@ describe("TelegramAssistanceJob", () => {
       },
     })
 
-    await expect(f.job.handle(session())).rejects.toMatchObject({
-      name: "UnrecoverableError",
-    })
+    await expect(f.job.handle(session())).rejects.toThrow(
+      "notification queue unavailable"
+    )
     expect(f.generate).toHaveBeenCalledTimes(1)
     const stored = JSON.parse((await f.cache.get(RESULT_KEY))!)
     expect(stored.kind).toBe("SUCCESS")
+    expect(stored.registration.status).toBe("REGISTERED")
     expect(stored.notification.status).toBe("PENDING")
+
+    await f.job.handle(session())
+
+    expect(f.generate).toHaveBeenCalledTimes(1)
+    expect(f.purchaseRegistration.execute).toHaveBeenCalledTimes(1)
+    expect(notify).toHaveBeenCalledTimes(2)
   })
 
   it("defers a retryable Assistance failure until BullMQ exhausts attempts", async () => {

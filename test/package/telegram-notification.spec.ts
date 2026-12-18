@@ -10,6 +10,20 @@ function createCache(initial: unknown) {
       value = next
       return "OK"
     }),
+    eval: jest.fn(
+      async (
+        _script: string,
+        _keyCount: number,
+        _key: string,
+        expectedRaw: string,
+        nextRaw: string,
+        _ttl: string
+      ) => {
+        if (value !== expectedRaw) return 0
+        value = nextRaw
+        return 1
+      }
+    ),
     read: () => JSON.parse(value),
   }
 }
@@ -228,6 +242,75 @@ describe("TelegramAssistanceNotificationJob", () => {
         ]),
       ])
     )
+    expect(cache.read().notification.status).toBe("DELIVERED")
+  })
+
+  it("does not let an old manual prompt mark the final confirmation delivered", async () => {
+    const pendingOperation = buildManualPendingOperation()
+    const manualState = {
+      ...deferredState,
+      pendingOperation,
+      notification: {
+        ...deferredState.notification,
+        deliveryType: "MANUAL_CONCEPT_PROMPT" as const,
+        deliveryId: "prompt",
+      },
+    }
+    const cache = createCache(manualState)
+    const pendingOperations = {
+      get: jest.fn(async () => undefined),
+      create: jest.fn(async () => true),
+      run: jest.fn(),
+    }
+    const job = new TelegramAssistanceNotificationJob(
+      cache,
+      {
+        can: jest.fn(async () => true),
+      },
+      pendingOperations
+    )
+    jest.spyOn(job, "sendOptions").mockImplementation(async () => {
+      const current = cache.read()
+      const { pendingOperation: _pendingOperation, ...withoutPending } = current
+      await cache.set(
+        payload.stateKey,
+        JSON.stringify({
+          ...withoutPending,
+          notification: {
+            ...current.notification,
+            status: "PENDING",
+            deliveryType: "MESSAGE",
+            deliveryId: "registered",
+            message: "Compra registrada",
+          },
+        })
+      )
+    })
+
+    await job.handle({
+      ...payload,
+      deliveryId: "prompt",
+      deliveryType: "MANUAL_CONCEPT_PROMPT",
+    })
+
+    expect(cache.read().notification).toEqual(
+      expect.objectContaining({
+        deliveryId: "registered",
+        status: "PENDING",
+      })
+    )
+
+    const send = jest
+      .spyOn(job, "sendTelegramMessage")
+      .mockResolvedValueOnce(undefined)
+    await job.handle({
+      ...payload,
+      deliveryId: "registered",
+      message: "Compra registrada",
+      deliveryType: "MESSAGE",
+    })
+
+    expect(send).toHaveBeenCalledWith("100", "Compra registrada")
     expect(cache.read().notification.status).toBe("DELIVERED")
   })
 })

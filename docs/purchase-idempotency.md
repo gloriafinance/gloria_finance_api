@@ -56,5 +56,19 @@ transaction has aborted; the committed winner is loaded and validated. Other
 
 The guarantee depends on MongoDB transactions being available through a real
 replica set or Atlas. The transaction does not coordinate Redis, BullMQ, or
-external services, and no automatic Telegram purchase registration is part of
-this change.
+external services; the Telegram orchestration handles those integrations around
+the same deterministic financial operation.
+
+Telegram purchase registration stores the validated Assistance extraction in
+`telegram:assistance:state:v4:<encoded churchId>:<encoded userId>:<sessionId>`.
+Automatic registration jobs use the `telegram-assistance-registration-` prefix;
+manual continuations use `telegram-purchase-registration-`. Jobs with the old
+pre-activation identity are not treated as registration jobs, so historical
+extractions cannot register accidentally. Notification delivery generations are
+updated by parsing and serializing the state in TypeScript, then using Lua only
+for an atomic raw-value compare-and-set. This preserves empty arrays, `null`
+values, the complete Assistance payload, and the existing 48-hour TTL; a stale
+worker cannot overwrite a later notification state. A registered purchase is recovered
+from `REGISTERED` for notification delivery only, while an extraction retry
+re-enters `RecordPurchase`, which validates the deterministic purchase and its
+financial record without creating a duplicate.

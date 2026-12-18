@@ -61,6 +61,10 @@ type FlowText = ReturnType<typeof telegramFlowText>
 export class TelegramFlowService {
   private readonly logger = Logger(TelegramFlowService.name)
   private readonly renderer: TelegramFlowRenderer
+  private readonly dispatchPurchaseRegistration: (
+    operation: TelegramPendingOperation,
+    lang: string
+  ) => Promise<void>
 
   constructor(
     private readonly sessions: TelegramSessionStore,
@@ -69,8 +73,13 @@ export class TelegramFlowService {
     private readonly catalogs: TelegramFinancialCatalogs,
     private readonly bot: TelegramFlowBot,
     private readonly dispatch: (session: TelegramSession) => Promise<void>,
-    private readonly pendingOperations: TelegramPendingOperationStore = TelegramPendingOperationService.getInstance()
+    private readonly pendingOperations: TelegramPendingOperationStore = TelegramPendingOperationService.getInstance(),
+    dispatchPurchaseRegistration: (
+      operation: TelegramPendingOperation,
+      lang: string
+    ) => Promise<void>
   ) {
+    this.dispatchPurchaseRegistration = dispatchPurchaseRegistration
     this.renderer = new TelegramFlowRenderer(bot)
   }
 
@@ -570,6 +579,8 @@ export class TelegramFlowService {
     lang: string
   ): Promise<void> {
     const text = telegramFlowText(lang)
+    let operationToDispatch: TelegramPendingOperation | undefined
+    let shouldInvalidateButtons = false
     try {
       await this.pendingOperations.run(sessionId, async (pending, save) => {
         if (!pending) {
@@ -646,14 +657,9 @@ export class TelegramFlowService {
             sessionId,
           })
           if (this.bot.editMessageReplyMarkup) {
-            await this.bot
-              .editMessageReplyMarkup(actor.chatId, event.messageId, [])
-              .catch(() => undefined)
+            shouldInvalidateButtons = true
           }
-          await this.bot.sendTelegramMessage(
-            actor.chatId,
-            text.conceptSelected(pending.selectedFinancialConcept?.name ?? "")
-          )
+          operationToDispatch = pending
           return
         }
 
@@ -711,11 +717,16 @@ export class TelegramFlowService {
         }
 
         // 5. Consultar nuevamente el catálogo financiero
-        const activeConcepts = await this.catalogs.list(
-          pending.churchId,
-          pending.operationType,
-          "FINANCIAL_CONCEPT"
+        const allowedConceptIds = new Set(
+          pending.options.map((option) => option.id)
         )
+        const activeConcepts = (
+          await this.catalogs.list(
+            pending.churchId,
+            pending.operationType,
+            "FINANCIAL_CONCEPT"
+          )
+        ).filter((concept) => allowedConceptIds.has(concept.id))
 
         // Handle Pagination: next / previous
         if (value === "next" || value === "previous") {
@@ -793,6 +804,7 @@ export class TelegramFlowService {
         pending.status = "RESOLVED"
         pending.updatedAt = Date.now()
         await save(pending)
+        operationToDispatch = pending
 
         this.logger.info("telegram.pending_operation.resolved", {
           sessionId,
@@ -801,18 +813,22 @@ export class TelegramFlowService {
         })
 
         // 8. Invalidar los botones anteriores
-        if (this.bot.editMessageReplyMarkup) {
+        shouldInvalidateButtons = true
+      })
+      if (operationToDispatch) {
+        await this.dispatchPurchaseRegistration(operationToDispatch, lang)
+        if (shouldInvalidateButtons && this.bot.editMessageReplyMarkup) {
           await this.bot
             .editMessageReplyMarkup(actor.chatId, event.messageId, [])
             .catch(() => undefined)
         }
-
-        // 9. Notificar que la compra está preparada para su registro
         await this.bot.sendTelegramMessage(
           actor.chatId,
-          text.conceptSelected(matchedActive.label)
+          text.conceptSelected(
+            operationToDispatch.selectedFinancialConcept?.name ?? ""
+          )
         )
-      })
+      }
     } catch (error) {
       this.logger.error("telegram.pending_operation.error", {
         sessionId,

@@ -93,7 +93,7 @@ const createSession = (
   sessionId: "session-1",
   requestId: "erp-request-1",
   correlationId: "session-1",
-  jobId: "telegram-assistance-session-1",
+  jobId: "telegram-assistance-registration-session-1",
   action: "PURCHASE",
   lang: "es",
   country: "BR",
@@ -410,6 +410,20 @@ describe("Telegram Manual Financial Concept Selection", () => {
           cachedValue = value
           return "OK"
         }),
+        eval: jest.fn(
+          async (
+            _script: string,
+            _keyCount: number,
+            _key: string,
+            expectedRaw: string,
+            nextRaw: string,
+            _ttl: string
+          ) => {
+            if (cachedValue == null || cachedValue !== expectedRaw) return 0
+            cachedValue = nextRaw
+            return 1
+          }
+        ),
       }
 
       const bot = {
@@ -431,6 +445,16 @@ describe("Telegram Manual Financial Concept Selection", () => {
         messages.push(payload.message)
         return { queued: false, confirmed: true }
       })
+      const purchaseRegistration = {
+        execute: jest.fn(async () => ({
+          purchase: {},
+          financialConceptName: "Compra operativa",
+          costCenterName: "Cost Center",
+          availabilityAccountName: "Account",
+          currencySymbol: "R$",
+        })),
+      }
+      const isFinalAttempt = jest.fn(async () => false)
 
       const job = new TelegramAssistanceJob({
         bot,
@@ -450,9 +474,10 @@ describe("Telegram Manual Financial Concept Selection", () => {
         },
         assistance: { generate },
         cache: cache as unknown as Pick<Redis, "get" | "set">,
-        isFinalAttempt: jest.fn(async () => false),
+        isFinalAttempt,
         notify,
         pendingOperations,
+        purchaseRegistration,
       })
 
       return {
@@ -466,6 +491,8 @@ describe("Telegram Manual Financial Concept Selection", () => {
         cache,
         bot,
         notify,
+        purchaseRegistration,
+        isFinalAttempt,
       }
     }
 
@@ -527,8 +554,8 @@ describe("Telegram Manual Financial Concept Selection", () => {
       expect(await f.pendingOperations.get("session-1")).toBeUndefined()
       expect(f.sentOptions.length).toBe(0)
       expect(f.messages.length).toBe(1)
-      expect(f.messages[0]).toContain("VALID")
-      expect(f.messages[0]).toContain("Compra operativa (MATCHED)")
+      expect(f.messages[0]).toContain("Compra registrada")
+      expect(f.messages[0]).toContain("Compra operativa")
     })
 
     it("4. Invalid extractions maintain current behavior without manual prompt", async () => {
@@ -630,7 +657,7 @@ describe("Telegram Manual Financial Concept Selection", () => {
       expect(persisted.options[0]!.label).toBe("Infraestructura")
     })
 
-    it("7. RESOLVED sin caché de extracción conserva selección sin invocar Assistance", async () => {
+    it("7. RESOLVED sin caché de extracción falla explícitamente sin invocar Assistance", async () => {
       const existingResolved = createInitialPendingOperation("session-1", {
         status: "RESOLVED",
         revision: 1,
@@ -644,7 +671,9 @@ describe("Telegram Manual Financial Concept Selection", () => {
         pendingOperation: existingResolved,
       })
 
-      await f.job.handle(createSession())
+      await expect(f.job.handle(createSession())).rejects.toThrow(
+        "Manual purchase registration data expired"
+      )
 
       expect(f.generate).not.toHaveBeenCalled()
       expect(f.downloadFile).not.toHaveBeenCalled()
@@ -705,14 +734,14 @@ describe("Telegram Manual Financial Concept Selection", () => {
       const f = createJobFixture({
         cached: "{invalid-json",
       })
+      f.isFinalAttempt.mockResolvedValueOnce(true)
 
       await expect(f.job.handle(createSession())).rejects.toThrow(
-        "Cached Gloria Assistance result is invalid"
+        "Telegram Assistance recovery failed"
       )
 
       expect(f.generate).not.toHaveBeenCalled()
-      expect(f.messages.at(-1)).toContain("Ocurrió un error interno")
-      expect(f.messages.at(-1)).toContain("Referencia: session-1")
+      expect(f.messages.at(-1)).toContain("Verifica el movimiento")
     })
   })
 
@@ -723,6 +752,10 @@ describe("Telegram Manual Financial Concept Selection", () => {
         activeConcepts?: TelegramOption[]
         pendingOperation?: TelegramPendingOperation
         onCatalogList?: () => Promise<void>
+        dispatchPurchaseRegistration?: (
+          operation: TelegramPendingOperation,
+          lang: string
+        ) => Promise<void>
       } = {}
     ) {
       let allowed = options.allowed ?? true
@@ -791,6 +824,8 @@ describe("Telegram Manual Financial Concept Selection", () => {
           }
         ),
       }
+      const dispatchPurchaseRegistration =
+        options.dispatchPurchaseRegistration ?? (async () => undefined)
 
       const service = new TelegramFlowService(
         sessionStore,
@@ -810,7 +845,8 @@ describe("Telegram Manual Financial Concept Selection", () => {
         },
         bot,
         async () => {},
-        pendingStore
+        pendingStore,
+        dispatchPurchaseRegistration
       )
 
       let updateCount = 0
@@ -847,12 +883,17 @@ describe("Telegram Manual Financial Concept Selection", () => {
         setActiveConcepts(concepts: TelegramOption[]) {
           activeConcepts = concepts
         },
+        dispatchPurchaseRegistration,
       }
     }
 
     it("12. Selección exitosa resolves operation, invalidates buttons, and retains original response", async () => {
       const pending = createInitialPendingOperation()
-      const f = createFlowFixture({ pendingOperation: pending })
+      const dispatchPurchaseRegistration = jest.fn(async () => undefined)
+      const f = createFlowFixture({
+        pendingOperation: pending,
+        dispatchPurchaseRegistration,
+      })
 
       await f.sendCallback(pendingOperationCallbackData(pending, "0"))
 
@@ -869,7 +910,40 @@ describe("Telegram Manual Financial Concept Selection", () => {
         "Concepto financiero seleccionado: Concept 1"
       )
       expect(f.messages.at(-1)).toContain(
-        "La compra está preparada para su registro"
+        "La continuación del registro fue enviada para procesamiento"
+      )
+      expect(dispatchPurchaseRegistration).toHaveBeenCalledWith(
+        expect.objectContaining({ status: "RESOLVED" }),
+        "es"
+      )
+    })
+
+    it("12c. Recupera el encolado si falla después de persistir la selección", async () => {
+      const pending = createInitialPendingOperation()
+      const dispatchPurchaseRegistration = jest
+        .fn<
+          (operation: TelegramPendingOperation, lang: string) => Promise<void>
+        >()
+        .mockRejectedValueOnce(new Error("queue unavailable"))
+        .mockResolvedValueOnce(undefined)
+      const f = createFlowFixture({
+        pendingOperation: pending,
+        dispatchPurchaseRegistration,
+      })
+      const callback = pendingOperationCallbackData(pending, "0")
+
+      await expect(f.sendCallback(callback)).rejects.toThrow(
+        "queue unavailable"
+      )
+      expect((await f.pendingStore.get("session-1"))?.status).toBe("RESOLVED")
+      expect(f.editedMarkups).toHaveLength(0)
+
+      await f.sendCallback(callback)
+
+      expect(dispatchPurchaseRegistration).toHaveBeenCalledTimes(2)
+      expect(f.editedMarkups).toHaveLength(1)
+      expect(f.messages.at(-1)).toContain(
+        "Concepto financiero seleccionado: Concept 1"
       )
     })
 
@@ -1004,6 +1078,25 @@ describe("Telegram Manual Financial Concept Selection", () => {
       const recoveredKeyboard = f.editedMarkups[0]!.keyboard as any[]
       expect(recoveredKeyboard[0][0].text).toBe("Concept 2")
       expect(recoveredKeyboard[0][0].callback_data).toBe("c:session-1:1:0")
+    })
+
+    it("15b. No ofrece conceptos agregados después de la extracción", async () => {
+      const pending = createInitialPendingOperation()
+      const f = createFlowFixture({
+        pendingOperation: pending,
+        activeConcepts: [
+          { id: "c-11", label: "Concept 11 agregado" },
+          { id: "c-1", label: "Concept 1" },
+        ],
+      })
+
+      await f.sendCallback(pendingOperationCallbackData(pending, "next"))
+
+      const updated = (await f.pendingStore.get("session-1"))!
+      expect(updated.options.map((option) => option.id)).toEqual(["c-1"])
+      expect(updated.options).not.toContainEqual(
+        expect.objectContaining({ id: "c-11" })
+      )
     })
 
     it("16. Callback obsoleto revalida permisos y rechaza si fueron revocados", async () => {

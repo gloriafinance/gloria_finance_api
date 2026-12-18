@@ -4,6 +4,7 @@ import {
   parseTelegramAssistanceState,
   type TelegramAssistanceCache,
 } from "@/package/chatbot/services/TelegramAssistanceState"
+import { validateGloriaAssistanceResponse } from "@/package/chatbot/services/GloriaAssistance.client"
 
 const notification = {
   status: "PENDING",
@@ -107,6 +108,77 @@ describe("TelegramAssistanceState", () => {
   })
 
   it("updates notification state only for a valid cached envelope", async () => {
+    const assistanceResult = {
+      requestId: "assistance-1",
+      operationType: "PURCHASE" as const,
+      status: "VALID" as const,
+      purchase: {
+        purchaseDate: "2026-10-03",
+        currency: null,
+        total: "85.92",
+        tax: "7.50",
+        items: [
+          { name: "Product", quantity: "48", price: "1.89", total: "85.92" },
+        ],
+      },
+      issues: [],
+      financialConcept: {
+        financialConceptId: "concept-1",
+        status: "MATCHED" as const,
+      },
+    }
+    let stored = JSON.stringify({
+      version: 4,
+      kind: "SUCCESS",
+      result: assistanceResult,
+      financialConcepts: [
+        { financialConceptId: "concept-1", name: "Purchase" },
+      ],
+      extraEmptyArray: [],
+      extraNull: null,
+      notification,
+    })
+    const cache: TelegramAssistanceCache = {
+      get: async () => stored,
+      set: async (_key, value) => {
+        stored = value
+        return "OK"
+      },
+      eval: async (_script, _keyCount, _key, expectedRaw, nextRaw, _ttl) => {
+        if (stored !== expectedRaw) return 0
+        stored = nextRaw
+        return 1
+      },
+    }
+
+    const updated = await markTelegramNotificationStatus(
+      cache,
+      "state-key",
+      "DELIVERED",
+      "delivery-1"
+    )
+
+    expect(updated).toBe(true)
+    const updatedState = JSON.parse(stored)
+    expect(updatedState.notification.status).toBe("DELIVERED")
+    expect(updatedState.result.issues).toEqual([])
+    expect(updatedState.result.purchase.items).toEqual([
+      { name: "Product", quantity: "48", price: "1.89", total: "85.92" },
+    ])
+    expect(updatedState.extraEmptyArray).toEqual([])
+    expect(updatedState.extraNull).toBeNull()
+    expect(
+      validateGloriaAssistanceResponse(
+        updatedState.result,
+        updatedState.financialConcepts.map(
+          (concept: { financialConceptId: string }) =>
+            concept.financialConceptId
+        )
+      )
+    ).toEqual(assistanceResult)
+  })
+
+  it("retries a same-generation CAS loss but never overwrites a later delivery generation", async () => {
     let stored = JSON.stringify({
       version: 4,
       kind: "FAILURE",
@@ -116,21 +188,33 @@ describe("TelegramAssistanceState", () => {
       correlationId: "session-1",
       notification,
     })
+    let attempts = 0
     const cache: TelegramAssistanceCache = {
       get: async () => stored,
-      set: async (_key, value) => {
-        stored = value
-        return "OK"
+      set: async () => "OK",
+      eval: async (_script, _keyCount, _key, expectedRaw, nextRaw, _ttl) => {
+        attempts++
+        if (attempts === 1) {
+          stored = JSON.stringify({
+            ...JSON.parse(stored),
+            notification: { ...notification, deliveryId: "delivery-2" },
+          })
+          return 0
+        }
+        if (stored !== expectedRaw) return 0
+        stored = nextRaw
+        return 1
       },
     }
 
-    const updated = await markTelegramNotificationStatus(
-      cache,
-      "state-key",
-      "DELIVERED"
-    )
-
-    expect(updated).toBe(true)
-    expect(JSON.parse(stored).notification.status).toBe("DELIVERED")
+    expect(
+      await markTelegramNotificationStatus(
+        cache,
+        "state-key",
+        "DELIVERED",
+        "delivery-1"
+      )
+    ).toBe(false)
+    expect(JSON.parse(stored).notification.deliveryId).toBe("delivery-2")
   })
 })

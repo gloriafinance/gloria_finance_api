@@ -78,6 +78,16 @@ export class TelegramAssistanceNotificationJob
         "Telegram Assistance notification state is invalid"
       )
     }
+    if (state.notification.deliveryId !== args.deliveryId) {
+      this.logger.info("telegram.assistance.notification_stale", {
+        sessionId: args.sessionId,
+        correlationId: args.correlationId,
+        stateKey: args.stateKey,
+        deliveryId: args.deliveryId,
+        currentDeliveryId: state.notification.deliveryId,
+      })
+      return
+    }
     if (
       state.notification.status === "DELIVERED" ||
       state.notification.status === "SUPPRESSED"
@@ -107,7 +117,8 @@ export class TelegramAssistanceNotificationJob
       await markTelegramNotificationStatus(
         this.cache,
         args.stateKey,
-        "SUPPRESSED"
+        "SUPPRESSED",
+        args.deliveryId
       )
       this.logger.warn("telegram.assistance.notification_suppressed", {
         sessionId: state.notification.sessionId,
@@ -119,7 +130,11 @@ export class TelegramAssistanceNotificationJob
     }
 
     if (state.notification.deliveryType === "MANUAL_CONCEPT_PROMPT") {
-      const delivered = await this.sendManualConceptPrompt(state, args.stateKey)
+      const delivered = await this.sendManualConceptPrompt(
+        state,
+        args.stateKey,
+        args.deliveryId
+      )
       if (!delivered) return
     } else {
       await this.sendTelegramMessage(
@@ -131,12 +146,17 @@ export class TelegramAssistanceNotificationJob
     const markedDelivered = await markTelegramNotificationStatus(
       this.cache,
       args.stateKey,
-      "DELIVERED"
+      "DELIVERED",
+      args.deliveryId
     )
     if (!markedDelivered) {
-      throw new Error(
-        "Telegram Assistance notification state could not be updated"
-      )
+      this.logger.info("telegram.assistance.notification_stale", {
+        sessionId: args.sessionId,
+        correlationId: args.correlationId,
+        stateKey: args.stateKey,
+        deliveryId: args.deliveryId,
+      })
+      return
     }
 
     this.logger.info("telegram.assistance.notification.delivered", {
@@ -148,12 +168,18 @@ export class TelegramAssistanceNotificationJob
 
   private async sendManualConceptPrompt(
     state: Extract<ParsedTelegramAssistanceState, { version: 4 }>,
-    stateKey: string
+    stateKey: string,
+    deliveryId: string
   ): Promise<boolean> {
     const notification = state.notification
     const operation = await this.getOrCreatePendingOperation(state)
     if (!operation) {
-      await markTelegramNotificationStatus(this.cache, stateKey, "SUPPRESSED")
+      await markTelegramNotificationStatus(
+        this.cache,
+        stateKey,
+        "SUPPRESSED",
+        deliveryId
+      )
       this.logger.warn("telegram.assistance.manual_prompt_suppressed", {
         sessionId: notification.sessionId,
         correlationId: notification.correlationId,
@@ -263,9 +289,14 @@ export type TelegramAssistanceNotificationPayload = {
 }
 
 export function buildTelegramAssistanceNotificationJobId(
-  sessionId: string
+  sessionId: string,
+  deliveryId: string
 ): string {
-  return `telegram-notification-${sessionId}`
+  return `telegram-notification-${encodeJobIdPart(sessionId)}-${encodeJobIdPart(deliveryId)}`
+}
+
+function encodeJobIdPart(value: string): string {
+  return Buffer.from(value, "utf8").toString("base64url")
 }
 
 function isTelegramAssistanceNotificationPayload(

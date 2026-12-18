@@ -23,9 +23,27 @@ import { TelegramLanguageService } from "./TelegramLanguage.service"
 import { FinancialTools } from "./chatbot/FinancialTools"
 import { TelegramFlowService } from "./TelegramFlow.service"
 import { TelegramPendingOperationService } from "./TelegramPendingOperation.service"
-import type { TelegramSession } from "../types/TelegramFlow.type"
+import type {
+  TelegramAssistanceJobData,
+  TelegramSession,
+} from "../types/TelegramFlow.type"
+import type { TelegramPendingOperation } from "../types/TelegramPendingOperation.type"
+import { TelegramReceiptStorage } from "./TelegramReceiptStorage"
+import {
+  TelegramPurchaseRegistration,
+  type TelegramPurchaseRegistrationDependencies,
+} from "./TelegramPurchaseRegistration"
+import { createRecordPurchase } from "@/Purchases/infrastructure/factories/PurchaseUseCaseFactory"
+import { PurchaseMongoRepository } from "@/Purchases/infrastructure/persistence/PurchaseMongoRepository"
+import { FinancialMonthValidator } from "@/ConsolidatedFinancial/applications"
+import { FinancialYearMongoRepository } from "@/ConsolidatedFinancial/infrastructure"
+import { StorageProviderService } from "@/Shared/infrastructure"
 
 export const TELEGRAM_ASSISTANCE_JOB = "TelegramAssistanceJob"
+const TELEGRAM_ASSISTANCE_REGISTRATION_JOB_PREFIX =
+  "telegram-assistance-registration-"
+const TELEGRAM_PURCHASE_REGISTRATION_JOB_PREFIX =
+  "telegram-purchase-registration-"
 const logger = Logger("TelegramAssistanceDispatch")
 
 export const buildTelegramAccess = () =>
@@ -51,6 +69,28 @@ export const buildTelegramCatalogs = () =>
     AvailabilityAccountMongoRepository.getInstance(),
     FinancialConceptMongoRepository.getInstance()
   )
+
+export function buildTelegramPurchaseRegistration(): TelegramPurchaseRegistration {
+  const storage = StorageProviderService.getInstance()
+  const dependencies: TelegramPurchaseRegistrationDependencies = {
+    access: buildTelegramAccess(),
+    users: UserMongoRepository.getInstance(),
+    accounts: AvailabilityAccountMongoRepository.getInstance(),
+    configuration: FinancialConfigurationMongoRepository.getInstance(),
+    concepts: FinancialConceptMongoRepository.getInstance(),
+    purchases: PurchaseMongoRepository.getInstance(),
+    financialMonth: new FinancialMonthValidator(
+      FinancialYearMongoRepository.getInstance()
+    ),
+    receiptStorage: new TelegramReceiptStorage(
+      new TelegramChatBotService(),
+      storage
+    ),
+    recordPurchase: createRecordPurchase(),
+    storage,
+  }
+  return new TelegramPurchaseRegistration(dependencies)
+}
 
 export async function dispatchTelegramAssistance(
   session: TelegramSession
@@ -89,8 +129,90 @@ export async function dispatchTelegramAssistance(
   })
 }
 
+export async function dispatchTelegramPurchaseRegistration(
+  operation: TelegramPendingOperation,
+  lang: string
+): Promise<void> {
+  const queue = QueueRegistry.getInstance().getQueue(TELEGRAM_ASSISTANCE_JOB)
+  if (!queue) {
+    throw new Error("Telegram Assistance queue unavailable")
+  }
+
+  const jobId = buildTelegramPurchaseRegistrationJobId(operation.sessionId)
+  const existing = await queue.getJob(jobId)
+  if (existing) {
+    const state = await existing.getState()
+    if (
+      state === "waiting" ||
+      state === "active" ||
+      state === "delayed" ||
+      state === "prioritized" ||
+      state === "completed"
+    ) {
+      return
+    }
+    if (state === "failed") await existing.remove()
+  }
+
+  const session: TelegramAssistanceJobData = {
+    churchId: operation.churchId,
+    userId: operation.userId,
+    chatId: operation.chatId,
+    telegramUserId: operation.telegramUserId,
+    ...(operation.memberId ? { memberId: operation.memberId } : {}),
+    sessionId: operation.sessionId,
+    requestId: operation.requestId,
+    correlationId: operation.sessionId,
+    jobId,
+    action: operation.operationType,
+    lang,
+    // The continuation always consumes the cached Assistance response and
+    // never uses the region for a new provider request.
+    country: "",
+    stepIndex: 3,
+    revision: operation.revision,
+    page: operation.page,
+    options: operation.options,
+    ready: true,
+    data: {
+      costCenterId: operation.costCenterId,
+      availabilityAccountId: operation.availabilityAccountId,
+      financialConceptId: operation.selectedFinancialConcept?.id,
+      description: operation.description,
+      attachments: operation.attachments,
+    },
+  }
+
+  await queue.add(TELEGRAM_ASSISTANCE_JOB, session, {
+    jobId,
+    attempts: 3,
+    backoff: { type: "exponential", delay: 5000 },
+    removeOnComplete: { age: 172800 },
+    removeOnFail: { age: 604800 },
+  })
+}
+
 export function buildTelegramAssistanceJobId(sessionId: string): string {
-  return `telegram-assistance-${sessionId}`
+  return `${TELEGRAM_ASSISTANCE_REGISTRATION_JOB_PREFIX}${sessionId}`
+}
+
+export function buildTelegramPurchaseRegistrationJobId(
+  sessionId: string
+): string {
+  return `${TELEGRAM_PURCHASE_REGISTRATION_JOB_PREFIX}${sessionId}`
+}
+
+export function isTelegramPurchaseRegistrationJob(jobId: string): boolean {
+  return (
+    jobId.startsWith(TELEGRAM_ASSISTANCE_REGISTRATION_JOB_PREFIX) ||
+    jobId.startsWith(TELEGRAM_PURCHASE_REGISTRATION_JOB_PREFIX)
+  )
+}
+
+export function isTelegramManualPurchaseRegistrationJob(
+  jobId: string
+): boolean {
+  return jobId.startsWith(TELEGRAM_PURCHASE_REGISTRATION_JOB_PREFIX)
 }
 
 let telegramFlow: TelegramFlowService | undefined
@@ -103,7 +225,8 @@ export function getTelegramFlow(): TelegramFlowService {
     buildTelegramCatalogs(),
     new TelegramChatBotService(),
     dispatchTelegramAssistance,
-    TelegramPendingOperationService.getInstance()
+    TelegramPendingOperationService.getInstance(),
+    dispatchTelegramPurchaseRegistration
   )
   return telegramFlow
 }

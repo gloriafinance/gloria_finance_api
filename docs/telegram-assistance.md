@@ -1,8 +1,9 @@
 # Conversación financiera por Telegram
 
 Glória Finance es dueño de la máquina de estados. Glória Assistance recibe una
-solicitud completa, no cada mensaje de Telegram. Este flujo no crea ningún asiento
-financiero.
+solicitud completa, no cada mensaje de Telegram. Una extracción válida y clasificada
+como `MATCHED` puede continuar automáticamente hasta registrar la compra; la
+selección manual usa la misma continuación antes de confirmar el movimiento.
 
 ## Configuración
 
@@ -69,8 +70,10 @@ El lock de Redis serializa las actualizaciones de la sesión, su lease se verifi
 escritura y las solicitudes ocupadas reciben un error HTTP reintentable. Los IDs de
 actualización se conservan durante 48 horas. La revisión invalida los botones de pasos y
 cargas anteriores. El borrador se limpia solo después de que BullMQ confirma el job
-(ID = UUID de la sesión). Configurar la persistencia de Redis y políticas sin desalojo
-apropiadas para producción; Redis no es un libro contable.
+(`telegram-assistance-registration-<sessionId>`). Los jobs creados antes de activar el
+registro automático conservan sus IDs antiguos y no registran compras por accidente.
+Configurar la persistencia de Redis y políticas sin desalojo apropiadas para producción;
+Redis no es un libro contable.
 
 ## Contrato de Assistance
 
@@ -138,17 +141,52 @@ Respuesta JSON v2:
 `purchase` es `null` cuando no existe una compra compatible. `financialConcept` es
 opcional: `MATCHED` incluye el `financialConceptId` elegido por Assistance; `UNDEFINED`
 indica que no se pudo determinar un concepto; `ERROR` que la clasificación falló;
-`NOT_EVALUATED` que la extracción no está `VALID`. El mensaje final de Telegram muestra
-este estado y, si hay match, el nombre del concepto.
+`NOT_EVALUATED` que la extracción no está `VALID`. Una respuesta `VALID + MATCHED`
+continúa automáticamente con el registro; `VALID + UNDEFINED/ERROR` solicita una
+selección manual. Los estados documentales no válidos no crean compras.
 
-El job acepta la respuesta y la almacena durante 48 horas en
-`telegram:assistance:result:v2:<encoded churchId>:<encoded userId>:<sessionId>`.
-No confía ni ejecuta la extracción. Un consumidor futuro debe validar el DTO real de
-compra/registro financiero, resolver el `financialConceptId` de la compra dentro de la
-iglesia, validar el período y los permisos, almacenar los documentos de respaldo,
-confirmar y registrar la operación de forma idempotente. Assistance debe respetar
-`Idempotency-Key` para evitar generaciones repetidas cuando la red o Redis fallan después
-de una respuesta exitosa.
+El job valida y almacena la respuesta durante 48 horas en
+`telegram:assistance:state:v4:<encoded churchId>:<encoded userId>:<sessionId>` antes
+de iniciar cualquier registro. `TelegramPurchaseRegistration` reutiliza el contexto
+original, revalida usuario, permiso, iglesia, catálogos, datos documentales y mes
+financiero UTC para compras nuevas, convierte explícitamente los decimales y construye
+el `RecordPurchaseRequest`. La cuenta de disponibilidad seleccionada explícitamente es
+la fuente de verdad de la moneda: se usa su `symbol` sin comparar ni convertir el código
+ISO documental. Solo `RecordPurchase` confirma la compra y el movimiento financiero.
+
+La identidad lógica es `Purchase.deterministicPurchaseId(churchId, sessionId)`. Antes
+de almacenar un nuevo PDF se consulta la compra existente y se reutiliza su `invoice`.
+Los reintentos y carreras vuelven a ejecutar `RecordPurchase` para validar compra y
+registro financiero, sin aceptar conflictos de contenido. Una compra existente se
+consulta antes de validar catálogo activo o período abierto; la recuperación conserva
+la autorización, la identidad, la equivalencia de contenido y la referencia `invoice`,
+incluso si después se cerró el período o se desactivó un catálogo. No se recrean compras
+anuladas, huérfanas o inconsistentes. Si la notificación falla después de una
+transacción confirmada, el estado `REGISTERED` permite reentregarla sin registrar ni
+almacenar nuevamente. La actualización del estado de notificación verifica el
+`deliveryId` dentro de una operación Lua atómica, conservando el resto del estado y
+renovando el TTL a 48 horas; una generación antigua no puede marcar como entregada una
+notificación posterior.
+La selección manual persiste `RESOLVED` antes de encolar una continuación con un job
+estable (`telegram-purchase-registration-<sessionId>`). El job transporta solo el
+contexto y el concepto seleccionado para revalidar identidad, iglesia, usuario,
+sesión, operación y concepto; la extracción validada permanece en el estado cacheado
+en Redis, por lo que la continuación puede ejecutarse aunque expire la operación
+pendiente. Si falta información verificable, falla explícitamente y no llama a
+Assistance. No existe una segunda copia duradera de la extracción ni una nueva
+llamada a Assistance.
+
+La actualización de una notificación usa `JSON.parse`/`JSON.stringify` en
+TypeScript y un compare-and-set Lua sobre el valor JSON bruto. Así se preservan
+arrays vacíos, valores nulos y el contenido documental completo. Si el valor
+concurrente cambió, solo se reintenta de forma acotada mientras `deliveryId` siga
+siendo la misma generación; la actualización CAS renueva el TTL a 48 horas.
+
+Los jobs pendientes creados antes de activar el registro automático se consideran
+históricos: no se reactivan para crear compras ni se borran trabajos financieros.
+El operador puede dejarlos finalizar por su flujo anterior o revisarlos según el
+procedimiento operativo; únicamente un job con el prefijo de registro autorizado
+puede ejecutar `TelegramPurchaseRegistration`.
 
 ### Despliegue coordinado
 
@@ -165,13 +203,13 @@ siete días para revisión. Se envía una notificación de fallo final de mejor 
 usuario vinculado autorizado.
 
 Los rechazos de contrato/datos (permiso revocado, catálogo inactivo, operación no
-disponible, región no soportada, sin conceptos de compra, adjuntos fuera de límite) se
-notifican al usuario y el job termina sin reintentos. Los fallos técnicos (Telegram,
-red o Assistance no disponible) se reintentan y, al agotarse, avisan del fallo final.
-
-La reconciliación manual de los jobs fallidos y el registro durable del asiento
-financiero quedan fuera de este flujo. No desplegar sin confirmar la retención de datos y
-el comportamiento de extremo a extremo.
+disponible, región no soportada, sin conceptos de compra, adjuntos fuera de límite,
+período cerrado o documento inválido) se notifican al usuario y
+terminan sin reintentos. Los fallos técnicos de Telegram, red, Assistance o del
+registro se reintentan; después de confirmar una compra, solo se reintenta la
+notificación y nunca se vuelve a registrar ni almacenar el comprobante. La selección
+manual persiste `RESOLVED` antes de encolar la continuación; un callback repetido
+recupera un fallo de encolado sin llamar nuevamente a Assistance.
 
 ## Observabilidad
 
@@ -230,3 +268,9 @@ bun run typecheck
 
 Se necesitan pruebas de integración con Redis, Telegram y Assistance reales antes del
 release.
+
+## Referencias de arquitectura y decisiones
+
+- [Arquitectura](https://app.notion.com/p/4305e45f3f2581099392e9840c372ee3)
+- [Registro de decisiones](https://app.notion.com/p/4305e45f3f2581ce8f42db5dd1b192af)
+- [Política documental](https://app.notion.com/p/4305e45f3f258155a330d22badfd3392)

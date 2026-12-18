@@ -34,12 +34,27 @@ export type TelegramNotification = {
 export type TelegramAssistanceFailureCategory =
   "document" | "unavailable" | "timeout" | "internal"
 
+export type TelegramPurchaseRegistrationStatus = "REGISTERED" | "FAILED"
+
+export type TelegramPurchaseRegistrationState = {
+  status: TelegramPurchaseRegistrationStatus
+  category?:
+    | "document"
+    | "authorization"
+    | "catalog"
+    | "period"
+    | "conflict"
+    | "technical"
+  updatedAt: number
+}
+
 export type TelegramAssistanceSuccessState = {
   version: 4
   kind: "SUCCESS"
   result: GloriaAssistanceResponse
   financialConcepts: GloriaAssistanceFinancialConcept[]
   pendingOperation?: TelegramPendingOperation
+  registration?: TelegramPurchaseRegistrationState
   notification: TelegramNotification
 }
 
@@ -70,7 +85,33 @@ export type ParsedTelegramAssistanceSuccessState = Omit<
 export type ParsedTelegramAssistanceState =
   ParsedTelegramAssistanceSuccessState | TelegramAssistanceFailureState
 
-export type TelegramAssistanceCache = Pick<Redis, "get" | "set">
+export type TelegramAssistanceCache = Pick<Redis, "get" | "set" | "eval">
+
+const REPLACE_STATE_CAS_LUA = `
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+return 1
+`
+
+export const TELEGRAM_ASSISTANCE_STATE_TTL_SECONDS = 172800
+const NOTIFICATION_STATUS_CAS_ATTEMPTS = 3
+
+export async function replaceTelegramAssistanceState(
+  cache: TelegramAssistanceCache,
+  key: string,
+  expectedRaw: string,
+  nextState: unknown
+): Promise<boolean> {
+  const result = await cache.eval(
+    REPLACE_STATE_CAS_LUA,
+    1,
+    key,
+    expectedRaw,
+    JSON.stringify(nextState),
+    String(TELEGRAM_ASSISTANCE_STATE_TTL_SECONDS)
+  )
+  return result === 1 || result === "1"
+}
 
 export function parseTelegramAssistanceState(
   value: unknown
@@ -88,28 +129,44 @@ export function parseTelegramAssistanceState(
 export async function markTelegramNotificationStatus(
   cache: TelegramAssistanceCache,
   key: string,
-  status: TelegramNotificationStatus
+  status: TelegramNotificationStatus,
+  expectedDeliveryId: string
 ): Promise<boolean> {
-  const raw = await cache.get(key)
-  if (!raw) return false
+  let raw = await cache.get(key)
+  for (
+    let attempt = 0;
+    raw && attempt < NOTIFICATION_STATUS_CAS_ATTEMPTS;
+    attempt++
+  ) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      return false
+    }
 
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return false
+    const state = parseTelegramAssistanceState(parsed)
+    if (!state || !isRecord(parsed) || !isRecord(parsed.notification)) {
+      return false
+    }
+    if (state.notification.deliveryId !== expectedDeliveryId) return false
+
+    const nextState = {
+      ...parsed,
+      notification: {
+        ...parsed.notification,
+        status,
+        updatedAt: Date.now(),
+      },
+    }
+    if (await replaceTelegramAssistanceState(cache, key, raw, nextState)) {
+      return true
+    }
+
+    raw = await cache.get(key)
+    if (!raw) return false
   }
-
-  const state = parseTelegramAssistanceState(parsed)
-  if (!state) return false
-
-  state.notification = {
-    ...state.notification,
-    status,
-    updatedAt: Date.now(),
-  }
-  await cache.set(key, JSON.stringify(state), "EX", 172800)
-  return true
+  return false
 }
 
 function parseSuccessState(
@@ -125,6 +182,10 @@ function parseSuccessState(
   const pendingOperation = isPendingOperation(value.pendingOperation)
     ? value.pendingOperation
     : undefined
+  const registration = isPurchaseRegistrationState(value.registration)
+    ? value.registration
+    : undefined
+  if (value.registration !== undefined && !registration) return undefined
   if (
     notification.deliveryType === "MANUAL_CONCEPT_PROMPT" &&
     !isPendingOperation(pendingOperation)
@@ -144,6 +205,7 @@ function parseSuccessState(
     result: value.result,
     financialConcepts,
     ...(pendingOperation !== undefined ? { pendingOperation } : {}),
+    ...(registration !== undefined ? { registration } : {}),
     notification,
   }
 }
@@ -302,6 +364,25 @@ function isFailureCategory(
     value === "unavailable" ||
     value === "timeout" ||
     value === "internal"
+  )
+}
+
+function isPurchaseRegistrationState(
+  value: unknown
+): value is TelegramPurchaseRegistrationState {
+  if (!isRecord(value)) return false
+  const category = value.category
+  return (
+    (value.status === "REGISTERED" || value.status === "FAILED") &&
+    (category === undefined ||
+      category === "document" ||
+      category === "authorization" ||
+      category === "catalog" ||
+      category === "period" ||
+      category === "conflict" ||
+      category === "technical") &&
+    typeof value.updatedAt === "number" &&
+    Number.isFinite(value.updatedAt)
   )
 }
 

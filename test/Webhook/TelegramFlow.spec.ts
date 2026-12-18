@@ -104,7 +104,8 @@ function fixture(
     bot,
     async (value) => {
       dispatched.push(structuredClone(value))
-    }
+    },
+    async () => {}
   )
   const send = (event: Partial<TelegramEvent>) => {
     count++
