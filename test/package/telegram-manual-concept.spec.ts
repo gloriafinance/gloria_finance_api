@@ -415,16 +415,12 @@ describe("Telegram Manual Financial Concept Selection", () => {
             _script: string,
             _keyCount: number,
             _key: string,
-            expectedDeliveryId: string,
-            status: string,
-            updatedAt: string
+            expectedRaw: string,
+            nextRaw: string,
+            _ttl: string
           ) => {
-            if (cachedValue == null) return 0
-            const state = JSON.parse(cachedValue)
-            if (state.notification.deliveryId !== expectedDeliveryId) return 0
-            state.notification.status = status
-            state.notification.updatedAt = Number(updatedAt)
-            cachedValue = JSON.stringify(state)
+            if (cachedValue == null || cachedValue !== expectedRaw) return 0
+            cachedValue = nextRaw
             return 1
           }
         ),
@@ -458,6 +454,7 @@ describe("Telegram Manual Financial Concept Selection", () => {
           currencySymbol: "R$",
         })),
       }
+      const isFinalAttempt = jest.fn(async () => false)
 
       const job = new TelegramAssistanceJob({
         bot,
@@ -477,7 +474,7 @@ describe("Telegram Manual Financial Concept Selection", () => {
         },
         assistance: { generate },
         cache: cache as unknown as Pick<Redis, "get" | "set">,
-        isFinalAttempt: jest.fn(async () => false),
+        isFinalAttempt,
         notify,
         pendingOperations,
         purchaseRegistration,
@@ -495,6 +492,7 @@ describe("Telegram Manual Financial Concept Selection", () => {
         bot,
         notify,
         purchaseRegistration,
+        isFinalAttempt,
       }
     }
 
@@ -736,14 +734,14 @@ describe("Telegram Manual Financial Concept Selection", () => {
       const f = createJobFixture({
         cached: "{invalid-json",
       })
+      f.isFinalAttempt.mockResolvedValueOnce(true)
 
       await expect(f.job.handle(createSession())).rejects.toThrow(
-        "Cached Gloria Assistance result is invalid"
+        "Telegram Assistance recovery failed"
       )
 
       expect(f.generate).not.toHaveBeenCalled()
-      expect(f.messages.at(-1)).toContain("Ocurrió un error interno")
-      expect(f.messages.at(-1)).toContain("Referencia: session-1")
+      expect(f.messages.at(-1)).toContain("Verifica el movimiento")
     })
   })
 

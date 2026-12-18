@@ -15,15 +15,12 @@ function createCache(initial: unknown) {
         _script: string,
         _keyCount: number,
         _key: string,
-        expectedDeliveryId: string,
-        status: string,
-        updatedAt: string
+        expectedRaw: string,
+        nextRaw: string,
+        _ttl: string
       ) => {
-        const parsed = JSON.parse(value)
-        if (parsed.notification.deliveryId !== expectedDeliveryId) return 0
-        parsed.notification.status = status
-        parsed.notification.updatedAt = Number(updatedAt)
-        value = JSON.stringify(parsed)
+        if (value !== expectedRaw) return 0
+        value = nextRaw
         return 1
       }
     ),

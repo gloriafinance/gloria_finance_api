@@ -146,6 +146,16 @@ export class TelegramAssistanceJob implements IJob {
         ) {
           throw error
         }
+        if (error.category === "technical") {
+          await this.notifyImmediate(
+            session,
+            telegramPurchaseRegistrationFailureMessage(
+              session.lang,
+              "technical"
+            )
+          )
+          return
+        }
         await this.handleRegistrationFailure(session, error)
         return
       }
@@ -178,6 +188,22 @@ export class TelegramAssistanceJob implements IJob {
           }
         )
         throw new UnrecoverableError(error.message)
+      }
+      if (error instanceof TelegramRecoveryError) {
+        if (!(await this.deps.isFinalAttempt(session.jobId))) {
+          throw error
+        }
+        this.logger.error("telegram.assistance.recovery_exhausted", {
+          ...telegramLogContext(session),
+          error: logErrorMessage(error.cause),
+          financialCommitMayExist: true,
+          statePreserved: true,
+        })
+        await this.notifyImmediate(
+          session,
+          telegramFlowText(session.lang).registrationTechnical
+        )
+        throw new UnrecoverableError("Telegram Assistance recovery failed")
       }
       if (error instanceof TelegramPostGenerationError) {
         this.logger.error("telegram.assistance.post_generation_failed", {
@@ -224,7 +250,12 @@ export class TelegramAssistanceJob implements IJob {
       return
     }
 
-    const existing = await this.deps.pendingOperations.get(session.sessionId)
+    let existing: TelegramPendingOperation | undefined
+    try {
+      existing = await this.deps.pendingOperations.get(session.sessionId)
+    } catch (cause) {
+      throw new TelegramRecoveryError(cause)
+    }
     const existingBelongsToSession =
       existing &&
       existing.churchId === session.churchId &&
@@ -240,13 +271,18 @@ export class TelegramAssistanceJob implements IJob {
     // Keep the validated result temporarily so notification delivery can be
     // retried without invoking Assistance again.
     const key = this.resultKey(session)
-    let cached = await cache.get(key)
+    let cached: string | null
+    try {
+      cached = await cache.get(key)
+    } catch (cause) {
+      throw new TelegramRecoveryError(cause)
+    }
     if (cached) {
       this.logger.info("telegram.assistance.cache_hit", context)
       const state = this.parseCachedState(cached)
       if (!state) {
-        throw new TelegramAssistanceProcessingError(
-          "Cached Gloria Assistance result is invalid"
+        throw new TelegramRecoveryError(
+          new Error("Cached Gloria Assistance result is invalid")
         )
       }
       this.logger.info("telegram.assistance.state_loaded", {
@@ -258,10 +294,15 @@ export class TelegramAssistanceJob implements IJob {
         await this.notifyStoredNotification(session, key, state)
         return
       } else {
-        const result = this.validateCachedResult(
-          state.result,
-          state.financialConcepts.map((concept) => concept.financialConceptId)
-        )
+        let result: GloriaAssistanceResponse
+        try {
+          result = this.validateCachedResult(
+            state.result,
+            state.financialConcepts.map((concept) => concept.financialConceptId)
+          )
+        } catch (cause) {
+          throw new TelegramRecoveryError(cause)
+        }
         const concepts = state.financialConcepts
         const conceptOptions = concepts.map((concept) => ({
           id: concept.financialConceptId,
@@ -282,7 +323,17 @@ export class TelegramAssistanceJob implements IJob {
           await this.notifyStoredNotification(session, key, currentState)
           return
         }
-        if (manualContinuation) {
+        if (
+          existingBelongsToSession?.status === "RESOLVED" &&
+          !registrationJob
+        ) {
+          this.logger.info("telegram.assistance.historical_job_ignored", {
+            ...context,
+            reason: "resolved_selection_before_registration_activation",
+          })
+          return
+        }
+        if (manualContinuation && registrationJob) {
           this.assertManualContinuation(session, existingBelongsToSession)
           await this.registerPurchase(
             session,
@@ -292,7 +343,10 @@ export class TelegramAssistanceJob implements IJob {
           )
           return
         }
-        if (existingBelongsToSession?.status === "RESOLVED") {
+        if (
+          existingBelongsToSession?.status === "RESOLVED" &&
+          registrationJob
+        ) {
           await this.registerPurchase(
             session,
             key,
@@ -312,6 +366,14 @@ export class TelegramAssistanceJob implements IJob {
         await this.notifyStoredNotification(session, key, currentState)
         return
       }
+    }
+
+    if (!registrationJob) {
+      this.logger.info("telegram.assistance.historical_job_ignored", {
+        ...context,
+        reason: "registration_not_authorized_for_job",
+      })
+      return
     }
 
     if (existingBelongsToSession?.status === "CANCELLED") {
@@ -515,6 +577,7 @@ export class TelegramAssistanceJob implements IJob {
     })
 
     if (
+      registrationJob &&
       result.status === "VALID" &&
       result.financialConcept.status === "MATCHED"
     ) {
@@ -1047,6 +1110,19 @@ class TelegramRegisteredNotificationError extends Error {
       `Registered purchase notification could not be delivered: ${normalized.message}`
     )
     this.name = "TelegramRegisteredNotificationError"
+    this.cause = normalized
+    Object.setPrototypeOf(this, new.target.prototype)
+  }
+}
+
+class TelegramRecoveryError extends Error {
+  override readonly cause: Error
+
+  constructor(cause: unknown) {
+    const normalized =
+      cause instanceof Error ? cause : new Error(logErrorMessage(cause))
+    super("Telegram Assistance recovery could not be completed")
+    this.name = "TelegramRecoveryError"
     this.cause = normalized
     Object.setPrototypeOf(this, new.target.prototype)
   }

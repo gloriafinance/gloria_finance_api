@@ -87,17 +87,13 @@ export type ParsedTelegramAssistanceState =
 
 export type TelegramAssistanceCache = Pick<Redis, "get" | "set" | "eval">
 
-const MARK_NOTIFICATION_STATUS_LUA = `
-local raw = redis.call('GET', KEYS[1])
-if not raw then return 0 end
-local state = cjson.decode(raw)
-if type(state.notification) ~= 'table' then return 0 end
-if state.notification.deliveryId ~= ARGV[1] then return 0 end
-state.notification.status = ARGV[2]
-state.notification.updatedAt = tonumber(ARGV[3])
-redis.call('SET', KEYS[1], cjson.encode(state), 'EX', ARGV[4])
+const MARK_NOTIFICATION_STATUS_CAS_LUA = `
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
 return 1
 `
+
+const NOTIFICATION_STATUS_CAS_ATTEMPTS = 3
 
 export function parseTelegramAssistanceState(
   value: unknown
@@ -118,16 +114,47 @@ export async function markTelegramNotificationStatus(
   status: TelegramNotificationStatus,
   expectedDeliveryId: string
 ): Promise<boolean> {
-  const result = await cache.eval(
-    MARK_NOTIFICATION_STATUS_LUA,
-    1,
-    key,
-    expectedDeliveryId,
-    status,
-    String(Date.now()),
-    "172800"
-  )
-  return result === 1 || result === "1"
+  let raw = await cache.get(key)
+  for (
+    let attempt = 0;
+    raw && attempt < NOTIFICATION_STATUS_CAS_ATTEMPTS;
+    attempt++
+  ) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      return false
+    }
+
+    const state = parseTelegramAssistanceState(parsed)
+    if (!state || !isRecord(parsed) || !isRecord(parsed.notification)) {
+      return false
+    }
+    if (state.notification.deliveryId !== expectedDeliveryId) return false
+
+    const nextState = {
+      ...parsed,
+      notification: {
+        ...parsed.notification,
+        status,
+        updatedAt: Date.now(),
+      },
+    }
+    const result = await cache.eval(
+      MARK_NOTIFICATION_STATUS_CAS_LUA,
+      1,
+      key,
+      raw,
+      JSON.stringify(nextState),
+      "172800"
+    )
+    if (result === 1 || result === "1") return true
+
+    raw = await cache.get(key)
+    if (!raw) return false
+  }
+  return false
 }
 
 function parseSuccessState(
