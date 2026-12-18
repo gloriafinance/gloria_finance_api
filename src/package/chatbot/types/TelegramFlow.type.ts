@@ -78,7 +78,8 @@ export type TelegramAssistanceJobData = TelegramSession & {
   jobId: string
 }
 
-export const MAX_ATTACHMENTS = 10
+export const MAX_PURCHASE_ATTACHMENTS = 10
+export const MAX_EXPENSE_ATTACHMENTS = 1
 export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
 export const MAX_TOTAL_ATTACHMENT_BYTES = 20 * 1024 * 1024
 export const ATTACHMENT_MIME_TYPES = ["image/jpeg", "image/png"]

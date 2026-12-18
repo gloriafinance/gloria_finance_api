@@ -17,24 +17,23 @@ import type { RecordPurchaseRequest } from "@/Purchases/domain/requests"
 import type { TelegramReceiptStorage } from "./TelegramReceiptStorage"
 import type {
   GloriaAssistanceFinancialConcept,
-  GloriaAssistanceResponse,
+  GloriaAssistancePurchaseResponse,
 } from "./GloriaAssistance.client"
 import type { TelegramAccess } from "./TelegramAccess.service"
 import { validateGloriaAssistanceResponse } from "./GloriaAssistance.client"
 import type {
-  TelegramAction,
   TelegramActor,
   TelegramAttachment,
 } from "../types/TelegramFlow.type"
 
 export type TelegramPurchaseRegistrationInput = TelegramActor & {
-  action: TelegramAction
+  action: "PURCHASE"
   sessionId: string
   description: string
   costCenterId: string
   availabilityAccountId: string
   attachments: TelegramAttachment[]
-  response: GloriaAssistanceResponse
+  response: GloriaAssistancePurchaseResponse
   requestedFinancialConcepts: readonly GloriaAssistanceFinancialConcept[]
   selectedFinancialConceptId?: string
 }
@@ -307,11 +306,12 @@ export class TelegramPurchaseRegistration {
 
   private validateResponse(
     input: TelegramPurchaseRegistrationInput
-  ): GloriaAssistanceResponse {
-    let response: GloriaAssistanceResponse
+  ): GloriaAssistancePurchaseResponse {
+    let response: GloriaAssistancePurchaseResponse
     try {
       response = validateGloriaAssistanceResponse(
         input.response,
+        "PURCHASE",
         input.requestedFinancialConcepts.map(
           (concept) => concept.financialConceptId
         )
@@ -323,12 +323,6 @@ export class TelegramPurchaseRegistration {
         error
       )
     }
-    if (response.operationType !== input.action) {
-      throw this.failure(
-        "document",
-        "Gloria Assistance operation is incompatible"
-      )
-    }
     if (response.status !== "VALID" || !response.purchase) {
       throw this.failure("document", "Purchase document is not valid")
     }
@@ -337,7 +331,7 @@ export class TelegramPurchaseRegistration {
 
   private resolveFinancialConceptId(
     input: TelegramPurchaseRegistrationInput,
-    response: GloriaAssistanceResponse
+    response: GloriaAssistancePurchaseResponse
   ): string {
     const matchedId = response.financialConcept.financialConceptId
     const selectedId = input.selectedFinancialConceptId

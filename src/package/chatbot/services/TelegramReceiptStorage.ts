@@ -5,7 +5,7 @@ import sharp = require("sharp")
 import { TelegramChatBotService } from "./ChatBot.service"
 import {
   ATTACHMENT_MIME_TYPES,
-  MAX_ATTACHMENTS,
+  MAX_PURCHASE_ATTACHMENTS,
   MAX_ATTACHMENT_BYTES,
   MAX_TOTAL_ATTACHMENT_BYTES,
   type TelegramAttachment,
@@ -124,7 +124,7 @@ export class TelegramReceiptStorage {
     if (!Array.isArray(attachments) || attachments.length === 0) {
       throw new Error("At least one Telegram attachment is required")
     }
-    if (attachments.length > MAX_ATTACHMENTS) {
+    if (attachments.length > MAX_PURCHASE_ATTACHMENTS) {
       throw new Error("Too many Telegram attachments")
     }
     if (

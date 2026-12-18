@@ -10,6 +10,7 @@ import {
   type AssistanceCountry,
   type AssistanceExtractionStatus,
   type AssistanceLocale,
+  type AssistanceOperationType,
   type GloriaAssistanceErrorResponse,
 } from "./AssistanceContract"
 import { logErrorMessage } from "./TelegramLogContext"
@@ -28,7 +29,7 @@ export type GloriaAssistanceFinancialConceptResult = {
 export type GloriaAssistanceRequest = {
   requestId: string
   correlationId: string
-  operationType: "PURCHASE"
+  operationType: AssistanceOperationType
   lang: AssistanceLocale
   country: AssistanceCountry
   description: string
@@ -59,14 +60,32 @@ export type GloriaAssistanceIssue = {
   message: string
 }
 
-export type GloriaAssistanceResponse = {
+export type GloriaAssistanceResponseBase = {
   requestId: string
-  operationType: "PURCHASE"
+  operationType: AssistanceOperationType
   status: GloriaAssistanceStatus
-  purchase: GloriaAssistancePurchase | null
   issues: GloriaAssistanceIssue[]
   financialConcept: GloriaAssistanceFinancialConceptResult
 }
+
+export type GloriaAssistancePurchaseResponse = GloriaAssistanceResponseBase & {
+  operationType: "PURCHASE"
+  purchase: GloriaAssistancePurchase | null
+}
+
+export type GloriaAssistanceExpense = {
+  date: string | null
+  currency: string | null
+  amount: string | null
+}
+
+export type GloriaAssistanceExpenseResponse = GloriaAssistanceResponseBase & {
+  operationType: "EXPENSE"
+  expense: GloriaAssistanceExpense | null
+}
+
+export type GloriaAssistanceResponse =
+  GloriaAssistancePurchaseResponse | GloriaAssistanceExpenseResponse
 
 export type GloriaAssistanceErrorCategory =
   | "configuration"
@@ -129,6 +148,7 @@ export type GloriaAssistanceClientOptions = {
 
 const DECIMAL_PATTERN = /^-?(0|[1-9][0-9]*)(\.[0-9]+)?$/
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
+const CURRENCY_PATTERN = /^[A-Z]{3}$/
 
 function isStringOrNull(value: unknown): value is string | null {
   return typeof value === "string" || value === null
@@ -173,6 +193,37 @@ function isPurchase(value: unknown): value is GloriaAssistancePurchase {
   )
 }
 
+function isValidDate(value: string): boolean {
+  if (!DATE_PATTERN.test(value)) return false
+  const [year, month, day] = value.split("-").map(Number)
+  const date = new Date(Date.UTC(year!, month! - 1, day!))
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month! - 1 &&
+    date.getUTCDate() === day
+  )
+}
+
+function isPositiveDecimal(value: unknown): value is string {
+  return (
+    isDecimal(value) &&
+    !value.startsWith("-") &&
+    value.replace(".", "").replace(/^0+/, "").length > 0
+  )
+}
+
+function isExpense(value: unknown): value is GloriaAssistanceExpense {
+  return (
+    isRecord(value) &&
+    hasOnlyKeys(value, ["date", "currency", "amount"]) &&
+    isStringOrNull(value.date) &&
+    (value.date === null || isValidDate(value.date)) &&
+    isStringOrNull(value.currency) &&
+    (value.currency === null || CURRENCY_PATTERN.test(value.currency)) &&
+    (value.amount === null || isDecimal(value.amount))
+  )
+}
+
 function isFinancialConceptResult(
   value: unknown
 ): value is GloriaAssistanceFinancialConceptResult {
@@ -195,24 +246,49 @@ function isFinancialConceptResult(
 
 export function validateGloriaAssistanceResponse(
   value: unknown,
+  operationType: "PURCHASE",
+  requestedConceptIds?: readonly string[]
+): GloriaAssistancePurchaseResponse
+export function validateGloriaAssistanceResponse(
+  value: unknown,
+  operationType: "EXPENSE",
+  requestedConceptIds?: readonly string[]
+): GloriaAssistanceExpenseResponse
+export function validateGloriaAssistanceResponse(
+  value: unknown,
+  operationType: AssistanceOperationType,
+  requestedConceptIds?: readonly string[]
+): GloriaAssistanceResponse
+export function validateGloriaAssistanceResponse(
+  value: unknown,
+  operationType: AssistanceOperationType,
   requestedConceptIds?: readonly string[]
 ): GloriaAssistanceResponse {
   if (!isRecord(value)) throw new Error("Gloria Assistance invalid response")
-  if (
-    !hasOnlyKeys(value, [
-      "requestId",
-      "operationType",
-      "status",
-      "purchase",
-      "issues",
-      "financialConcept",
-    ])
-  ) {
+  const responseKeys =
+    operationType === "PURCHASE"
+      ? [
+          "requestId",
+          "operationType",
+          "status",
+          "purchase",
+          "issues",
+          "financialConcept",
+        ]
+      : [
+          "requestId",
+          "operationType",
+          "status",
+          "expense",
+          "issues",
+          "financialConcept",
+        ]
+  if (!hasOnlyKeys(value, responseKeys)) {
     throw new Error("Gloria Assistance invalid response")
   }
   if (!isNonEmptyString(value.requestId))
     throw new Error("Gloria Assistance invalid response")
-  if (value.operationType !== "PURCHASE")
+  if (value.operationType !== operationType)
     throw new Error("Gloria Assistance invalid response")
   if (
     !ASSISTANCE_EXTRACTION_STATUSES.includes(
@@ -226,17 +302,6 @@ export function validateGloriaAssistanceResponse(
   if (!isFinancialConceptResult(value.financialConcept))
     throw new Error("Gloria Assistance invalid response")
 
-  if (value.purchase !== null && !isPurchase(value.purchase))
-    throw new Error("Gloria Assistance invalid response")
-  if (value.status === "VALID" && value.purchase === null)
-    throw new Error("Gloria Assistance invalid response")
-  if (
-    value.status === "VALID" &&
-    value.purchase !== null &&
-    value.purchase.items.length === 0
-  ) {
-    throw new Error("Gloria Assistance invalid response")
-  }
   if (
     value.status === "VALID" &&
     value.financialConcept.status === "NOT_EVALUATED"
@@ -258,7 +323,57 @@ export function validateGloriaAssistanceResponse(
     throw new Error("Gloria Assistance financial concept is not in the catalog")
   }
 
-  return value as GloriaAssistanceResponse
+  if (operationType === "PURCHASE") {
+    if (value.purchase !== null && !isPurchase(value.purchase))
+      throw new Error("Gloria Assistance invalid response")
+    if (value.status === "VALID" && value.purchase === null)
+      throw new Error("Gloria Assistance invalid response")
+    if (
+      value.status === "VALID" &&
+      value.purchase !== null &&
+      value.purchase.items.length === 0
+    ) {
+      throw new Error("Gloria Assistance invalid response")
+    }
+    return value as GloriaAssistancePurchaseResponse
+  }
+
+  if (value.expense !== null && !isExpense(value.expense))
+    throw new Error("Gloria Assistance invalid response")
+  if (value.status === "VALID") {
+    if (
+      value.expense === null ||
+      value.expense.date === null ||
+      value.expense.currency === null ||
+      value.expense.amount === null ||
+      !isValidDate(value.expense.date) ||
+      !CURRENCY_PATTERN.test(value.expense.currency) ||
+      !isPositiveDecimal(value.expense.amount) ||
+      value.issues.length !== 0
+    ) {
+      throw new Error("Gloria Assistance invalid response")
+    }
+  } else {
+    if (value.issues.length === 0)
+      throw new Error("Gloria Assistance invalid response")
+    if (value.status === "INVALID" && value.expense !== null)
+      throw new Error("Gloria Assistance invalid response")
+    if (
+      value.issues.some(
+        (issue) =>
+          ![
+            "",
+            "/expense/date",
+            "/expense/currency",
+            "/expense/amount",
+          ].includes(issue.field)
+      )
+    ) {
+      throw new Error("Gloria Assistance invalid response")
+    }
+  }
+
+  return value as GloriaAssistanceExpenseResponse
 }
 
 function hasOnlyKeys(
@@ -438,6 +553,7 @@ export class GloriaAssistanceClient {
       const data = await this.readJson(response)
       const result = validateGloriaAssistanceResponse(
         data,
+        request.operationType,
         request.financialConcepts.map((concept) => concept.financialConceptId)
       )
       this.logger.info("gloria_assistance.request_completed", {

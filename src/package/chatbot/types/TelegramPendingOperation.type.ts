@@ -1,9 +1,5 @@
-import type { GloriaAssistanceResponse } from "../services/GloriaAssistance.client"
-import type {
-  TelegramAction,
-  TelegramAttachment,
-  TelegramOption,
-} from "./TelegramFlow.type"
+import type { GloriaAssistancePurchaseResponse } from "../services/GloriaAssistance.client"
+import type { TelegramAttachment, TelegramOption } from "./TelegramFlow.type"
 
 export type TelegramPendingOperationStatus =
   "PENDING" | "RESOLVED" | "CANCELLED"
@@ -11,7 +7,7 @@ export type TelegramPendingOperationStatus =
 export type TelegramPendingOperation = {
   sessionId: string
   requestId: string
-  operationType: TelegramAction
+  operationType: "PURCHASE"
   churchId: string
   userId: string
   chatId: string
@@ -21,7 +17,7 @@ export type TelegramPendingOperation = {
   availabilityAccountId: string
   description: string
   attachments: TelegramAttachment[]
-  assistanceResponse: GloriaAssistanceResponse
+  assistanceResponse: GloriaAssistancePurchaseResponse
   options: TelegramOption[]
   selectedFinancialConcept?: {
     id: string

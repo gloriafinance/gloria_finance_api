@@ -413,7 +413,7 @@ function isPendingOperation(value: unknown): value is TelegramPendingOperation {
   return (
     isNonEmptyString(value.sessionId) &&
     isNonEmptyString(value.requestId) &&
-    isTelegramAction(value.operationType) &&
+    value.operationType === "PURCHASE" &&
     isNonEmptyString(value.churchId) &&
     isNonEmptyString(value.userId) &&
     isNonEmptyString(value.chatId) &&

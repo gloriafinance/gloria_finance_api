@@ -1,4 +1,8 @@
 import { normalizeTelegramLinkReplyLocale } from "../localization/TelegramLinkReply.localization"
+import {
+  MAX_EXPENSE_ATTACHMENTS,
+  MAX_PURCHASE_ATTACHMENTS,
+} from "../types/TelegramFlow.type"
 
 export type AssistanceLocale = "pt-BR" | "es-VE" | "es" | "en"
 export type AssistanceCountry = "BR" | "VE"
@@ -73,8 +77,24 @@ export function isAssistanceErrorResponse(
   )
 }
 
-/** Upper bound agreed with Gloria Assistance for one purchase request. */
-export const MAX_PURCHASE_CONCEPTS = 200
+export type AssistanceOperationType = "PURCHASE" | "EXPENSE"
+
+/** Upper bound agreed with Gloria Assistance for one extraction request. */
+export const MAX_FINANCIAL_CONCEPTS = 200
+
+export function isAssistanceOperation(
+  value: unknown
+): value is AssistanceOperationType {
+  return value === "PURCHASE" || value === "EXPENSE"
+}
+
+export function maxAssistanceImages(
+  operationType: AssistanceOperationType
+): number {
+  return operationType === "EXPENSE"
+    ? MAX_EXPENSE_ATTACHMENTS
+    : MAX_PURCHASE_ATTACHMENTS
+}
 
 export function toAssistanceCountry(
   country: string

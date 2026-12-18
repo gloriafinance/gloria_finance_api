@@ -44,6 +44,22 @@ const assistanceResult: GloriaAssistanceResponse = {
   },
 }
 
+const expenseAssistanceResult: GloriaAssistanceResponse = {
+  requestId: "assistance-expense-1",
+  operationType: "EXPENSE",
+  status: "VALID",
+  expense: {
+    date: "2026-09-17",
+    currency: "BRL",
+    amount: "20.00",
+  },
+  issues: [],
+  financialConcept: {
+    financialConceptId: "concept-1",
+    status: "MATCHED",
+  },
+}
+
 const cachedSuccess = JSON.stringify({
   version: 4,
   kind: "SUCCESS",
@@ -78,6 +94,19 @@ const cachedRegistered = (() => {
     ...state,
     registration: { status: "REGISTERED", updatedAt: 1 },
     notification: { ...state.notification, status: "DELIVERED" },
+  })
+})()
+
+const cachedExpenseSuccess = (() => {
+  const state = JSON.parse(cachedSuccess)
+  return JSON.stringify({
+    ...state,
+    result: expenseAssistanceResult,
+    notification: {
+      ...state.notification,
+      action: "EXPENSE",
+      message: "Gasto procesado correctamente",
+    },
   })
 })()
 
@@ -246,6 +275,121 @@ function fixture(
 }
 
 describe("TelegramAssistanceJob", () => {
+  it("prepares an EXPENSE request and never registers it as a purchase", async () => {
+    const f = fixture()
+    f.generate.mockResolvedValueOnce(expenseAssistanceResult)
+
+    await f.job.handle(
+      session({
+        action: "EXPENSE",
+        data: {
+          costCenterId: "cost-1",
+          availabilityAccountId: "account-1",
+          description: "Abastecimento",
+          attachments: [
+            { fileId: "expense-file", mimeType: "image/jpeg", messageId: 5 },
+          ],
+        },
+      })
+    )
+
+    expect(f.generate).toHaveBeenCalledWith({
+      requestId: "erp-request-1",
+      correlationId: "session-1",
+      operationType: "EXPENSE",
+      lang: "es",
+      country: "BR",
+      description: "Abastecimento",
+      financialConcepts: [
+        { financialConceptId: "concept-1", name: "Compra operativa" },
+      ],
+      images: ["BASE64"],
+    })
+    expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+    expect(f.messages.at(-1)).toContain("20.00 BRL")
+    expect(JSON.parse((await f.cache.get(RESULT_KEY))!).result).toEqual(
+      expenseAssistanceResult
+    )
+  })
+
+  it("notifies EXPENSE classification states without creating a purchase selection", async () => {
+    for (const status of ["MATCHED", "UNDEFINED", "ERROR"] as const) {
+      const f = fixture()
+      f.generate.mockResolvedValueOnce({
+        ...expenseAssistanceResult,
+        financialConcept:
+          status === "MATCHED"
+            ? { financialConceptId: "concept-1", status }
+            : { financialConceptId: null, status },
+      })
+
+      await f.job.handle(
+        session({
+          action: "EXPENSE",
+          data: {
+            costCenterId: "cost-1",
+            availabilityAccountId: "account-1",
+            description: "Abastecimento",
+            attachments: [
+              { fileId: "expense-file", mimeType: "image/jpeg", messageId: 5 },
+            ],
+          },
+        })
+      )
+
+      expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+      expect(f.createPendingOperation).not.toHaveBeenCalled()
+      expect(f.messages.at(-1)).toContain("20.00 BRL")
+    }
+  })
+
+  it("revalidates and delivers a cached EXPENSE without invoking Assistance again", async () => {
+    const f = fixture({ cached: cachedExpenseSuccess })
+
+    await f.job.handle(
+      session({
+        action: "EXPENSE",
+        data: {
+          costCenterId: "cost-1",
+          availabilityAccountId: "account-1",
+          description: "Abastecimiento",
+          attachments: [
+            { fileId: "expense-file", mimeType: "image/jpeg", messageId: 5 },
+          ],
+        },
+      })
+    )
+
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(f.downloadFile).not.toHaveBeenCalled()
+    expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+    expect(f.messages.at(-1)).toBe("Gasto procesado correctamente")
+  })
+
+  it("rejects multiple EXPENSE images before downloading or calling Assistance", async () => {
+    const f = fixture()
+
+    await f.job.handle(
+      session({
+        action: "EXPENSE",
+        data: {
+          costCenterId: "cost-1",
+          availabilityAccountId: "account-1",
+          description: "Abastecimiento",
+          attachments: [
+            { fileId: "expense-file-1", mimeType: "image/jpeg", messageId: 5 },
+            { fileId: "expense-file-2", mimeType: "image/jpeg", messageId: 6 },
+          ],
+        },
+      })
+    )
+
+    expect(f.downloadFile).not.toHaveBeenCalled()
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+    expect(f.messages.at(-1)).toBe(telegramFlowText("es").rejected)
+  })
+
   it("loads purchase concepts and sends one Assistance request", async () => {
     const f = fixture()
 

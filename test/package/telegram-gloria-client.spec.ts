@@ -38,6 +38,34 @@ const responseBody = {
   },
 }
 
+const expenseRequest: GloriaAssistanceRequest = {
+  ...request,
+  operationType: "EXPENSE",
+  description: "Abastecimento de combustível",
+  financialConcepts: [
+    { financialConceptId: "concept-expense-1", name: "Combustível" },
+  ],
+}
+
+const expenseResponse = (
+  overrides: Record<string, unknown> = {}
+): Record<string, unknown> => ({
+  requestId: "expense-request-1",
+  operationType: "EXPENSE",
+  status: "VALID",
+  expense: {
+    date: "2026-09-17",
+    currency: "BRL",
+    amount: "20.00",
+  },
+  financialConcept: {
+    financialConceptId: "concept-expense-1",
+    status: "MATCHED",
+  },
+  issues: [],
+  ...overrides,
+})
+
 const options = (
   overrides: Partial<GloriaAssistanceClientOptions> = {}
 ): GloriaAssistanceClientOptions => ({
@@ -90,6 +118,32 @@ describe("GloriaAssistanceClient", () => {
       country: "BR",
       description: "Compra de toner",
       financialConcepts: request.financialConcepts,
+      images: ["BASE64"],
+    })
+  })
+
+  it("sends the EXPENSE contract without changing decimal strings", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(expenseResponse()), { status: 200 })
+    )
+
+    await expect(
+      new GloriaAssistanceClient(options()).generate(expenseRequest)
+    ).resolves.toMatchObject({
+      operationType: "EXPENSE",
+      expense: { date: "2026-09-17", currency: "BRL", amount: "20.00" },
+    })
+
+    const [, init] = fetchMock.mock.calls[0]!
+    expect(JSON.parse(String(init!.body))).toEqual({
+      operationType: "EXPENSE",
+      provider: "deepseek",
+      model: "deepseek-flash",
+      reasoningEffort: "high",
+      lang: "pt-BR",
+      country: "BR",
+      description: expenseRequest.description,
+      financialConcepts: expenseRequest.financialConcepts,
       images: ["BASE64"],
     })
   })
@@ -222,6 +276,124 @@ describe("GloriaAssistanceClient", () => {
     await expect(
       new GloriaAssistanceClient(options()).generate(request)
     ).rejects.toThrow("invalid response")
+  })
+
+  it("accepts EXPENSE VALID classification states", async () => {
+    for (const status of ["MATCHED", "UNDEFINED", "ERROR"] as const) {
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify(
+            expenseResponse({
+              financialConcept:
+                status === "MATCHED"
+                  ? {
+                      financialConceptId: "concept-expense-1",
+                      status,
+                    }
+                  : { financialConceptId: null, status },
+            })
+          ),
+          { status: 200 }
+        )
+      )
+
+      await expect(
+        new GloriaAssistanceClient(options()).generate(expenseRequest)
+      ).resolves.toMatchObject({ status: "VALID", operationType: "EXPENSE" })
+    }
+  })
+
+  it("accepts EXPENSE non-valid states with preserved null fields", async () => {
+    for (const status of [
+      "INVALID",
+      "INCOMPLETE",
+      "REVIEW_REQUIRED",
+    ] as const) {
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify(
+            expenseResponse({
+              status,
+              expense:
+                status === "INVALID"
+                  ? null
+                  : { date: "2026-09-17", currency: null, amount: null },
+              financialConcept: {
+                financialConceptId: null,
+                status: "NOT_EVALUATED",
+              },
+              issues: [
+                {
+                  code: "MISSING_FIELD",
+                  field: "/expense/currency",
+                  message: "Currency is missing",
+                },
+              ],
+            })
+          ),
+          { status: 200 }
+        )
+      )
+
+      await expect(
+        new GloriaAssistanceClient(options()).generate(expenseRequest)
+      ).resolves.toMatchObject({ status, operationType: "EXPENSE" })
+    }
+  })
+
+  it("rejects EXPENSE responses with invalid dates, non-positive amounts or foreign keys", async () => {
+    for (const expense of [
+      { date: "2026-02-30", currency: "BRL", amount: "20.00" },
+      { date: "2026-09-17", currency: "BRL", amount: "0.00" },
+      { date: "2026-09-17", currency: "BRL", amount: "-1.00" },
+    ]) {
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify(expenseResponse({ expense })), {
+          status: 200,
+        })
+      )
+      await expect(
+        new GloriaAssistanceClient(options()).generate(expenseRequest)
+      ).rejects.toMatchObject({ category: "invalid_success_response" })
+    }
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify(
+          expenseResponse({
+            financialConcept: {
+              financialConceptId: "not-sent",
+              status: "MATCHED",
+            },
+          })
+        ),
+        { status: 200 }
+      )
+    )
+    await expect(
+      new GloriaAssistanceClient(options()).generate(expenseRequest)
+    ).rejects.toMatchObject({ category: "invalid_success_response" })
+  })
+
+  it("rejects operation-mismatched and cross-operation response fields", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify(expenseResponse({ operationType: "PURCHASE" })),
+        { status: 200 }
+      )
+    )
+    await expect(
+      new GloriaAssistanceClient(options()).generate(expenseRequest)
+    ).rejects.toMatchObject({ category: "invalid_success_response" })
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(expenseResponse({ purchase: null })), {
+        status: 200,
+      })
+    )
+    await expect(
+      new GloriaAssistanceClient(options()).generate(expenseRequest)
+    ).rejects.toMatchObject({ category: "invalid_success_response" })
   })
 
   it("rejects a response that is not valid JSON", async () => {
