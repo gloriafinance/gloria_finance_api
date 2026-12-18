@@ -190,6 +190,7 @@ export class TelegramAssistanceNotificationJob
 
     const response = validateGloriaAssistanceResponse(
       operation.assistanceResponse,
+      operation.operationType,
       operation.options.map((option) => option.id)
     )
     let message = telegramManualConceptSelectionMessage(

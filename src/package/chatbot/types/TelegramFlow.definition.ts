@@ -2,8 +2,9 @@ import {
   ATTACHMENT_MIME_TYPES,
   DESCRIPTION_MAX_LENGTH,
   DESCRIPTION_MIN_LENGTH,
-  MAX_ATTACHMENTS,
+  MAX_EXPENSE_ATTACHMENTS,
   MAX_ATTACHMENT_BYTES,
+  MAX_PURCHASE_ATTACHMENTS,
   MAX_TOTAL_ATTACHMENT_BYTES,
   TELEGRAM_AVAILABLE_ACTIONS,
   type CatalogStep,
@@ -131,6 +132,9 @@ function isStepFilled(
 export function isComplete(session: TelegramSession): boolean {
   const steps = TELEGRAM_FLOWS[session.action]
   if (!steps) return false
+  if (session.data.attachments.length === 0) {
+    return false
+  }
   return steps.every((step) => isStepFilled(session, step))
 }
 
@@ -146,7 +150,10 @@ export function appendAttachment(
     !ATTACHMENT_MIME_TYPES.includes(attachment.mimeType) ||
     (attachment.fileSize !== undefined &&
       attachment.fileSize > MAX_ATTACHMENT_BYTES) ||
-    session.data.attachments.length >= MAX_ATTACHMENTS ||
+    session.data.attachments.length >=
+      (session.action === "EXPENSE"
+        ? MAX_EXPENSE_ATTACHMENTS
+        : MAX_PURCHASE_ATTACHMENTS) ||
     totalBytes + (attachment.fileSize ?? 0) > MAX_TOTAL_ATTACHMENT_BYTES ||
     attachment.messageId <= (session.attachmentAfterMessageId ?? 0) ||
     session.data.attachments.some(

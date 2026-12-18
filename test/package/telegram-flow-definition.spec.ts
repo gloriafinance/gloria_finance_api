@@ -206,6 +206,24 @@ describe("Telegram flow definition", () => {
     expect(full.data.attachments).toHaveLength(10)
   })
 
+  it("allows exactly one attachment for EXPENSE", () => {
+    const expense = session({
+      action: "EXPENSE",
+      attachmentAfterMessageId: 0,
+      data: {
+        costCenterId: "cost-1",
+        availabilityAccountId: "account-1",
+        description: "Servicio de internet",
+        attachments: [],
+      },
+    })
+
+    expect(appendAttachment(expense, attachment(1))).toBe(true)
+    expect(appendAttachment(expense, attachment(2))).toBe(false)
+    expect(expense.data.attachments).toHaveLength(1)
+    expect(isComplete(expense)).toBe(true)
+  })
+
   it("ignores attachments sent before the current step", () => {
     const sessionAtAttachments = session({ attachmentAfterMessageId: 10 })
     expect(appendAttachment(sessionAtAttachments, attachment(10))).toBe(false)

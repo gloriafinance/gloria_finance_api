@@ -2,7 +2,7 @@ import { describe, expect, it, jest } from "bun:test"
 import { PDFDocument } from "pdf-lib"
 import sharp = require("sharp")
 import {
-  MAX_ATTACHMENTS,
+  MAX_PURCHASE_ATTACHMENTS,
   MAX_ATTACHMENT_BYTES,
   MAX_TOTAL_ATTACHMENT_BYTES,
   type TelegramAttachment,
@@ -105,15 +105,18 @@ describe("TelegramReceiptStorage", () => {
   })
 
   it("rejects more than the configured attachment limit", async () => {
-    const downloads = Array.from({ length: MAX_ATTACHMENTS + 1 }, () => ({
-      mimeType: "image/jpeg",
-      data: JPEG_RECEIPT_BASE64,
-    }))
+    const downloads = Array.from(
+      { length: MAX_PURCHASE_ATTACHMENTS + 1 },
+      () => ({
+        mimeType: "image/jpeg",
+        data: JPEG_RECEIPT_BASE64,
+      })
+    )
     const { service, downloadFile, uploadFile } = createFixture(downloads)
 
     await expect(
       service.store(
-        Array.from({ length: MAX_ATTACHMENTS + 1 }, (_, index) =>
+        Array.from({ length: MAX_PURCHASE_ATTACHMENTS + 1 }, (_, index) =>
           attachment("image/jpeg", index)
         )
       )

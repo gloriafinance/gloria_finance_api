@@ -1,5 +1,9 @@
 import { normalizeTelegramLinkReplyLocale } from "./TelegramLinkReply.localization"
 import type { TelegramStep } from "../types/TelegramFlow.type"
+import type {
+  GloriaAssistanceExpenseResponse,
+  GloriaAssistancePurchaseResponse,
+} from "../services/GloriaAssistance.client"
 
 const catalogs = {
   "pt-BR": {
@@ -52,9 +56,12 @@ const catalogs = {
     resultIncomplete: "⚠️ Faltam dados na fatura",
     resultReview: "⚠️ A fatura precisa de revisão",
     resultTotal: "Total:",
+    resultDate: "Data:",
+    resultAmount: "Valor:",
     resultItems: "Itens:",
     resultIssues: "Ocorrências:",
     resultNoPurchase: "Não foi possível extrair uma compra.",
+    resultNoExpense: "Não foi possível extrair um gasto.",
     resultConcept: "Conceito:",
     resultConceptUndefined: "não identificado",
     resultConceptError: "erro na classificação",
@@ -135,9 +142,12 @@ const catalogs = {
     resultIncomplete: "⚠️ Faltan datos en la factura",
     resultReview: "⚠️ La factura requiere revisión",
     resultTotal: "Total:",
+    resultDate: "Fecha:",
+    resultAmount: "Importe:",
     resultItems: "Ítems:",
     resultIssues: "Incidencias:",
     resultNoPurchase: "No se pudo extraer una compra.",
+    resultNoExpense: "No se pudo extraer un gasto.",
     resultConcept: "Concepto:",
     resultConceptUndefined: "no identificado",
     resultConceptError: "error de clasificación",
@@ -218,9 +228,12 @@ const catalogs = {
     resultIncomplete: "⚠️ The invoice is missing data",
     resultReview: "⚠️ The invoice needs review",
     resultTotal: "Total:",
+    resultDate: "Date:",
+    resultAmount: "Amount:",
     resultItems: "Items:",
     resultIssues: "Issues:",
     resultNoPurchase: "No purchase could be extracted.",
+    resultNoExpense: "No expense could be extracted.",
     resultConcept: "Concept:",
     resultConceptUndefined: "not identified",
     resultConceptError: "classification error",
@@ -283,20 +296,19 @@ export function stepPrompt(step: TelegramStep, lang: string): string {
   }[step]
 }
 
-export type AssistanceResultSummary = {
-  status: "VALID" | "INVALID" | "INCOMPLETE" | "REVIEW_REQUIRED"
-  purchase: {
-    currency: string | null
-    total: string
-    items: unknown[]
-  } | null
-  issues: { code: string; field: string; message: string }[]
-  financialConcept?: {
-    financialConceptId: string | null
-    status: "MATCHED" | "UNDEFINED" | "ERROR" | "NOT_EVALUATED"
-    name?: string
-  }
+type AssistanceConceptSummary = {
+  financialConceptId: string | null
+  status: "MATCHED" | "UNDEFINED" | "ERROR" | "NOT_EVALUATED"
+  name?: string
 }
+
+export type AssistanceResultSummary =
+  | (GloriaAssistancePurchaseResponse & {
+      financialConcept: AssistanceConceptSummary
+    })
+  | (GloriaAssistanceExpenseResponse & {
+      financialConcept: AssistanceConceptSummary
+    })
 
 export function telegramAssistanceResult(
   lang: string,
@@ -311,16 +323,34 @@ export function telegramAssistanceResult(
   }[result.status]
   const lines = [label + " (" + result.status + ")"]
 
-  if (result.purchase) {
-    lines.push(
-      text.resultTotal +
-        " " +
-        result.purchase.total +
-        (result.purchase.currency ? " " + result.purchase.currency : "")
-    )
-    lines.push(text.resultItems + " " + result.purchase.items.length)
+  if (result.operationType === "PURCHASE") {
+    if (result.purchase) {
+      lines.push(
+        text.resultTotal +
+          " " +
+          result.purchase.total +
+          (result.purchase.currency ? " " + result.purchase.currency : "")
+      )
+      lines.push(text.resultItems + " " + result.purchase.items.length)
+    } else {
+      lines.push(text.resultNoPurchase)
+    }
   } else {
-    lines.push(text.resultNoPurchase)
+    if (result.expense) {
+      if (result.expense.date) {
+        lines.push(text.resultDate + " " + result.expense.date)
+      }
+      if (result.expense.amount) {
+        lines.push(
+          text.resultAmount +
+            " " +
+            result.expense.amount +
+            (result.expense.currency ? " " + result.expense.currency : "")
+        )
+      }
+    } else {
+      lines.push(text.resultNoExpense)
+    }
   }
 
   const concept = result.financialConcept

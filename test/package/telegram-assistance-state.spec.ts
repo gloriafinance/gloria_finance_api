@@ -170,6 +170,7 @@ describe("TelegramAssistanceState", () => {
     expect(
       validateGloriaAssistanceResponse(
         updatedState.result,
+        "PURCHASE",
         updatedState.financialConcepts.map(
           (concept: { financialConceptId: string }) =>
             concept.financialConceptId

@@ -44,6 +44,22 @@ const assistanceResult: GloriaAssistanceResponse = {
   },
 }
 
+const expenseAssistanceResult: GloriaAssistanceResponse = {
+  requestId: "assistance-expense-1",
+  operationType: "EXPENSE",
+  status: "VALID",
+  expense: {
+    date: "2026-09-17",
+    currency: "BRL",
+    amount: "20.00",
+  },
+  issues: [],
+  financialConcept: {
+    financialConceptId: "concept-1",
+    status: "MATCHED",
+  },
+}
+
 const cachedSuccess = JSON.stringify({
   version: 4,
   kind: "SUCCESS",
@@ -78,6 +94,19 @@ const cachedRegistered = (() => {
     ...state,
     registration: { status: "REGISTERED", updatedAt: 1 },
     notification: { ...state.notification, status: "DELIVERED" },
+  })
+})()
+
+const cachedExpenseSuccess = (() => {
+  const state = JSON.parse(cachedSuccess)
+  return JSON.stringify({
+    ...state,
+    result: expenseAssistanceResult,
+    notification: {
+      ...state.notification,
+      action: "EXPENSE",
+      message: "Gasto procesado correctamente",
+    },
   })
 })()
 
@@ -246,6 +275,110 @@ function fixture(
 }
 
 describe("TelegramAssistanceJob", () => {
+  it("rejects a disabled EXPENSE before downloading or calling Assistance", async () => {
+    const f = fixture()
+    f.generate.mockResolvedValueOnce(expenseAssistanceResult)
+
+    await f.job.handle(
+      session({
+        action: "EXPENSE",
+        data: {
+          costCenterId: "cost-1",
+          availabilityAccountId: "account-1",
+          description: "Abastecimento",
+          attachments: [
+            { fileId: "expense-file", mimeType: "image/jpeg", messageId: 5 },
+          ],
+        },
+      })
+    )
+
+    expect(f.downloadFile).not.toHaveBeenCalled()
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+    expect(f.messages.at(-1)).toBe(telegramFlowText("es").notAvailable)
+  })
+
+  it("rejects EXPENSE classifications while the worker operation is disabled", async () => {
+    for (const status of ["MATCHED", "UNDEFINED", "ERROR"] as const) {
+      const f = fixture()
+      f.generate.mockResolvedValueOnce({
+        ...expenseAssistanceResult,
+        financialConcept:
+          status === "MATCHED"
+            ? { financialConceptId: "concept-1", status }
+            : { financialConceptId: null, status },
+      })
+
+      await f.job.handle(
+        session({
+          action: "EXPENSE",
+          data: {
+            costCenterId: "cost-1",
+            availabilityAccountId: "account-1",
+            description: "Abastecimento",
+            attachments: [
+              { fileId: "expense-file", mimeType: "image/jpeg", messageId: 5 },
+            ],
+          },
+        })
+      )
+
+      expect(f.downloadFile).not.toHaveBeenCalled()
+      expect(f.generate).not.toHaveBeenCalled()
+      expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+      expect(f.createPendingOperation).not.toHaveBeenCalled()
+      expect(f.messages.at(-1)).toBe(telegramFlowText("es").notAvailable)
+    }
+  })
+
+  it("rejects a cached EXPENSE before reading or delivering its result", async () => {
+    const f = fixture({ cached: cachedExpenseSuccess })
+
+    await f.job.handle(
+      session({
+        action: "EXPENSE",
+        data: {
+          costCenterId: "cost-1",
+          availabilityAccountId: "account-1",
+          description: "Abastecimiento",
+          attachments: [
+            { fileId: "expense-file", mimeType: "image/jpeg", messageId: 5 },
+          ],
+        },
+      })
+    )
+
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(f.downloadFile).not.toHaveBeenCalled()
+    expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+    expect(f.messages.at(-1)).toBe(telegramFlowText("es").notAvailable)
+  })
+
+  it("rejects multiple EXPENSE images before downloading or calling Assistance", async () => {
+    const f = fixture()
+
+    await f.job.handle(
+      session({
+        action: "EXPENSE",
+        data: {
+          costCenterId: "cost-1",
+          availabilityAccountId: "account-1",
+          description: "Abastecimiento",
+          attachments: [
+            { fileId: "expense-file-1", mimeType: "image/jpeg", messageId: 5 },
+            { fileId: "expense-file-2", mimeType: "image/jpeg", messageId: 6 },
+          ],
+        },
+      })
+    )
+
+    expect(f.downloadFile).not.toHaveBeenCalled()
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+    expect(f.messages.at(-1)).toBe(telegramFlowText("es").notAvailable)
+  })
+
   it("loads purchase concepts and sends one Assistance request", async () => {
     const f = fixture()
 
