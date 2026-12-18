@@ -164,24 +164,23 @@ incluso si después se cerró el período o se desactivó un catálogo. No se re
 anuladas, huérfanas o inconsistentes. Si la notificación falla después de una
 transacción confirmada, el estado `REGISTERED` permite reentregarla sin registrar ni
 almacenar nuevamente. La actualización del estado de notificación verifica el
-`deliveryId` dentro de una operación Lua atómica, conservando el resto del estado y su
-TTL; una generación antigua no puede marcar como entregada una notificación posterior.
+`deliveryId` dentro de una operación Lua atómica, conservando el resto del estado y
+renovando el TTL a 48 horas; una generación antigua no puede marcar como entregada una
+notificación posterior.
 La selección manual persiste `RESOLVED` antes de encolar una continuación con un job
-estable (`telegram-purchase-registration-<sessionId>`). El job lleva el concepto
-seleccionado y la extracción validada, por lo que puede continuar aunque expire la
-operación pendiente; si falta información verificable, falla explícitamente y no llama
-a Assistance.
-
-La extracción documental continúa siendo la fuente cacheada en Redis; el job de
-continuación manual solo transporta la selección y el contexto necesarios para
-revalidar identidad, iglesia, usuario, sesión, operación y concepto. No existe una
-segunda copia duradera de la extracción ni una nueva llamada a Assistance.
+estable (`telegram-purchase-registration-<sessionId>`). El job transporta solo el
+contexto y el concepto seleccionado para revalidar identidad, iglesia, usuario,
+sesión, operación y concepto; la extracción validada permanece en el estado cacheado
+en Redis, por lo que la continuación puede ejecutarse aunque expire la operación
+pendiente. Si falta información verificable, falla explícitamente y no llama a
+Assistance. No existe una segunda copia duradera de la extracción ni una nueva
+llamada a Assistance.
 
 La actualización de una notificación usa `JSON.parse`/`JSON.stringify` en
 TypeScript y un compare-and-set Lua sobre el valor JSON bruto. Así se preservan
 arrays vacíos, valores nulos y el contenido documental completo. Si el valor
 concurrente cambió, solo se reintenta de forma acotada mientras `deliveryId` siga
-siendo la misma generación; cada escritura conserva el TTL de 48 horas.
+siendo la misma generación; la actualización CAS renueva el TTL a 48 horas.
 
 Los jobs pendientes creados antes de activar el registro automático se consideran
 históricos: no se reactivan para crear compras ni se borran trabajos financieros.

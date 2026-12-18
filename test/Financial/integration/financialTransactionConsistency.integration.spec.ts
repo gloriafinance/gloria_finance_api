@@ -656,7 +656,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       await db.collection("purchases").findOne({
         purchaseId: result.purchase.getPurchaseId(),
       })
-    ).toMatchObject({ invoice: "telegram/invoice.pdf" })
+    ).toMatchObject({ invoice: "telegram/invoice-1.pdf" })
   })
 
   it("registers a manual Telegram concept continuation and preserves net item totals", async () => {
@@ -676,7 +676,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     expect(purchase?.items).toEqual([
       { name: "Product", quantity: 48, price: 1.89, total: 85.92 },
     ])
-    expect(purchase?.invoice).toBe("telegram/invoice.pdf")
+    expect(purchase?.invoice).toBe("telegram/invoice-1.pdf")
     expect(financialRecord?.amount).toBe(85.92)
     expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 914.08 })
     expect(await db.collection("movement_bank").countDocuments()).toBe(1)
@@ -698,6 +698,12 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     expect(await db.collection("financial_records").countDocuments()).toBe(1)
     expect(await db.collection("movement_bank").countDocuments()).toBe(1)
     expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 914.08 })
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 10 })
+    ).toMatchObject({ totalOutput: 85.92 })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 })
+    ).toMatchObject({ total: 85.92 })
     const storedInvoices = await Promise.all(
       registration.receiptStorage.store.mock.results.map(
         (result) => result.value

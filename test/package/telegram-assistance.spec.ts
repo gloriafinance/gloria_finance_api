@@ -8,6 +8,7 @@ import {
 import { telegramFlowText } from "@/package/chatbot/localization/TelegramFlow.localization"
 import type { GloriaAssistanceResponse } from "@/package/chatbot/services/GloriaAssistance.client"
 import { GloriaAssistanceError } from "@/package/chatbot/services/GloriaAssistance.client"
+import { TelegramPurchaseRegistrationError } from "@/package/chatbot/services/TelegramPurchaseRegistration"
 import type {
   CatalogStep,
   TelegramAttachment,
@@ -71,6 +72,15 @@ const cachedSuccess = JSON.stringify({
   },
 })
 
+const cachedRegistered = (() => {
+  const state = JSON.parse(cachedSuccess)
+  return JSON.stringify({
+    ...state,
+    registration: { status: "REGISTERED", updatedAt: 1 },
+    notification: { ...state.notification, status: "DELIVERED" },
+  })
+})()
+
 const session = (
   overrides: Partial<TelegramAssistanceJobData> = {}
 ): TelegramAssistanceJobData => ({
@@ -129,11 +139,12 @@ function fixture(
   let cacheWriteAttempt = 0
   const cache = {
     get: jest.fn(async () => cachedValue),
-    set: jest.fn(async (_key: string, value: string) => {
+    set: jest.fn(async (_key: string, value: string, ...args: unknown[]) => {
       const configuredError =
         options.cacheWriteErrors?.[cacheWriteAttempt++] ??
         options.cacheWriteError
       if (configuredError) throw configuredError
+      if (args.includes("NX") && cachedValue != null) return null
       cachedValue = value
       return "OK"
     }),
@@ -490,6 +501,42 @@ describe("TelegramAssistanceJob", () => {
     })
     expect(f.purchaseRegistration.execute).toHaveBeenCalledTimes(1)
     expect(f.messages.at(-1)).toContain("Verifica el movimiento")
+  })
+
+  it("preserves a registered purchase when a permission denial notification fails", async () => {
+    const f = fixture({ cached: cachedRegistered, allowed: false })
+    f.sendTelegramMessage.mockRejectedValueOnce(new Error("Telegram down"))
+    f.isFinalAttempt.mockResolvedValueOnce(true)
+
+    await expect(f.job.handle(session())).rejects.toMatchObject({
+      name: "UnrecoverableError",
+    })
+
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+    expect(f.notify).not.toHaveBeenCalled()
+    const stored = JSON.parse((await f.cache.get(RESULT_KEY))!)
+    expect(stored.kind).toBe("SUCCESS")
+    expect(stored.registration.status).toBe("REGISTERED")
+  })
+
+  it("does not overwrite a registered purchase with a registration failure", async () => {
+    const f = fixture({ cached: cachedSuccess })
+    f.purchaseRegistration.execute.mockImplementationOnce(async () => {
+      await f.cache.set(RESULT_KEY, cachedRegistered)
+      throw new TelegramPurchaseRegistrationError(
+        "conflict",
+        false,
+        "Purchase operation conflicts with stored data"
+      )
+    })
+
+    await f.job.handle(session())
+
+    const stored = JSON.parse((await f.cache.get(RESULT_KEY))!)
+    expect(stored.kind).toBe("SUCCESS")
+    expect(stored.registration.status).toBe("REGISTERED")
+    expect(f.notify).not.toHaveBeenCalled()
   })
 
   it("uses the historical catalog when the active concept was deactivated", async () => {

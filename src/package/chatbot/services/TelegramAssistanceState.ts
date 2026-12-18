@@ -87,13 +87,31 @@ export type ParsedTelegramAssistanceState =
 
 export type TelegramAssistanceCache = Pick<Redis, "get" | "set" | "eval">
 
-const MARK_NOTIFICATION_STATUS_CAS_LUA = `
+const REPLACE_STATE_CAS_LUA = `
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
 redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
 return 1
 `
 
+export const TELEGRAM_ASSISTANCE_STATE_TTL_SECONDS = 172800
 const NOTIFICATION_STATUS_CAS_ATTEMPTS = 3
+
+export async function replaceTelegramAssistanceState(
+  cache: TelegramAssistanceCache,
+  key: string,
+  expectedRaw: string,
+  nextState: unknown
+): Promise<boolean> {
+  const result = await cache.eval(
+    REPLACE_STATE_CAS_LUA,
+    1,
+    key,
+    expectedRaw,
+    JSON.stringify(nextState),
+    String(TELEGRAM_ASSISTANCE_STATE_TTL_SECONDS)
+  )
+  return result === 1 || result === "1"
+}
 
 export function parseTelegramAssistanceState(
   value: unknown
@@ -141,15 +159,9 @@ export async function markTelegramNotificationStatus(
         updatedAt: Date.now(),
       },
     }
-    const result = await cache.eval(
-      MARK_NOTIFICATION_STATUS_CAS_LUA,
-      1,
-      key,
-      raw,
-      JSON.stringify(nextState),
-      "172800"
-    )
-    if (result === 1 || result === "1") return true
+    if (await replaceTelegramAssistanceState(cache, key, raw, nextState)) {
+      return true
+    }
 
     raw = await cache.get(key)
     if (!raw) return false

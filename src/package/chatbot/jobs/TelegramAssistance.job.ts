@@ -58,6 +58,8 @@ import {
 import {
   markTelegramNotificationStatus,
   parseTelegramAssistanceState,
+  replaceTelegramAssistanceState,
+  TELEGRAM_ASSISTANCE_STATE_TTL_SECONDS,
   type TelegramAssistanceCache,
   type TelegramAssistanceFailureCategory,
   type TelegramAssistanceFailureState,
@@ -93,7 +95,7 @@ export type TelegramAssistanceDependencies = {
   purchaseRegistration: Pick<TelegramPurchaseRegistration, "execute">
 }
 
-const RESULT_TTL_SECONDS = 172800
+const RESULT_TTL_SECONDS = TELEGRAM_ASSISTANCE_STATE_TTL_SECONDS
 const RESULT_KEY_PREFIX = "telegram:assistance:state:v4"
 
 const isFinalAttempt = async (jobId: string): Promise<boolean> => {
@@ -698,6 +700,15 @@ export class TelegramAssistanceJob implements IJob {
     if (!raw) throw error
     const state = this.parseCachedState(raw)
     if (!state || state.kind !== "SUCCESS") throw error
+    if (state.registration?.status === "REGISTERED") {
+      this.logger.info("telegram.assistance.registration_already_confirmed", {
+        ...telegramLogContext(session),
+        registrationState: "REGISTERED",
+        failureCategory: error.category,
+      })
+      await this.notifyStoredNotification(session, key, state)
+      return
+    }
     const result = this.validateCachedResult(
       state.result,
       state.financialConcepts.map((concept) => concept.financialConceptId)
@@ -722,7 +733,25 @@ export class TelegramAssistanceJob implements IJob {
         `${result.requestId}:registration-failed`
       ),
     }
-    await this.persistSuccessState(key, failedState)
+    let persisted: boolean
+    try {
+      persisted = await replaceTelegramAssistanceState(
+        this.deps.cache,
+        key,
+        raw,
+        failedState
+      )
+    } catch (cause) {
+      throw new TelegramRegistrationStatePersistenceError(cause)
+    }
+    if (!persisted) {
+      this.logger.warn("telegram.assistance.registration_state_preserved", {
+        ...telegramLogContext(session),
+        failureCategory: error.category,
+        notificationSent: false,
+      })
+      return
+    }
     await this.notifyStoredNotification(session, key, failedState)
   }
 
@@ -894,12 +923,14 @@ export class TelegramAssistanceJob implements IJob {
       ),
     }
     const key = this.resultKey(session)
+    let persisted: string | null
     try {
-      await this.deps.cache.set(
+      persisted = await this.deps.cache.set(
         key,
         JSON.stringify(failureState),
         "EX",
-        RESULT_TTL_SECONDS
+        RESULT_TTL_SECONDS,
+        "NX"
       )
     } catch (cacheError) {
       this.logger.error("telegram.assistance.failure_state_persist_failed", {
@@ -913,6 +944,20 @@ export class TelegramAssistanceJob implements IJob {
           normalized instanceof GloriaAssistanceError
             ? normalized.assistanceCode
             : undefined,
+      })
+      return new TelegramUnrecoverableError(normalized)
+    }
+
+    if (persisted !== "OK") {
+      this.logger.warn("telegram.assistance.failure_state_preserved", {
+        ...telegramLogContext(session),
+        category: failureCategory,
+        retryable,
+        errorCode:
+          normalized instanceof GloriaAssistanceError
+            ? normalized.assistanceCode
+            : undefined,
+        notificationSent: false,
       })
       return new TelegramUnrecoverableError(normalized)
     }
