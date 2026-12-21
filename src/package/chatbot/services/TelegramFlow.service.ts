@@ -26,7 +26,10 @@ import {
   type TelegramEvent,
   type TelegramSession,
 } from "../types/TelegramFlow.type"
-import { toAssistanceCountry } from "./AssistanceContract"
+import {
+  isAssistanceOperation,
+  toAssistanceCountry,
+} from "./AssistanceContract"
 import type { TelegramChatBotService, InlineKeyboard } from "./ChatBot.service"
 import { logErrorMessage, telegramLogContext } from "./TelegramLogContext"
 import { TelegramFlowRenderer } from "./TelegramFlowRenderer"
@@ -256,7 +259,7 @@ export class TelegramFlowService {
       await menu(text.notAvailable)
       return
     }
-    if (action === "PURCHASE" && !toAssistanceCountry(country)) {
+    if (isAssistanceOperation(action) && !toAssistanceCountry(country)) {
       this.logger.warn("telegram.flow.rejected", {
         chatId: actor.chatId,
         action,
@@ -600,16 +603,19 @@ export class TelegramFlowService {
         if (
           pending.churchId !== actor.churchId ||
           pending.userId !== actor.userId ||
-          pending.chatId !== actor.chatId
+          pending.chatId !== actor.chatId ||
+          pending.telegramUserId !== actor.telegramUserId
         ) {
           this.logger.warn("telegram.pending_operation.actor_mismatch", {
             sessionId,
             actorChurchId: actor.churchId,
             actorUserId: actor.userId,
             actorChatId: actor.chatId,
+            actorTelegramUserId: actor.telegramUserId,
             operationChurchId: pending.churchId,
             operationUserId: pending.userId,
             operationChatId: pending.chatId,
+            operationTelegramUserId: pending.telegramUserId,
           })
           return
         }

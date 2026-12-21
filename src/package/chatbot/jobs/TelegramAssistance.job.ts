@@ -121,6 +121,7 @@ const isRegistrationError = (
 
 const RESULT_TTL_SECONDS = TELEGRAM_ASSISTANCE_STATE_TTL_SECONDS
 const RESULT_KEY_PREFIX = "telegram:assistance:state:v4"
+const REGISTRATION_FAILURE_CAS_ATTEMPTS = 3
 
 const isFinalAttempt = async (jobId: string): Promise<boolean> => {
   // BullMQ increments attemptsMade after the processor throws.
@@ -712,113 +713,7 @@ export class TelegramAssistanceJob implements IJob {
     state: TelegramAssistanceSuccessState,
     pending?: TelegramPendingOperation
   ): Promise<void> {
-    if (session.action === "PURCHASE") {
-      if (state.result.operationType !== "PURCHASE") {
-        throw new TelegramAssistanceProcessingError(
-          "Only purchase responses can be registered for PURCHASE"
-        )
-      }
-      await this.registerPurchase(session, key, state, pending)
-      return
-    }
-    if (session.action === "EXPENSE") {
-      if (state.result.operationType !== "EXPENSE") {
-        throw new TelegramAssistanceProcessingError(
-          "Only expense responses can be registered for EXPENSE"
-        )
-      }
-      await this.registerExpense(session, key, state, pending)
-      return
-    }
-    throw new TelegramAssistanceProcessingError(
-      "Only purchase and expense responses can be registered"
-    )
-  }
-
-  private async registerPurchase(
-    session: TelegramAssistanceJobData,
-    key: string,
-    state: TelegramAssistanceSuccessState,
-    pending?: TelegramPendingOperation
-  ): Promise<void> {
-    if (
-      session.action !== "PURCHASE" ||
-      state.result.operationType !== "PURCHASE"
-    ) {
-      throw new TelegramAssistanceProcessingError(
-        "Only purchase responses can be registered"
-      )
-    }
-    const purchaseResult = state.result
-    const input = {
-      churchId: session.churchId,
-      userId: session.userId,
-      chatId: session.chatId,
-      telegramUserId: session.telegramUserId,
-      ...(session.memberId ? { memberId: session.memberId } : {}),
-      action: session.action,
-      sessionId: session.sessionId,
-      description: pending?.description ?? session.data.description ?? "",
-      costCenterId: pending?.costCenterId ?? session.data.costCenterId ?? "",
-      availabilityAccountId:
-        pending?.availabilityAccountId ??
-        session.data.availabilityAccountId ??
-        "",
-      attachments: pending?.attachments ?? session.data.attachments,
-      response: purchaseResult,
-      requestedFinancialConcepts: state.financialConcepts,
-      ...((pending?.selectedFinancialConcept?.id ??
-      session.data.financialConceptId)
-        ? {
-            selectedFinancialConceptId:
-              pending?.selectedFinancialConcept?.id ??
-              session.data.financialConceptId,
-          }
-        : {}),
-    }
-    const result = await this.deps.purchaseRegistration.execute(input)
-    const { pendingOperation: _pendingOperation, ...stateWithoutPending } =
-      state
-    const registeredState: TelegramAssistanceSuccessState = {
-      ...stateWithoutPending,
-      registration: {
-        status: "REGISTERED",
-        updatedAt: Date.now(),
-      },
-      notification: this.buildNotification(
-        session,
-        telegramPurchaseRegistered(session.lang, {
-          purchaseDate: purchaseResult.purchase?.purchaseDate ?? "",
-          total: purchaseResult.purchase?.total ?? "",
-          currencySymbol: result.currencySymbol,
-          financialConceptName: result.financialConceptName,
-          costCenterName: result.costCenterName,
-          availabilityAccountName: result.availabilityAccountName,
-        }),
-        "MESSAGE",
-        `${state.result.requestId}:registered`
-      ),
-    }
-    await this.persistSuccessState(key, registeredState)
-    await this.notifyStoredNotification(session, key, registeredState)
-  }
-
-  private async registerExpense(
-    session: TelegramAssistanceJobData,
-    key: string,
-    state: TelegramAssistanceSuccessState,
-    pending?: TelegramPendingOperation
-  ): Promise<void> {
-    if (
-      session.action !== "EXPENSE" ||
-      state.result.operationType !== "EXPENSE"
-    ) {
-      throw new TelegramAssistanceProcessingError(
-        "Only expense responses can be registered"
-      )
-    }
-    const expenseResult = state.result
-    const selectedConceptId =
+    const selectedFinancialConceptId =
       pending?.selectedFinancialConcept?.id ?? session.data.financialConceptId
     const input = {
       churchId: session.churchId,
@@ -826,7 +721,6 @@ export class TelegramAssistanceJob implements IJob {
       chatId: session.chatId,
       telegramUserId: session.telegramUserId,
       ...(session.memberId ? { memberId: session.memberId } : {}),
-      action: session.action,
       sessionId: session.sessionId,
       description: pending?.description ?? session.data.description ?? "",
       costCenterId: pending?.costCenterId ?? session.data.costCenterId ?? "",
@@ -835,13 +729,54 @@ export class TelegramAssistanceJob implements IJob {
         session.data.availabilityAccountId ??
         "",
       attachments: pending?.attachments ?? session.data.attachments,
-      response: expenseResult,
       requestedFinancialConcepts: state.financialConcepts,
-      ...(selectedConceptId
-        ? { selectedFinancialConceptId: selectedConceptId }
-        : {}),
+      ...(selectedFinancialConceptId ? { selectedFinancialConceptId } : {}),
     }
-    const result = await this.expenseRegistration().execute(input)
+    let confirmationMessage: string
+    if (session.action === "PURCHASE") {
+      if (state.result.operationType !== "PURCHASE") {
+        throw new TelegramAssistanceProcessingError(
+          "Only purchase responses can be registered for PURCHASE"
+        )
+      }
+      const result = await this.deps.purchaseRegistration.execute({
+        ...input,
+        action: "PURCHASE",
+        response: state.result,
+      })
+      confirmationMessage = telegramPurchaseRegistered(session.lang, {
+        purchaseDate: state.result.purchase?.purchaseDate ?? "",
+        total: state.result.purchase?.total ?? "",
+        currencySymbol: result.currencySymbol,
+        financialConceptName: result.financialConceptName,
+        costCenterName: result.costCenterName,
+        availabilityAccountName: result.availabilityAccountName,
+      })
+    } else if (session.action === "EXPENSE") {
+      if (state.result.operationType !== "EXPENSE") {
+        throw new TelegramAssistanceProcessingError(
+          "Only expense responses can be registered for EXPENSE"
+        )
+      }
+      const result = await this.expenseRegistration().execute({
+        ...input,
+        action: "EXPENSE",
+        response: state.result,
+      })
+      confirmationMessage = telegramExpenseRegistered(session.lang, {
+        expenseDate: state.result.expense?.date ?? "",
+        amount: state.result.expense?.amount ?? "",
+        currencySymbol: result.currencySymbol,
+        financialConceptName: result.financialConceptName,
+        costCenterName: result.costCenterName,
+        availabilityAccountName: result.availabilityAccountName,
+      })
+    } else {
+      throw new TelegramAssistanceProcessingError(
+        "Only purchase and expense responses can be registered"
+      )
+    }
+
     const { pendingOperation: _pendingOperation, ...stateWithoutPending } =
       state
     const registeredState: TelegramAssistanceSuccessState = {
@@ -852,14 +787,7 @@ export class TelegramAssistanceJob implements IJob {
       },
       notification: this.buildNotification(
         session,
-        telegramExpenseRegistered(session.lang, {
-          expenseDate: expenseResult.expense?.date ?? "",
-          amount: expenseResult.expense?.amount ?? "",
-          currencySymbol: result.currencySymbol,
-          financialConceptName: result.financialConceptName,
-          costCenterName: result.costCenterName,
-          availabilityAccountName: result.availabilityAccountName,
-        }),
+        confirmationMessage,
         "MESSAGE",
         `${state.result.requestId}:registered`
       ),
@@ -901,31 +829,138 @@ export class TelegramAssistanceJob implements IJob {
     error: TelegramRegistrationError
   ): Promise<void> {
     const key = this.resultKey(session)
-    const raw = await this.deps.cache.get(key)
-    if (!raw) throw error
-    const state = this.parseCachedState(raw)
-    if (!state || state.kind !== "SUCCESS") throw error
-    if (session.action !== "PURCHASE" && session.action !== "EXPENSE") {
-      throw error
+    let raw = await this.readRegistrationFailureState(key)
+    let state = this.validateRegistrationFailureState(session, raw)
+
+    for (
+      let attempt = 0;
+      attempt < REGISTRATION_FAILURE_CAS_ATTEMPTS;
+      attempt++
+    ) {
+      if (state.registration?.status === "REGISTERED") {
+        this.logger.info("telegram.assistance.registration_already_confirmed", {
+          ...telegramLogContext(session),
+          registrationState: "REGISTERED",
+          failureCategory: error.category,
+        })
+        await this.notifyStoredNotification(session, key, state)
+        return
+      }
+      if (state.registration?.status === "FAILED") {
+        this.logger.info("telegram.assistance.registration_already_failed", {
+          ...telegramLogContext(session),
+          registrationState: "FAILED",
+          failureCategory: state.registration.category,
+        })
+        await this.notifyStoredNotification(session, key, state)
+        return
+      }
+
+      const failedState = this.buildRegistrationFailureState(
+        session,
+        state,
+        error
+      )
+      let persisted: boolean
+      try {
+        persisted = await replaceTelegramAssistanceState(
+          this.deps.cache,
+          key,
+          raw,
+          failedState
+        )
+      } catch (cause) {
+        throw new TelegramRegistrationStatePersistenceError(cause)
+      }
+      if (persisted) {
+        await this.notifyStoredNotification(session, key, failedState)
+        return
+      }
+
+      if (attempt + 1 >= REGISTRATION_FAILURE_CAS_ATTEMPTS) break
+
+      const latestRaw = await this.readRegistrationFailureState(key)
+      const latestState = this.validateRegistrationFailureState(
+        session,
+        latestRaw
+      )
+      if (
+        latestState.registration?.status === "REGISTERED" ||
+        latestState.registration?.status === "FAILED"
+      ) {
+        raw = latestRaw
+        state = latestState
+        continue
+      }
+      if (!this.isSameRegistrationFailureContext(state, latestState)) {
+        throw new TelegramRecoveryError(
+          new Error(
+            "Telegram Assistance registration state changed during failure recovery"
+          )
+        )
+      }
+      raw = latestRaw
+      state = latestState
     }
-    if (state.registration?.status === "REGISTERED") {
-      this.logger.info("telegram.assistance.registration_already_confirmed", {
-        ...telegramLogContext(session),
-        registrationState: "REGISTERED",
-        failureCategory: error.category,
-      })
-      await this.notifyStoredNotification(session, key, state)
-      return
-    }
-    const result = this.validateCachedResult(
-      state.result,
-      session.action,
-      state.financialConcepts.map((concept) => concept.financialConceptId)
+
+    throw new TelegramRecoveryError(
+      new Error("Telegram Assistance registration failure CAS was exhausted")
     )
-    const typedState: TelegramAssistanceSuccessState = { ...state, result }
+  }
+
+  private async readRegistrationFailureState(key: string): Promise<string> {
+    let raw: string | null
+    try {
+      raw = await this.deps.cache.get(key)
+    } catch (cause) {
+      throw new TelegramRecoveryError(cause)
+    }
+    if (!raw) {
+      throw new TelegramRecoveryError(
+        new Error("Telegram Assistance registration state is missing")
+      )
+    }
+    return raw
+  }
+
+  private validateRegistrationFailureState(
+    session: TelegramAssistanceJobData,
+    raw: string
+  ): TelegramAssistanceSuccessState {
+    const state = this.parseCachedState(raw)
+    if (!state || state.kind !== "SUCCESS") {
+      throw new TelegramRecoveryError(
+        new Error("Telegram Assistance registration state is invalid")
+      )
+    }
+    if (session.action !== "PURCHASE" && session.action !== "EXPENSE") {
+      throw new TelegramRecoveryError(
+        new Error("Telegram Assistance registration operation is invalid")
+      )
+    }
+    try {
+      this.assertNotificationIdentity(session, state)
+      return {
+        ...state,
+        result: this.validateCachedResult(
+          state.result,
+          session.action,
+          state.financialConcepts.map((concept) => concept.financialConceptId)
+        ),
+      }
+    } catch (cause) {
+      throw new TelegramRecoveryError(cause)
+    }
+  }
+
+  private buildRegistrationFailureState(
+    session: TelegramAssistanceJobData,
+    state: TelegramAssistanceSuccessState,
+    error: TelegramRegistrationError
+  ): TelegramAssistanceSuccessState {
     const { pendingOperation: _pendingOperation, ...stateWithoutPending } =
-      typedState
-    const failedState: TelegramAssistanceSuccessState = {
+      state
+    return {
       ...stateWithoutPending,
       registration: {
         status: "FAILED",
@@ -940,29 +975,38 @@ export class TelegramAssistanceJob implements IJob {
           error.category
         ),
         "MESSAGE",
-        `${result.requestId}:registration-failed`
+        `${state.result.requestId}:registration-failed`
       ),
     }
-    let persisted: boolean
-    try {
-      persisted = await replaceTelegramAssistanceState(
-        this.deps.cache,
-        key,
-        raw,
-        failedState
-      )
-    } catch (cause) {
-      throw new TelegramRegistrationStatePersistenceError(cause)
-    }
-    if (!persisted) {
-      this.logger.warn("telegram.assistance.registration_state_preserved", {
-        ...telegramLogContext(session),
-        failureCategory: error.category,
-        notificationSent: false,
+  }
+
+  private isSameRegistrationFailureContext(
+    previous: TelegramAssistanceSuccessState,
+    current: TelegramAssistanceSuccessState
+  ): boolean {
+    if (previous.registration || current.registration) return false
+    const { notification: previousNotification, ...previousState } = previous
+    const { notification: currentNotification, ...currentState } = current
+    const {
+      status: _previousStatus,
+      updatedAt: _previousUpdatedAt,
+      ...previousStableNotification
+    } = previousNotification
+    const {
+      status: _currentStatus,
+      updatedAt: _currentUpdatedAt,
+      ...currentStableNotification
+    } = currentNotification
+    return (
+      JSON.stringify({
+        ...previousState,
+        notification: previousStableNotification,
+      }) ===
+      JSON.stringify({
+        ...currentState,
+        notification: currentStableNotification,
       })
-      return
-    }
-    await this.notifyStoredNotification(session, key, failedState)
+    )
   }
 
   private async persistSuccessState(

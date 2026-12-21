@@ -1651,6 +1651,20 @@ describe("Telegram Manual Financial Concept Selection", () => {
       expect(f.messages.length).toBe(0)
     })
 
+    it("26b. Callback with a different Telegram identity is rejected without changing the purchase", async () => {
+      const pending = createInitialPendingOperation("session-1", {
+        telegramUserId: "999",
+      })
+      const f = createFlowFixture({ pendingOperation: pending })
+
+      await f.sendCallback(pendingOperationCallbackData(pending, "0"))
+
+      const op = (await f.pendingStore.get("session-1"))!
+      expect(op.status).toBe("PENDING")
+      expect(op.selectedFinancialConcept).toBeUndefined()
+      expect(f.messages).toHaveLength(0)
+    })
+
     it("27. Múltiples operaciones pendientes del mismo usuario coexisten sin interferir con la sesión activa", async () => {
       const pending1 = createInitialPendingOperation("session-1")
       const pending2 = createInitialPendingOperation("session-2", {
@@ -1838,6 +1852,22 @@ describe("Telegram Manual Financial Concept Selection", () => {
         "PENDING"
       )
       expect(mismatch.messages).toHaveLength(0)
+
+      const otherTelegramUser = createInitialExpensePendingOperation(
+        "session-1",
+        { telegramUserId: "999" }
+      )
+      const telegramMismatch = createFlowFixture({
+        pendingOperation: otherTelegramUser,
+        actionAvailable: enableExpense,
+      })
+      await telegramMismatch.sendCallback(
+        pendingOperationCallbackData(otherTelegramUser, "0")
+      )
+      expect(
+        (await telegramMismatch.pendingStore.get("session-1"))?.status
+      ).toBe("PENDING")
+      expect(telegramMismatch.messages).toHaveLength(0)
 
       const expired = createInitialExpensePendingOperation("session-1", {
         expiresAt: Date.now() - 1,
