@@ -8,6 +8,11 @@ export {
   TelegramPurchaseRegistration,
   TelegramPurchaseRegistrationError,
 } from "./services/TelegramPurchaseRegistration"
+export {
+  TelegramExpenseRegistration,
+  TelegramExpenseRegistrationError,
+  deterministicTelegramExpenseFinancialRecordId,
+} from "./services/TelegramExpenseRegistration"
 
 import type { IJob } from "@/package/queue/domain"
 import { Logger } from "@/Shared/adapter"

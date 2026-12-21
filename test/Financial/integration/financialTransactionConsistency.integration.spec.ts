@@ -39,7 +39,14 @@ import {
   TelegramPurchaseRegistration,
   type TelegramPurchaseRegistrationDependencies,
 } from "@/package/chatbot/services/TelegramPurchaseRegistration"
-import type { GloriaAssistanceResponse } from "@/package/chatbot/services/GloriaAssistance.client"
+import {
+  TelegramExpenseRegistration,
+  type TelegramExpenseRegistrationDependencies,
+} from "@/package/chatbot/services/TelegramExpenseRegistration"
+import type {
+  GloriaAssistanceExpenseResponse,
+  GloriaAssistanceResponse,
+} from "@/package/chatbot/services/GloriaAssistance.client"
 import { PayAccountPayable } from "@/AccountsPayable/applications/PayAccountPayable"
 import { PayAccountReceivable } from "@/AccountsReceivable/applications/PayAccountReceivable"
 import {
@@ -466,6 +473,93 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
         statementCategory: StatementCategory.OPEX,
       }).toPrimitives()
     )
+  }
+
+  async function seedExpenseConcept() {
+    await db.collection("financial_concepts").insertOne(
+      buildConcept({
+        financialConceptId: "concept-expense",
+        type: ConceptType.OUTGO,
+        statementCategory: StatementCategory.OPEX,
+      }).toPrimitives()
+    )
+  }
+
+  function createTelegramExpenseRegistration() {
+    let uploadNumber = 0
+    const receiptStorage = {
+      store: jest.fn(async () => {
+        uploadNumber += 1
+        return `telegram/expense-${uploadNumber}.pdf`
+      }),
+    }
+    const storage = { deleteFile: jest.fn(async () => undefined) }
+    const user = {
+      isActive: true,
+      hasTelegramBotConnected: () => true,
+      getChurchId: () => CHURCH_ID,
+      getTelegramId: () => "telegram-user-1",
+      getTelegramChatId: () => "telegram-chat-1",
+      getName: () => "ERP User",
+    }
+    const dependencies: TelegramExpenseRegistrationDependencies = {
+      access: { can: jest.fn(async () => true) },
+      users: { findByUserId: jest.fn(async () => user as never) },
+      accounts: AvailabilityAccountMongoRepository.getInstance(),
+      configuration: FinancialConfigurationMongoRepository.getInstance(),
+      concepts: FinancialConceptMongoRepository.getInstance(),
+      financialRecords: FinanceRecordMongoRepository.getInstance(),
+      financialMonth: new FinancialMonthValidator(
+        FinancialYearMongoRepository.getInstance()
+      ),
+      receiptStorage,
+      createFinancialRecord: createStandardUseCase(),
+      storage,
+    }
+    return {
+      service: new TelegramExpenseRegistration(dependencies),
+      receiptStorage,
+      storage,
+    }
+  }
+
+  function telegramExpenseResponse(): GloriaAssistanceExpenseResponse {
+    return {
+      requestId: "assistance-expense-integration-1",
+      operationType: "EXPENSE",
+      status: "VALID",
+      expense: {
+        date: "2026-10-15",
+        currency: "BRL",
+        amount: "85.92",
+      },
+      issues: [],
+      financialConcept: {
+        financialConceptId: "concept-expense",
+        status: "MATCHED",
+      },
+    }
+  }
+
+  function telegramExpenseInput(sessionId: string) {
+    return {
+      churchId: CHURCH_ID,
+      userId: "user-1",
+      chatId: "telegram-chat-1",
+      telegramUserId: "telegram-user-1",
+      action: "EXPENSE" as const,
+      sessionId,
+      description: "Office expense",
+      costCenterId: COST_CENTER_ID,
+      availabilityAccountId: ACCOUNT_BANK_ID,
+      attachments: [
+        { fileId: "telegram-file-1", mimeType: "image/jpeg", messageId: 1 },
+      ],
+      response: telegramExpenseResponse(),
+      requestedFinancialConcepts: [
+        { financialConceptId: "concept-expense", name: "Expense" },
+      ],
+    }
   }
 
   function createFinancialRecord(
@@ -2252,6 +2346,92 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     await updateUseCase.execute(updateArgs)
     await updateUseCase.execute(updateArgs)
     expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 1075 })
+  })
+
+  it("recovers one committed winner for ten concurrent financial record retries", async () => {
+    const useCase = createStandardUseCase()
+    const results = await Promise.all(
+      Array.from({ length: 10 }, (_, index) =>
+        useCase.execute(
+          recordArgs({
+            financialRecordId: "urn:financialRecord:concurrent-idempotent-1",
+            amount: 75,
+            description: `Retry ${index}`,
+            voucher: `voucher-${index}`,
+            createdBy: `user-${index}`,
+            costCenter: {
+              costCenterId: COST_CENTER_ID,
+              name: "Cost Center",
+            } as never,
+          })
+        )
+      )
+    )
+
+    expect(
+      new Set(results.map((record) => record.getFinancialRecordId())).size
+    ).toBe(1)
+    expect(
+      await db.collection("financial_records").countDocuments({
+        financialRecordId: "urn:financialRecord:concurrent-idempotent-1",
+      })
+    ).toBe(1)
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 1075 })
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 10 })
+    ).toMatchObject({ totalInput: 75 })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 })
+    ).toMatchObject({ total: 75 })
+    expect(await db.collection("movement_bank").countDocuments()).toBe(1)
+  })
+
+  it("registers one EXPENSE and one set of effects for ten concurrent Telegram retries", async () => {
+    await seedExpenseConcept()
+    const registration = createTelegramExpenseRegistration()
+    const input = telegramExpenseInput("telegram-expense-concurrent")
+
+    const results = await Promise.all(
+      Array.from({ length: 10 }, () => registration.service.execute(input))
+    )
+
+    expect(
+      new Set(
+        results.map((result) => result.financialRecord.getFinancialRecordId())
+      ).size
+    ).toBe(1)
+    expect(await db.collection("financial_records").countDocuments()).toBe(1)
+    expect(await db.collection("movement_bank").countDocuments()).toBe(1)
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 914.08 })
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 10 })
+    ).toMatchObject({ totalOutput: 85.92 })
+    expect(
+      await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 })
+    ).toMatchObject({ total: 85.92 })
+  })
+
+  it("recovers an EXPENSE after the month closes without generating another voucher", async () => {
+    await seedExpenseConcept()
+    const first = createTelegramExpenseRegistration()
+    const input = telegramExpenseInput("telegram-expense-period")
+    const registered = await first.service.execute(input)
+
+    await db
+      .collection("financial_months")
+      .updateOne(
+        { churchId: CHURCH_ID, month: 10, year: 2026 },
+        { $set: { closed: true } }
+      )
+
+    const retry = createTelegramExpenseRegistration()
+    const recovered = await retry.service.execute(input)
+
+    expect(recovered.financialRecord.getFinancialRecordId()).toBe(
+      registered.financialRecord.getFinancialRecordId()
+    )
+    expect(retry.receiptStorage.store).not.toHaveBeenCalled()
+    expect(await db.collection("financial_records").countDocuments()).toBe(1)
   })
 
   it("keeps master totals consistent when rebuild runs concurrently with two financial operations", async () => {

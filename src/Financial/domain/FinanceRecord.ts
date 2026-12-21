@@ -256,6 +256,39 @@ export class FinanceRecord extends AggregateRoot {
     return this.financialConcept
   }
 
+  matchesRequest(request: {
+    churchId: string
+    amount: number
+    date: Date
+    type: FinancialRecordType
+    financialConceptId?: string
+    availabilityAccountId: string
+    costCenterId?: string
+    reference?: { type: string; entityId: string }
+  }): boolean {
+    const expectedAmount =
+      request.type === FinancialRecordType.REVERSAL
+        ? -Math.abs(Number(request.amount))
+        : Math.abs(Number(request.amount))
+    const currentReference = this.reference
+    const requestedReference = request.reference
+
+    return (
+      this.churchId === request.churchId &&
+      this.amount === expectedAmount &&
+      this.date.getTime() === request.date.getTime() &&
+      this.type === request.type &&
+      this.financialConcept?.getFinancialConceptId() ===
+        request.financialConceptId &&
+      this.availabilityAccount.availabilityAccountId ===
+        request.availabilityAccountId &&
+      this.costCenter?.costCenterId === request.costCenterId &&
+      ((currentReference === undefined && requestedReference === undefined) ||
+        (currentReference?.type === requestedReference?.type &&
+          currentReference?.entityId === requestedReference?.entityId))
+    )
+  }
+
   setVoucher(voucher: string) {
     this.voucher = voucher
   }

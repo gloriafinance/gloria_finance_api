@@ -86,6 +86,24 @@ Se reutilizan identidades existentes:
 - `CancelFinancialRecord` no vuelve a crear reversión ni efectos si el registro ya está `VOID`. Para cancelaciones bancarias ya aplicadas sigue reembolsando la contribución de forma idempotente (`OnlineContributions.refund()`).
 - Las llaves únicas existentes (`financialRecordId`, `recurringPaymentId`, etc.) siguen protegiendo identidades; se agregan índices únicos para los maestros atómicos.
 
+### Registro EXPENSE desde Telegram
+
+El registro documental de gastos reutiliza `CreateFinancialRecord` y sus efectos
+transaccionales. La identidad determinística se forma con iglesia, sesión y la
+operación `EXPENSE`; una reejecución equivalente devuelve el registro existente
+sin volver a aplicar saldos, maestros o movimientos bancarios. La equivalencia
+solo considera los datos financieros esenciales, no la descripción, el voucher,
+el origen ni el usuario creador. La recuperación solo acepta registros
+liquidados (`CLEARED` o `RECONCILED`); los registros `PENDING` o `VOID` requieren
+resolución explícita.
+
+El contrato documental vigente, incluyendo la extracción `date`, `currency` y
+`amount`, está definido por `schemas/request.schema.json` y
+`schemas/response.schema.json` de Gloria Assistance. EXPENSE usa
+conceptos `OUTGO`, exige un único comprobante de imagen y mantiene la validación
+de iglesia, catálogo y período antes de crear el registro. El worker de Telegram
+continúa sin habilitar EXPENSE.
+
 ## 4. Workers y dispatchers eliminados
 
 Se eliminó la publicación y el registro de colas de:
