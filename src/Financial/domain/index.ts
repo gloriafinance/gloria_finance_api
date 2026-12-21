@@ -27,6 +27,7 @@ export * from "./exceptions/BankingRefundAmountMismatch.exception"
 export * from "./exceptions/FinancialMovementNotFound.exception"
 export * from "./exceptions/ReconciledRecordCannotBeCancelled.exception"
 export * from "./exceptions/FinanceRecordNotFound.exception"
+export * from "./exceptions/FinancialRecordOperationConflict.exception"
 
 export * from "./enums/MemberContributionType.enum"
 export * from "./enums/MemberPaymentChannel.enum"

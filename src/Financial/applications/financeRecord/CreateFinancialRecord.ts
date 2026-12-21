@@ -4,6 +4,7 @@ import {
   AvailabilityAccount,
   CostCenter,
   FinanceRecord,
+  FinancialRecordOperationConflict,
   type FinancialRecordCreateQueue,
 } from "@/Financial/domain"
 import type {
@@ -32,7 +33,23 @@ export class CreateFinancialRecord {
     const run = async (tx: DatabaseTransactionContext) =>
       this.executeInTransaction(args, tx)
 
-    return transaction ? run(transaction) : DatabaseTransaction.run(run)
+    if (transaction) return run(transaction)
+
+    try {
+      return await DatabaseTransaction.run(run)
+    } catch (error) {
+      if (!args.financialRecordId || !isFinancialRecordIdDuplicate(error)) {
+        throw error
+      }
+
+      const winner = await this.financialRecordRepository.one({
+        financialRecordId: args.financialRecordId,
+      })
+      if (!winner) throw error
+
+      this.assertEquivalent(winner, args)
+      return winner
+    }
   }
 
   private async executeInTransaction(
@@ -46,6 +63,7 @@ export class CreateFinancialRecord {
       )
 
       if (existing) {
+        this.assertEquivalent(existing, args)
         this.logger.info(`Financial record already exists`, {
           financialRecordId: args.financialRecordId,
           churchId: args.churchId,
@@ -127,6 +145,37 @@ export class CreateFinancialRecord {
     return financialRecord
   }
 
+  private assertEquivalent(
+    existing: FinanceRecord,
+    args: FinancialRecordCreateQueue
+  ): void {
+    const financialConcept = args.financialConcept as any
+    const costCenter = args.costCenter as any
+    const availabilityAccount = args.availabilityAccount as any
+    if (
+      !existing.matchesRequest({
+        churchId: args.churchId,
+        amount: args.amount,
+        date: new Date(args.date),
+        type: args.financialRecordType,
+        financialConceptId:
+          financialConcept?.getFinancialConceptId?.() ??
+          financialConcept?.financialConceptId,
+        availabilityAccountId:
+          availabilityAccount?.getAvailabilityAccountId?.() ??
+          availabilityAccount?.availabilityAccountId,
+        costCenterId:
+          costCenter?.getCostCenterId?.() ?? costCenter?.costCenterId,
+        reference: args.reference,
+        recurringPaymentId: args.recurringPaymentId,
+        recurringCompetence: args.recurringCompetence,
+        bankingExternalReference: args.bankingExternalReference,
+      })
+    ) {
+      throw new FinancialRecordOperationConflict()
+    }
+  }
+
   private resolveAvailabilityAccount(value: any): AvailabilityAccount {
     if (!value) {
       return value
@@ -154,4 +203,24 @@ export class CreateFinancialRecord {
       ? value
       : CostCenter.fromPrimitives(value)
   }
+}
+
+function isFinancialRecordIdDuplicate(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false
+  const candidate = error as {
+    code?: unknown
+    index?: unknown
+    keyPattern?: unknown
+  }
+  if (candidate.code !== 11000) return false
+  if (candidate.index === "idx_financialRecordId") return true
+  return (
+    candidate.keyPattern !== null &&
+    typeof candidate.keyPattern === "object" &&
+    Object.keys(candidate.keyPattern).length === 1 &&
+    Object.prototype.hasOwnProperty.call(
+      candidate.keyPattern,
+      "financialRecordId"
+    )
+  )
 }

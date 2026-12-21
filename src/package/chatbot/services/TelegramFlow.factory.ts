@@ -38,6 +38,12 @@ import { PurchaseMongoRepository } from "@/Purchases/infrastructure/persistence/
 import { FinancialMonthValidator } from "@/ConsolidatedFinancial/applications"
 import { FinancialYearMongoRepository } from "@/ConsolidatedFinancial/infrastructure"
 import { StorageProviderService } from "@/Shared/infrastructure"
+import { FinanceRecordMongoRepository } from "@/Financial/infrastructure/persistence/FinanceRecordMongoRepository"
+import { createCreateFinancialRecord } from "@/Financial/infrastructure/factories/FinancialRecordUseCaseFactory"
+import {
+  TelegramExpenseRegistration,
+  type TelegramExpenseRegistrationDependencies,
+} from "./TelegramExpenseRegistration"
 
 export const TELEGRAM_ASSISTANCE_JOB = "TelegramAssistanceJob"
 const TELEGRAM_ASSISTANCE_REGISTRATION_JOB_PREFIX =
@@ -90,6 +96,28 @@ export function buildTelegramPurchaseRegistration(): TelegramPurchaseRegistratio
     storage,
   }
   return new TelegramPurchaseRegistration(dependencies)
+}
+
+export function buildTelegramExpenseRegistration(): TelegramExpenseRegistration {
+  const storage = StorageProviderService.getInstance()
+  const dependencies: TelegramExpenseRegistrationDependencies = {
+    access: buildTelegramAccess(),
+    users: UserMongoRepository.getInstance(),
+    accounts: AvailabilityAccountMongoRepository.getInstance(),
+    configuration: FinancialConfigurationMongoRepository.getInstance(),
+    concepts: FinancialConceptMongoRepository.getInstance(),
+    financialRecords: FinanceRecordMongoRepository.getInstance(),
+    financialMonth: new FinancialMonthValidator(
+      FinancialYearMongoRepository.getInstance()
+    ),
+    receiptStorage: new TelegramReceiptStorage(
+      new TelegramChatBotService(),
+      storage
+    ),
+    createFinancialRecord: createCreateFinancialRecord(),
+    storage,
+  }
+  return new TelegramExpenseRegistration(dependencies)
 }
 
 export async function dispatchTelegramAssistance(
