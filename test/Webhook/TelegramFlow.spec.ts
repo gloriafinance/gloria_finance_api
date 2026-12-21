@@ -11,6 +11,7 @@ import {
 import {
   MAX_ATTACHMENT_BYTES,
   MAX_TOTAL_ATTACHMENT_BYTES,
+  type TelegramAction,
   type TelegramActor,
   type TelegramEvent,
   type TelegramSession,
@@ -36,13 +37,17 @@ function fixture(
     linked?: boolean
     lang?: string
     country?: string
+    initialSession?: TelegramSession
+    actionAvailable?: (action: TelegramAction) => boolean
   } = {}
 ) {
   const allowed = options.allowed ?? true
   const linked = options.linked ?? true
   let resolvedLang = Object.hasOwn(options, "lang") ? options.lang : "pt-BR"
   let resolvedCountry = options.country ?? "BR"
-  let session: TelegramSession | undefined
+  let session: TelegramSession | undefined = options.initialSession
+    ? structuredClone(options.initialSession)
+    : undefined
   let count = 0
   let languageLookups = 0
   const seen = new Set<number>()
@@ -88,25 +93,43 @@ function fixture(
       return { lang: resolvedLang, country: resolvedCountry }
     },
   }
-  const service = new TelegramFlowService(
-    store,
-    {
-      resolve: async () => (linked ? actor : undefined),
-      can: async () => allowed,
+  const catalogs = {
+    list: async (churchId: string, _action: TelegramAction, step: string) => {
+      expect(churchId).toBe(actor.churchId)
+      return [{ id: step + "-1", label: step }]
     },
-    language,
-    {
-      list: async (churchId, _action, step) => {
-        expect(churchId).toBe(actor.churchId)
-        return [{ id: step + "-1", label: step }]
-      },
-    },
-    bot,
-    async (value) => {
-      dispatched.push(structuredClone(value))
-    },
-    async () => {}
-  )
+  }
+  const service = options.actionAvailable
+    ? new TelegramFlowService(
+        store,
+        {
+          resolve: async () => (linked ? actor : undefined),
+          can: async () => allowed,
+        },
+        language,
+        catalogs,
+        bot,
+        async (value) => {
+          dispatched.push(structuredClone(value))
+        },
+        async () => {},
+        async () => {},
+        options.actionAvailable
+      )
+    : new TelegramFlowService(
+        store,
+        {
+          resolve: async () => (linked ? actor : undefined),
+          can: async () => allowed,
+        },
+        language,
+        catalogs,
+        bot,
+        async (value) => {
+          dispatched.push(structuredClone(value))
+        },
+        async () => {}
+      )
   const send = (event: Partial<TelegramEvent>) => {
     count++
     return service.execute({
@@ -358,6 +381,72 @@ describe("Telegram financial conversation", () => {
     await f.send({ text: purchaseLabel() })
     expect(f.session).toBeUndefined()
     expect(f.dispatched).toHaveLength(0)
+  })
+
+  it("keeps EXPENSE disabled by default and enforces one image only when tests enable it", async () => {
+    const initialSession: TelegramSession = {
+      ...actor,
+      sessionId: "expense-session-1",
+      action: "EXPENSE",
+      lang: "es",
+      country: "BR",
+      stepIndex: 3,
+      revision: 4,
+      page: 0,
+      options: [],
+      data: {
+        costCenterId: "COST_CENTER-1",
+        availabilityAccountId: "AVAILABILITY_ACCOUNT-1",
+        description: "Compra de combustible",
+        attachments: [],
+      },
+      ready: false,
+    }
+    const disabled = fixture({
+      lang: "es",
+      initialSession: { ...initialSession, sessionId: "expense-disabled" },
+    })
+    await disabled.send({ text: "hola" })
+    expect(disabled.session).toBeUndefined()
+    expect(disabled.menu.at(-1)).toBe(telegramFlowText("es").notAvailable)
+
+    const enabled = fixture({
+      lang: "es",
+      initialSession,
+      actionAvailable: (action) => action !== "INCOME",
+    })
+    await enabled.send({
+      messageId: 30,
+      attachment: {
+        fileId: "expense-1",
+        mimeType: "image/jpeg",
+        messageId: 30,
+      },
+    })
+    expect(enabled.session?.data.attachments).toHaveLength(1)
+
+    await enabled.send({
+      messageId: 31,
+      attachment: {
+        fileId: "expense-2",
+        mimeType: "image/jpeg",
+        messageId: 31,
+      },
+    })
+    expect(enabled.session?.data.attachments).toHaveLength(1)
+    expect(enabled.messages.at(-1)).toBe(telegramFlowText("es").invalid)
+
+    await enabled.click("finish")
+    expect(enabled.dispatched).toHaveLength(1)
+    expect(enabled.dispatched[0]).toEqual(
+      expect.objectContaining({
+        action: "EXPENSE",
+        ready: true,
+        data: expect.objectContaining({
+          attachments: [expect.objectContaining({ fileId: "expense-1" })],
+        }),
+      })
+    )
   })
 
   it("offers only purchase and help and ignores retired menu labels", async () => {

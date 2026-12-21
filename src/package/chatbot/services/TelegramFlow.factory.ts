@@ -50,6 +50,8 @@ const TELEGRAM_ASSISTANCE_REGISTRATION_JOB_PREFIX =
   "telegram-assistance-registration-"
 const TELEGRAM_PURCHASE_REGISTRATION_JOB_PREFIX =
   "telegram-purchase-registration-"
+const TELEGRAM_EXPENSE_REGISTRATION_JOB_PREFIX =
+  "telegram-expense-registration-"
 const logger = Logger("TelegramAssistanceDispatch")
 
 export const buildTelegramAccess = () =>
@@ -157,7 +159,7 @@ export async function dispatchTelegramAssistance(
   })
 }
 
-export async function dispatchTelegramPurchaseRegistration(
+export async function dispatchTelegramRegistration(
   operation: TelegramPendingOperation,
   lang: string
 ): Promise<void> {
@@ -166,7 +168,7 @@ export async function dispatchTelegramPurchaseRegistration(
     throw new Error("Telegram Assistance queue unavailable")
   }
 
-  const jobId = buildTelegramPurchaseRegistrationJobId(operation.sessionId)
+  const jobId = buildTelegramManualRegistrationJobId(operation)
   const existing = await queue.getJob(jobId)
   if (existing) {
     const state = await existing.getState()
@@ -230,17 +232,40 @@ export function buildTelegramPurchaseRegistrationJobId(
   return `${TELEGRAM_PURCHASE_REGISTRATION_JOB_PREFIX}${sessionId}`
 }
 
-export function isTelegramPurchaseRegistrationJob(jobId: string): boolean {
-  return (
-    jobId.startsWith(TELEGRAM_ASSISTANCE_REGISTRATION_JOB_PREFIX) ||
-    jobId.startsWith(TELEGRAM_PURCHASE_REGISTRATION_JOB_PREFIX)
-  )
+export function buildTelegramExpenseRegistrationJobId(
+  sessionId: string
+): string {
+  return `${TELEGRAM_EXPENSE_REGISTRATION_JOB_PREFIX}${sessionId}`
 }
 
-export function isTelegramManualPurchaseRegistrationJob(
-  jobId: string
-): boolean {
+function buildTelegramManualRegistrationJobId(
+  operation: TelegramPendingOperation
+): string {
+  if (operation.operationType === "PURCHASE") {
+    if (operation.assistanceResponse.operationType !== "PURCHASE") {
+      throw new Error("Telegram purchase continuation type mismatch")
+    }
+    return buildTelegramPurchaseRegistrationJobId(operation.sessionId)
+  }
+  if (operation.operationType === "EXPENSE") {
+    if (operation.assistanceResponse.operationType !== "EXPENSE") {
+      throw new Error("Telegram expense continuation type mismatch")
+    }
+    return buildTelegramExpenseRegistrationJobId(operation.sessionId)
+  }
+  throw new Error("Telegram pending operation type is not supported")
+}
+
+export function isTelegramAssistanceRegistrationJob(jobId: string): boolean {
+  return jobId.startsWith(TELEGRAM_ASSISTANCE_REGISTRATION_JOB_PREFIX)
+}
+
+export function isTelegramPurchaseRegistrationJob(jobId: string): boolean {
   return jobId.startsWith(TELEGRAM_PURCHASE_REGISTRATION_JOB_PREFIX)
+}
+
+export function isTelegramExpenseRegistrationJob(jobId: string): boolean {
+  return jobId.startsWith(TELEGRAM_EXPENSE_REGISTRATION_JOB_PREFIX)
 }
 
 let telegramFlow: TelegramFlowService | undefined
@@ -254,7 +279,7 @@ export function getTelegramFlow(): TelegramFlowService {
     new TelegramChatBotService(),
     dispatchTelegramAssistance,
     TelegramPendingOperationService.getInstance(),
-    dispatchTelegramPurchaseRegistration
+    dispatchTelegramRegistration
   )
   return telegramFlow
 }

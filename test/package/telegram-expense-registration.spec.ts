@@ -143,6 +143,24 @@ describe("TelegramExpenseRegistration", () => {
     })
   })
 
+  it("uses the availability account symbol without comparing or converting the document currency", async () => {
+    const f = fixture("Bs")
+    f.input.response = response({
+      expense: {
+        date: "2026-10-03",
+        currency: "USD",
+        amount: "85.92",
+      },
+    })
+
+    const result = await f.service.execute(f.input)
+
+    expect(result.currencySymbol).toBe("Bs")
+    expect(f.execute).toHaveBeenCalledWith(
+      expect.objectContaining({ amount: 85.92 })
+    )
+  })
+
   it("accepts a selected concept for UNDEFINED and ERROR classifications", async () => {
     for (const status of ["UNDEFINED", "ERROR"] as const) {
       const f = fixture()

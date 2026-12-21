@@ -2,7 +2,7 @@
 
 Glória Finance es dueño de la máquina de estados. Glória Assistance recibe una
 solicitud completa, no cada mensaje de Telegram. Una extracción válida y clasificada
-como `MATCHED` puede continuar automáticamente hasta registrar la compra; la
+como `MATCHED` puede continuar automáticamente hasta registrar la compra o el gasto; la
 selección manual usa la misma continuación antes de confirmar el movimiento.
 
 ## Configuración
@@ -24,17 +24,21 @@ selección manual usa la misma continuación antes de confirmar el movimiento.
 
 - Compra: centro de costo → cuenta de disponibilidad → descripción del propósito →
   fotos de la factura.
-- Ingreso y gasto: **ocultos del menú** y deshabilitados para ejecución en el worker.
-  Sus definiciones ya usan el mismo paso de descripción y no piden concepto financiero:
-  ingreso es cuenta → descripción → fotos; gasto es centro de costo → cuenta →
-  descripción → fotos. El cliente de Assistance admite `PURCHASE` y `EXPENSE`, pero el
-  motor y el job solo despachan `PURCHASE` hasta las tareas ERP EXPENSE 03 y 04.
+- Gasto: centro de costo → cuenta de disponibilidad → descripción del propósito →
+  una foto del comprobante. La máquina de estados, la integración con Assistance, la
+  selección manual de concepto y el registro financiero ya soportan `EXPENSE`, pero
+  permanece **oculto del menú y deshabilitado en producción**
+  (`TELEGRAM_AVAILABLE_ACTIONS = ["PURCHASE"]`) hasta ERP EXPENSE 04. El worker y los
+  callbacks continúan validando `isActionAvailable()`; las pruebas inyectan una
+  disponibilidad controlada para habilitarlo sin cambiar la configuración productiva.
+- Ingreso: **oculto del menú** y deshabilitado; su definición usa cuenta → descripción →
+  fotos. Glória Assistance no lo admite como operación de extracción.
 
 La descripción de la operación es texto libre del usuario: 3–160 caracteres, sin
 comandos ni etiquetas del menú. El bot la pide como «¿Para qué fue la compra?» y muestra
 ejemplos como «Compra de productos para organizar un culto especial» o «Compra realizada
-para una venta». Viaja a Glória Assistance y es el futuro `description` de
-`RecordPurchase`.
+para una venta». Viaja a Glória Assistance y es la `description` de `RecordPurchase` o
+del registro financiero de gasto.
 
 ## Idioma y región
 
@@ -55,15 +59,16 @@ El teclado principal de respuestas usa etiquetas localizadas. Los botones inline
 refieren a la sesión, la revisión y el índice de la opción, no a identificadores
 financieros arbitrarios enviados por el usuario. Los catálogos están acotados por
 iglesia y activos; las cuentas de inversión se excluyen porque no pueden financiar una
-compra. El usuario debe tener el permiso existente de compras (o ser superusuario). La
-autorización se vuelve a comprobar al procesar el despacho usando el servicio RBAC
-existente, incluida su política de caché actual.
+compra o gasto. El usuario debe tener el permiso de la acción (`purchases:manage` para
+`PURCHASE`, `financial_records:create` para `EXPENSE`) o ser superusuario. La
+autorización se vuelve a comprobar al procesar el despacho y al entregar notificaciones
+diferidas usando el servicio RBAC existente, incluida su política de caché actual.
 
 Una sola operación sin terminar por usuario/iglesia/chat vinculados. TTL de la sesión en
 Redis: 30 minutos desde la última mutación de estado. Usar /cancel o el botón inline
 Cancelar. Los archivos se referencian por el file ID de Telegram. `PURCHASE` admite hasta
 diez archivos JPEG/PNG de 5 MiB cada uno y 20 MiB acumulados; `EXPENSE` requiere
-exactamente una imagen cuando se habilite. Cada foto de un álbum es una actualización
+exactamente una imagen tanto en la conversación como en el worker. Cada foto de un álbum es una actualización
 separada. Esperar la confirmación del bot para cada comprobante antes de presionar
 Finalizar. El bot exige un Finalizar explícito en lugar de adivinar cuándo terminó un
 álbum.
@@ -73,7 +78,8 @@ escritura y las solicitudes ocupadas reciben un error HTTP reintentable. Los IDs
 actualización se conservan durante 48 horas. La revisión invalida los botones de pasos y
 cargas anteriores. El borrador se limpia solo después de que BullMQ confirma el job
 (`telegram-assistance-registration-<sessionId>`). Los jobs creados antes de activar el
-registro automático conservan sus IDs antiguos y no registran compras por accidente.
+registro automático conservan sus IDs antiguos y no registran compras ni gastos por
+accidente.
 Configurar la persistencia de Redis y políticas sin desalojo apropiadas para producción;
 Redis no es un libro contable.
 
@@ -103,8 +109,9 @@ Cuerpo JSON:
 }
 ```
 
-- `operationType` es la acción de la sesión; el cliente admite `PURCHASE` y `EXPENSE`,
-  pero solo `PURCHASE` está habilitado para ejecución en el worker.
+- `operationType` es la acción de la sesión; el cliente y el worker admiten `PURCHASE` y
+  `EXPENSE`, aunque en producción solo `PURCHASE` está habilitado por
+  `isActionAvailable()` hasta ERP EXPENSE 04. `INCOME` no es una operación de Assistance.
 - `provider`, `model` y `reasoningEffort` salen de las variables de entorno.
 - `lang` es `pt-BR`, `es-VE`, `es` o `en`; `country` es `BR` o `VE`.
 - `description` es el propósito escrito por el usuario (3–160 caracteres).
@@ -148,7 +155,7 @@ obligatorio: `MATCHED` incluye el `financialConceptId` elegido por Assistance; `
 indica que no se pudo determinar un concepto; `ERROR` que la clasificación falló;
 `NOT_EVALUATED` que la extracción no está `VALID`. Una respuesta `VALID + MATCHED`
 continúa automáticamente con el registro; `VALID + UNDEFINED/ERROR` solicita una
-selección manual. Los estados documentales no válidos no crean compras.
+selección manual. Los estados documentales no válidos no crean compras ni gastos.
 
 Para `EXPENSE`, la respuesta no contiene `purchase`; contiene `expense`, obligatorio y
 nullable, con los campos `date`, `currency` y `amount` (`string | null`). El importe se
@@ -159,12 +166,21 @@ y [EXPENSE_EXTRACTION_CONTRACT.md](https://github.com/gloriafinance/gloria-assis
 
 El job valida y almacena la respuesta durante 48 horas en
 `telegram:assistance:state:v4:<encoded churchId>:<encoded userId>:<sessionId>` antes
-de iniciar cualquier registro. `TelegramPurchaseRegistration` reutiliza el contexto
-original, revalida usuario, permiso, iglesia, catálogos, datos documentales y mes
-financiero UTC para compras nuevas, convierte explícitamente los decimales y construye
-el `RecordPurchaseRequest`. La cuenta de disponibilidad seleccionada explícitamente es
-la fuente de verdad de la moneda: se usa su `symbol` sin comparar ni convertir el código
-ISO documental. Solo `RecordPurchase` confirma la compra y el movimiento financiero.
+de iniciar cualquier registro. La coordinación es común y discrimina explícitamente por
+`session.action` y `response.operationType`: `PURCHASE` delega en
+`TelegramPurchaseRegistration` y `EXPENSE` en `TelegramExpenseRegistration`; cada
+servicio conserva su contrato y responsabilidades. Ambos reutilizan el contexto original,
+revalidan usuario, permiso, iglesia, catálogos, datos documentales y mes financiero UTC,
+y solo confirman el resultado cuando el caso de uso transaccional termina correctamente.
+
+`TelegramPurchaseRegistration` construye el `RecordPurchaseRequest` y `RecordPurchase`
+confirma la compra. `TelegramExpenseRegistration` usa conceptos `OUTGO`, exige un único
+comprobante, convierte explícitamente el decimal del gasto y reutiliza
+`CreateFinancialRecord` con una identidad determinística por iglesia y sesión. En ambos
+registros la cuenta de disponibilidad seleccionada explícitamente es la fuente de verdad
+de la moneda: se usa su `symbol` sin comparar ni convertir el código ISO documental. Las
+notificaciones de éxito se envían solo después del éxito del registro confirmado y usan
+el mismo símbolo de la cuenta.
 
 La identidad lógica es `Purchase.deterministicPurchaseId(churchId, sessionId)`. Antes
 de almacenar un nuevo PDF se consulta la compra existente y se reutiliza su `invoice`.
@@ -180,13 +196,24 @@ almacenar nuevamente. La actualización del estado de notificación verifica el
 renovando el TTL a 48 horas; una generación antigua no puede marcar como entregada una
 notificación posterior.
 La selección manual persiste `RESOLVED` antes de encolar una continuación con un job
-estable (`telegram-purchase-registration-<sessionId>`). El job transporta solo el
-contexto y el concepto seleccionado para revalidar identidad, iglesia, usuario,
-sesión, operación y concepto; la extracción validada permanece en el estado cacheado
-en Redis, por lo que la continuación puede ejecutarse aunque expire la operación
-pendiente. Si falta información verificable, falla explícitamente y no llama a
-Assistance. No existe una segunda copia duradera de la extracción ni una nueva
-llamada a Assistance.
+estable: `telegram-purchase-registration-<sessionId>` para compras y
+`telegram-expense-registration-<sessionId>` para gastos. El job de continuación debe
+coincidir con `session.action` y con la respuesta cacheada; transporta solo el contexto
+y el concepto seleccionado para revalidar identidad, iglesia, usuario, sesión, operación
+y concepto. La extracción validada permanece en el estado cacheado en Redis, por lo que
+la continuación puede ejecutarse aunque expire la operación pendiente. Si falta la caché
+o está corrupta/expirada, falla explícitamente y no llama a Assistance. No existe una
+segunda copia duradera de la extracción ni una nueva llamada a Assistance.
+
+En la selección manual se usan exclusivamente los conceptos del catálogo originalmente
+enviado a Assistance (`state.financialConcepts`) que sigan activos y pertenezcan a la
+iglesia y al tipo de operación; para `EXPENSE` son conceptos `OUTGO`. No se ofrecen
+conceptos creados después de la extracción. El botón inline identifica la operación
+pendiente, su revisión y el índice mostrado, por lo que un catálogo reordenado no cambia
+el concepto elegido. La operación pendiente, el permiso, la vigencia, la revisión y la
+identidad se revalidan en cada callback; una operación `CANCELLED` nunca se reactiva y un
+callback repetido sobre `RESOLVED` recupera un encolado fallido sin modificar la
+selección.
 
 La actualización de una notificación usa `JSON.parse`/`JSON.stringify` en
 TypeScript y un compare-and-set Lua sobre el valor JSON bruto. Así se preservan
@@ -195,10 +222,13 @@ concurrente cambió, solo se reintenta de forma acotada mientras `deliveryId` si
 siendo la misma generación; la actualización CAS renueva el TTL a 48 horas.
 
 Los jobs pendientes creados antes de activar el registro automático se consideran
-históricos: no se reactivan para crear compras ni se borran trabajos financieros.
-El operador puede dejarlos finalizar por su flujo anterior o revisarlos según el
-procedimiento operativo; únicamente un job con el prefijo de registro autorizado
-puede ejecutar `TelegramPurchaseRegistration`.
+históricos: no se reactivan para crear compras ni gastos y no se borran trabajos
+financieros. El operador puede dejarlos finalizar por su flujo anterior o revisarlos
+según el procedimiento operativo; únicamente un job con prefijo de registro autorizado
+(`telegram-assistance-registration-`, `telegram-purchase-registration-` o
+`telegram-expense-registration-`) y coherente con la operación puede ejecutar el servicio
+de registro correspondiente. La respuesta documental, la operación pendiente y la
+identidad de la notificación también deben corresponder a la acción de la sesión.
 
 ### Despliegue coordinado
 
@@ -215,13 +245,16 @@ siete días para revisión. Se envía una notificación de fallo final de mejor 
 usuario vinculado autorizado.
 
 Los rechazos de contrato/datos (permiso revocado, catálogo inactivo, operación no
-disponible, región no soportada, sin conceptos de compra, adjuntos fuera de límite,
-período cerrado o documento inválido) se notifican al usuario y
-terminan sin reintentos. Los fallos técnicos de Telegram, red, Assistance o del
-registro se reintentan; después de confirmar una compra, solo se reintenta la
-notificación y nunca se vuelve a registrar ni almacenar el comprobante. La selección
-manual persiste `RESOLVED` antes de encolar la continuación; un callback repetido
-recupera un fallo de encolado sin llamar nuevamente a Assistance.
+disponible, región no soportada, sin conceptos activos de la operación, adjuntos fuera de
+límite, período cerrado o documento inválido) se notifican al usuario y terminan sin
+reintentos. Los mensajes localizados (español, portugués e inglés) distinguen compra y
+gasto para extracción, selección manual, éxito y categorías de error de registro. Los
+fallos técnicos de Telegram, red, Assistance o del registro se reintentan; después de
+confirmar un registro, solo se reintenta la notificación y nunca se vuelve a registrar ni
+almacenar el comprobante. Un resultado transaccional incierto conserva la extracción
+cacheada y no afirma que el registro no haya ocurrido. La selección manual persiste
+`RESOLVED` antes de encolar la continuación; un callback repetido recupera un fallo de
+encolado sin llamar nuevamente a Assistance.
 
 ## Observabilidad
 
@@ -278,8 +311,10 @@ bun test test/Webhook/TelegramFlow.spec.ts test/Webhook/Telegram.controller.spec
 bun run typecheck
 ```
 
-Se necesitan pruebas de integración con Redis, Telegram y Assistance reales antes del
-release.
+Las pruebas de integración del estado en Redis requieren `REDIS_TEST_URL` y las
+transaccionales de MongoDB requieren `MONGO_TEST_URI`; cuando la variable no está
+definida la suite se omite y no se considera aprobada. Las pruebas con Telegram y
+Assistance reales siguen siendo necesarias antes del release.
 
 ## Referencias de arquitectura y decisiones
 

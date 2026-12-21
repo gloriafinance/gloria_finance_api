@@ -78,6 +78,23 @@ export class TelegramAssistanceNotificationJob
         "Telegram Assistance notification state is invalid"
       )
     }
+    if (
+      args.chatId !== state.notification.chatId ||
+      args.sessionId !== state.notification.sessionId ||
+      (args.churchId !== undefined &&
+        args.churchId !== state.notification.churchId) ||
+      (args.userId !== undefined &&
+        args.userId !== state.notification.userId) ||
+      (args.telegramUserId !== undefined &&
+        args.telegramUserId !== state.notification.telegramUserId) ||
+      (args.memberId !== undefined &&
+        args.memberId !== state.notification.memberId) ||
+      (args.action !== undefined && args.action !== state.notification.action)
+    ) {
+      throw new UnrecoverableError(
+        "Telegram Assistance notification identity is invalid"
+      )
+    }
     if (state.notification.deliveryId !== args.deliveryId) {
       this.logger.info("telegram.assistance.notification_stale", {
         sessionId: args.sessionId,
@@ -188,11 +205,19 @@ export class TelegramAssistanceNotificationJob
       return false
     }
 
-    const response = validateGloriaAssistanceResponse(
-      operation.assistanceResponse,
-      operation.operationType,
-      operation.options.map((option) => option.id)
-    )
+    const allowedConceptIds = operation.options.map((option) => option.id)
+    const response =
+      operation.operationType === "PURCHASE"
+        ? validateGloriaAssistanceResponse(
+            operation.assistanceResponse,
+            "PURCHASE",
+            allowedConceptIds
+          )
+        : validateGloriaAssistanceResponse(
+            operation.assistanceResponse,
+            "EXPENSE",
+            allowedConceptIds
+          )
     let message = telegramManualConceptSelectionMessage(
       notification.lang,
       response

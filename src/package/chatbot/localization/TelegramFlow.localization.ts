@@ -41,6 +41,14 @@ const catalogs = {
       "❌ Não foi possível processar a compra.\n\nO tempo de espera para processar o documento foi excedido.\n\nNenhum lançamento financeiro foi registrado.",
     failureInternal:
       "❌ Não foi possível processar a compra.\n\nOcorreu um erro interno durante o processamento.\n\nNenhum lançamento financeiro foi registrado.",
+    failureDocumentExpense:
+      "❌ Não foi possível processar o gasto.\n\nNão foi possível interpretar corretamente o documento enviado.\n\nNenhum lançamento financeiro foi registrado.",
+    failureUnavailableExpense:
+      "❌ Não foi possível processar o gasto.\n\nO serviço de processamento está temporariamente indisponível.\n\nNenhum lançamento financeiro foi registrado.",
+    failureTimeoutExpense:
+      "❌ Não foi possível processar o gasto.\n\nO tempo de espera para processar o documento foi excedido.\n\nNenhum lançamento financeiro foi registrado.",
+    failureInternalExpense:
+      "❌ Não foi possível processar o gasto.\n\nOcorreu um erro interno durante o processamento.\n\nNenhum lançamento financeiro foi registrado.",
     reference: "Referência:",
     generated:
       "Dados preparados pelo Glória Assistance. Nenhum lançamento foi registrado ainda.",
@@ -51,10 +59,16 @@ const catalogs = {
       "Por enquanto esta operação só está disponível para igrejas no Brasil e na Venezuela.",
     noConcepts:
       "Não há conceitos financeiros de compra ativos nesta igreja. Configure-os no Glória Finance antes de registrar a compra.",
+    noConceptsExpense:
+      "Não há conceitos financeiros de gasto ativos nesta igreja. Configure-os no Glória Finance antes de registrar o gasto.",
     resultValid: "✅ Fatura processada com sucesso",
     resultInvalid: "❌ A fatura não é válida",
     resultIncomplete: "⚠️ Faltam dados na fatura",
     resultReview: "⚠️ A fatura precisa de revisão",
+    resultValidExpense: "✅ Comprovante de gasto processado com sucesso",
+    resultInvalidExpense: "❌ O comprovante de gasto não é válido",
+    resultIncompleteExpense: "⚠️ Faltam dados no comprovante de gasto",
+    resultReviewExpense: "⚠️ O comprovante de gasto precisa de revisão",
     resultTotal: "Total:",
     resultDate: "Data:",
     resultAmount: "Valor:",
@@ -67,10 +81,14 @@ const catalogs = {
     resultConceptError: "erro na classificação",
     resultConceptNotEvaluated: "não avaliado",
     purchaseProcessed: "Compra processada com sucesso",
+    expenseProcessed: "✅ Comprovante de gasto processado",
+    documentAmount: "Valor documental:",
     date: "Data:",
     products: "Produtos:",
     manualConceptPrompt:
       "Não foi possível identificar automaticamente o conceito financeiro. Selecione o conceito correspondente.",
+    manualConceptPromptExpense:
+      "Selecione o conceito financeiro correspondente.",
     conceptSelected: (concept: string) =>
       `Conceito financeiro selecionado: ${concept}. A continuação do registro foi enviada para processamento.`,
     registrationDocument:
@@ -85,9 +103,27 @@ const catalogs = {
       "Não foi possível registrar a compra porque a operação já possui dados diferentes registrados.",
     registrationTechnical:
       "Não foi possível confirmar o registro da compra. Verifique o lançamento no Glória Finance ou contate o suporte.",
+    expenseRegistrationDocument:
+      "Não foi possível registrar o gasto porque o documento contém dados inválidos.",
+    expenseRegistrationAuthorization:
+      "Não foi possível registrar o gasto porque sua autorização ou identidade não está mais válida.",
+    expenseRegistrationCatalog:
+      "Não foi possível registrar o gasto porque a configuração financeira selecionada não está mais disponível.",
+    expenseRegistrationPeriod:
+      "Não foi possível registrar o gasto porque o período financeiro está fechado ou indisponível.",
+    expenseRegistrationConflict:
+      "Não foi possível registrar o gasto porque a operação já possui dados diferentes registrados.",
+    expenseRegistrationTechnical:
+      "Não foi possível confirmar o registro do gasto. Verifique o lançamento no Glória Finance ou contate o suporte.",
     registered: "✅ Compra registrada com sucesso",
+    expenseRegistered: "✅ Gasto registrado com sucesso",
     registeredDate: "Data da compra:",
+    registeredExpenseDate: "Data:",
     registeredAmount: "Valor:",
+    registeredExpenseAmount: "Valor:",
+    registeredExpenseConcept: "Conceito:",
+    registeredExpenseCostCenter: "Centro de custo:",
+    registeredExpenseAccount: "Conta:",
     registeredConcept: "Conceito financeiro:",
     registeredCostCenter: "Centro de custo:",
     registeredAccount: "Conta de disponibilidade:",
@@ -127,6 +163,14 @@ const catalogs = {
       "❌ No se pudo procesar la compra.\n\nSe agotó el tiempo de espera para procesar el documento.\n\nNo se registró ningún movimiento.",
     failureInternal:
       "❌ No se pudo procesar la compra.\n\nOcurrió un error interno durante el procesamiento.\n\nNo se registró ningún movimiento.",
+    failureDocumentExpense:
+      "❌ No se pudo procesar el gasto.\n\nNo fue posible interpretar correctamente el documento enviado.\n\nNo se registró ningún movimiento.",
+    failureUnavailableExpense:
+      "❌ No se pudo procesar el gasto.\n\nEl servicio de procesamiento no está disponible temporalmente.\n\nNo se registró ningún movimiento.",
+    failureTimeoutExpense:
+      "❌ No se pudo procesar el gasto.\n\nSe agotó el tiempo de espera para procesar el documento.\n\nNo se registró ningún movimiento.",
+    failureInternalExpense:
+      "❌ No se pudo procesar el gasto.\n\nOcurrió un error interno durante el procesamiento.\n\nNo se registró ningún movimiento.",
     reference: "Referencia:",
     generated:
       "Glória Assistance preparó los datos. Todavía no se ha registrado ningún movimiento.",
@@ -137,10 +181,16 @@ const catalogs = {
       "Por ahora esta operación solo está disponible para iglesias en Brasil y Venezuela.",
     noConcepts:
       "No hay conceptos financieros de compra activos en esta iglesia. Configúralos en Glória Finance antes de registrar la compra.",
+    noConceptsExpense:
+      "No hay conceptos financieros de gasto activos en esta iglesia. Configúralos en Glória Finance antes de registrar el gasto.",
     resultValid: "✅ Factura procesada correctamente",
     resultInvalid: "❌ La factura no es válida",
     resultIncomplete: "⚠️ Faltan datos en la factura",
     resultReview: "⚠️ La factura requiere revisión",
+    resultValidExpense: "✅ Comprobante de gasto procesado correctamente",
+    resultInvalidExpense: "❌ El comprobante de gasto no es válido",
+    resultIncompleteExpense: "⚠️ Faltan datos en el comprobante de gasto",
+    resultReviewExpense: "⚠️ El comprobante de gasto requiere revisión",
     resultTotal: "Total:",
     resultDate: "Fecha:",
     resultAmount: "Importe:",
@@ -153,10 +203,14 @@ const catalogs = {
     resultConceptError: "error de clasificación",
     resultConceptNotEvaluated: "no evaluado",
     purchaseProcessed: "Compra procesada correctamente",
+    expenseProcessed: "✅ Comprobante de gasto procesado",
+    documentAmount: "Importe documental:",
     date: "Fecha:",
     products: "Productos:",
     manualConceptPrompt:
       "No pude identificar automáticamente el concepto financiero. Selecciona el concepto correspondiente.",
+    manualConceptPromptExpense:
+      "Selecciona el concepto financiero correspondiente.",
     conceptSelected: (concept: string) =>
       `Concepto financiero seleccionado: ${concept}. La continuación del registro fue enviada para procesamiento.`,
     registrationDocument:
@@ -171,9 +225,27 @@ const catalogs = {
       "No se pudo registrar la compra porque la operación ya tiene datos diferentes registrados.",
     registrationTechnical:
       "No se pudo confirmar el registro de la compra. Verifica el movimiento en Glória Finance o contacta con soporte.",
+    expenseRegistrationDocument:
+      "No se pudo registrar el gasto porque el documento contiene datos inválidos.",
+    expenseRegistrationAuthorization:
+      "No se pudo registrar el gasto porque tu autorización o identidad ya no es válida.",
+    expenseRegistrationCatalog:
+      "No se pudo registrar el gasto porque la configuración financiera seleccionada ya no está disponible.",
+    expenseRegistrationPeriod:
+      "No se pudo registrar el gasto porque el período financiero está cerrado o no está disponible.",
+    expenseRegistrationConflict:
+      "No se pudo registrar el gasto porque la operación ya tiene datos diferentes registrados.",
+    expenseRegistrationTechnical:
+      "No se pudo confirmar el registro del gasto. Verifica el movimiento en Glória Finance o contacta con soporte.",
     registered: "✅ Compra registrada correctamente",
+    expenseRegistered: "✅ Gasto registrado correctamente",
     registeredDate: "Fecha de compra:",
+    registeredExpenseDate: "Fecha:",
     registeredAmount: "Valor:",
+    registeredExpenseAmount: "Importe:",
+    registeredExpenseConcept: "Concepto:",
+    registeredExpenseCostCenter: "Centro de costo:",
+    registeredExpenseAccount: "Cuenta:",
     registeredConcept: "Concepto financiero:",
     registeredCostCenter: "Centro de costo:",
     registeredAccount: "Cuenta de disponibilidad:",
@@ -213,6 +285,14 @@ const catalogs = {
       "❌ The purchase could not be processed.\n\nThe document processing timed out.\n\nNo financial entry was recorded.",
     failureInternal:
       "❌ The purchase could not be processed.\n\nAn internal processing error occurred.\n\nNo financial entry was recorded.",
+    failureDocumentExpense:
+      "❌ The expense could not be processed.\n\nThe submitted document could not be interpreted correctly.\n\nNo financial entry was recorded.",
+    failureUnavailableExpense:
+      "❌ The expense could not be processed.\n\nThe processing service is temporarily unavailable.\n\nNo financial entry was recorded.",
+    failureTimeoutExpense:
+      "❌ The expense could not be processed.\n\nThe document processing timed out.\n\nNo financial entry was recorded.",
+    failureInternalExpense:
+      "❌ The expense could not be processed.\n\nAn internal processing error occurred.\n\nNo financial entry was recorded.",
     reference: "Reference:",
     generated:
       "Glória Assistance prepared the data. No financial entry has been recorded yet.",
@@ -223,10 +303,16 @@ const catalogs = {
       "For now this operation is only available for churches in Brazil and Venezuela.",
     noConcepts:
       "There are no active purchase financial concepts for this church. Configure them in Glória Finance before recording the purchase.",
+    noConceptsExpense:
+      "There are no active expense financial concepts for this church. Configure them in Glória Finance before recording the expense.",
     resultValid: "✅ Invoice processed successfully",
     resultInvalid: "❌ The invoice is not valid",
     resultIncomplete: "⚠️ The invoice is missing data",
     resultReview: "⚠️ The invoice needs review",
+    resultValidExpense: "✅ Expense receipt processed successfully",
+    resultInvalidExpense: "❌ The expense receipt is not valid",
+    resultIncompleteExpense: "⚠️ The expense receipt is missing data",
+    resultReviewExpense: "⚠️ The expense receipt needs review",
     resultTotal: "Total:",
     resultDate: "Date:",
     resultAmount: "Amount:",
@@ -239,10 +325,13 @@ const catalogs = {
     resultConceptError: "classification error",
     resultConceptNotEvaluated: "not evaluated",
     purchaseProcessed: "Purchase processed successfully",
+    expenseProcessed: "✅ Expense receipt processed",
+    documentAmount: "Document amount:",
     date: "Date:",
     products: "Products:",
     manualConceptPrompt:
       "Could not automatically identify the financial concept. Select the corresponding concept.",
+    manualConceptPromptExpense: "Select the corresponding financial concept.",
     conceptSelected: (concept: string) =>
       `Financial concept selected: ${concept}. The registration continuation was queued for processing.`,
     registrationDocument:
@@ -257,9 +346,27 @@ const catalogs = {
       "The purchase could not be recorded because the operation already has different stored data.",
     registrationTechnical:
       "The purchase registration could not be confirmed. Check Glória Finance or contact support.",
+    expenseRegistrationDocument:
+      "The expense could not be recorded because the document contains invalid data.",
+    expenseRegistrationAuthorization:
+      "The expense could not be recorded because your authorization or identity is no longer valid.",
+    expenseRegistrationCatalog:
+      "The expense could not be recorded because the selected financial configuration is no longer available.",
+    expenseRegistrationPeriod:
+      "The expense could not be recorded because the financial period is closed or unavailable.",
+    expenseRegistrationConflict:
+      "The expense could not be recorded because the operation already has different stored data.",
+    expenseRegistrationTechnical:
+      "The expense registration could not be confirmed. Check Glória Finance or contact support.",
     registered: "✅ Purchase recorded successfully",
+    expenseRegistered: "✅ Expense recorded successfully",
     registeredDate: "Purchase date:",
+    registeredExpenseDate: "Date:",
     registeredAmount: "Amount:",
+    registeredExpenseAmount: "Amount:",
+    registeredExpenseConcept: "Concept:",
+    registeredExpenseCostCenter: "Cost center:",
+    registeredExpenseAccount: "Account:",
     registeredConcept: "Financial concept:",
     registeredCostCenter: "Cost center:",
     registeredAccount: "Availability account:",
@@ -274,15 +381,24 @@ export type TelegramFailureCategory =
 export function telegramAssistanceFailureMessage(
   lang: string,
   category: TelegramFailureCategory,
-  sessionId: string
+  sessionId: string,
+  action: "PURCHASE" | "INCOME" | "EXPENSE" = "PURCHASE"
 ): string {
   const text = telegramFlowText(lang)
-  const message = {
-    document: text.failureDocument,
-    unavailable: text.failureUnavailable,
-    timeout: text.failureTimeout,
-    internal: text.failureInternal,
-  }[category]
+  const message =
+    action === "EXPENSE"
+      ? {
+          document: text.failureDocumentExpense,
+          unavailable: text.failureUnavailableExpense,
+          timeout: text.failureTimeoutExpense,
+          internal: text.failureInternalExpense,
+        }[category]
+      : {
+          document: text.failureDocument,
+          unavailable: text.failureUnavailable,
+          timeout: text.failureTimeout,
+          internal: text.failureInternal,
+        }[category]
   return `${message}\n\n${text.reference} ${sessionId}`
 }
 export function stepPrompt(step: TelegramStep, lang: string): string {
@@ -315,12 +431,20 @@ export function telegramAssistanceResult(
   result: AssistanceResultSummary
 ): string {
   const text = telegramFlowText(lang)
-  const label = {
-    VALID: text.resultValid,
-    INVALID: text.resultInvalid,
-    INCOMPLETE: text.resultIncomplete,
-    REVIEW_REQUIRED: text.resultReview,
-  }[result.status]
+  const label =
+    result.operationType === "EXPENSE"
+      ? {
+          VALID: text.resultValidExpense,
+          INVALID: text.resultInvalidExpense,
+          INCOMPLETE: text.resultIncompleteExpense,
+          REVIEW_REQUIRED: text.resultReviewExpense,
+        }[result.status]
+      : {
+          VALID: text.resultValid,
+          INVALID: text.resultInvalid,
+          INCOMPLETE: text.resultIncomplete,
+          REVIEW_REQUIRED: text.resultReview,
+        }[result.status]
   const lines = [label + " (" + result.status + ")"]
 
   if (result.operationType === "PURCHASE") {
@@ -379,7 +503,7 @@ export function telegramAssistanceResult(
   return lines.join("\n")
 }
 
-function formatPurchaseDate(dateStr?: string | null): string | undefined {
+function formatDocumentDate(dateStr?: string | null): string | undefined {
   if (!dateStr) return undefined
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateStr)
   if (match) {
@@ -390,34 +514,53 @@ function formatPurchaseDate(dateStr?: string | null): string | undefined {
 
 export function telegramManualConceptSelectionMessage(
   lang: string,
-  result: {
-    purchase: {
-      purchaseDate?: string | null
-      currency?: string | null
-      total: string
-      items: unknown[]
-    } | null
-  }
+  result: GloriaAssistancePurchaseResponse | GloriaAssistanceExpenseResponse
 ): string {
   const text = telegramFlowText(lang)
   const lines: string[] = []
 
-  lines.push("**" + text.purchaseProcessed + "**")
+  if (result.operationType === "PURCHASE") {
+    lines.push("**" + text.purchaseProcessed + "**")
 
-  const purchase = result.purchase
-  if (purchase) {
-    if (purchase.purchaseDate) {
-      const formattedDate = formatPurchaseDate(purchase.purchaseDate)
-      if (formattedDate) {
-        lines.push(text.date + " " + formattedDate)
+    const purchase = result.purchase
+    if (purchase) {
+      if (purchase.purchaseDate) {
+        const formattedDate = formatDocumentDate(purchase.purchaseDate)
+        if (formattedDate) {
+          lines.push(text.date + " " + formattedDate)
+        }
+      }
+      const symbol =
+        purchase.currency === "BRL" ? "R$" : (purchase.currency ?? "")
+      lines.push(
+        text.resultTotal + " " + (symbol ? symbol + " " : "") + purchase.total
+      )
+      lines.push(text.products + " " + purchase.items.length)
+    }
+  } else {
+    lines.push("**" + text.expenseProcessed + "**")
+    lines.push("")
+
+    const expense = result.expense
+    if (expense) {
+      if (expense.date) {
+        const formattedDate = formatDocumentDate(expense.date)
+        if (formattedDate) {
+          lines.push(text.date + " " + formattedDate)
+        }
+      }
+      if (expense.amount) {
+        lines.push(
+          text.documentAmount +
+            " " +
+            expense.amount +
+            (expense.currency ? " " + expense.currency : "")
+        )
       }
     }
-    const symbol =
-      purchase.currency === "BRL" ? "R$" : (purchase.currency ?? "")
-    lines.push(
-      text.resultTotal + " " + (symbol ? symbol + " " : "") + purchase.total
-    )
-    lines.push(text.products + " " + purchase.items.length)
+    lines.push("")
+    lines.push(text.manualConceptPromptExpense)
+    return lines.join("\n")
   }
 
   lines.push("")
@@ -439,7 +582,7 @@ export function telegramPurchaseRegistered(
 ): string {
   const text = telegramFlowText(lang)
   const formattedDate =
-    formatPurchaseDate(params.purchaseDate) ?? params.purchaseDate
+    formatDocumentDate(params.purchaseDate) ?? params.purchaseDate
   return [
     text.registered,
     text.registeredDate + " " + formattedDate,
@@ -447,6 +590,35 @@ export function telegramPurchaseRegistered(
     text.registeredConcept + " " + params.financialConceptName,
     text.registeredCostCenter + " " + params.costCenterName,
     text.registeredAccount + " " + params.availabilityAccountName,
+  ].join("\n")
+}
+
+export function telegramExpenseRegistered(
+  lang: string,
+  params: {
+    expenseDate: string
+    amount: string
+    currencySymbol: string
+    financialConceptName: string
+    costCenterName: string
+    availabilityAccountName: string
+  }
+): string {
+  const text = telegramFlowText(lang)
+  const formattedDate =
+    formatDocumentDate(params.expenseDate) ?? params.expenseDate
+  return [
+    text.expenseRegistered,
+    "",
+    text.registeredExpenseDate + " " + formattedDate,
+    text.registeredExpenseAmount +
+      " " +
+      params.currencySymbol +
+      " " +
+      params.amount,
+    text.registeredExpenseConcept + " " + params.financialConceptName,
+    text.registeredExpenseCostCenter + " " + params.costCenterName,
+    text.registeredExpenseAccount + " " + params.availabilityAccountName,
   ].join("\n")
 }
 
@@ -465,5 +637,20 @@ export function telegramPurchaseRegistrationFailureMessage(
     period: text.registrationPeriod,
     conflict: text.registrationConflict,
     technical: text.registrationTechnical,
+  }[category]
+}
+
+export function telegramExpenseRegistrationFailureMessage(
+  lang: string,
+  category: TelegramRegistrationFailureCategory
+): string {
+  const text = telegramFlowText(lang)
+  return {
+    document: text.expenseRegistrationDocument,
+    authorization: text.expenseRegistrationAuthorization,
+    catalog: text.expenseRegistrationCatalog,
+    period: text.expenseRegistrationPeriod,
+    conflict: text.expenseRegistrationConflict,
+    technical: text.expenseRegistrationTechnical,
   }[category]
 }
