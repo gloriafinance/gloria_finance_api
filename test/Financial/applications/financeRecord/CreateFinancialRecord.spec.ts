@@ -134,6 +134,38 @@ describe("CreateFinancialRecord idempotency", () => {
     expect(repository.upsert).not.toHaveBeenCalled()
   })
 
+  it("includes recurring and banking references in equivalence", async () => {
+    for (const field of [
+      "recurringPaymentId",
+      "recurringCompetence",
+      "bankingExternalReference",
+    ]) {
+      const repository = {
+        one: jest.fn(async () =>
+          existingRecord({
+            recurringPaymentId: "recurring-1",
+            recurringCompetence: "2026-10",
+            bankingExternalReference: "provider-1",
+          })
+        ),
+        upsert: jest.fn(),
+      }
+      const service = useCase(repository)
+
+      await expect(
+        service.execute(
+          args({
+            recurringPaymentId: "recurring-1",
+            recurringCompetence: "2026-10",
+            bankingExternalReference: "provider-1",
+            [field]: "different-value",
+          }) as never,
+          {} as never
+        )
+      ).rejects.toBeInstanceOf(FinancialRecordOperationConflict)
+    }
+  })
+
   it("never returns an identity belonging to another church", async () => {
     const repository = {
       one: jest.fn(async () => existingRecord()),

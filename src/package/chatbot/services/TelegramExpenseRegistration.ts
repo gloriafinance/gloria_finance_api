@@ -225,26 +225,41 @@ export class TelegramExpenseRegistration {
         entityId: financialRecordId,
       },
     }
+    const equivalenceRequest = {
+      financialRecordId,
+      churchId: input.churchId,
+      amount,
+      date,
+      financialConceptId,
+      availabilityAccountId: input.availabilityAccountId,
+      costCenterId: input.costCenterId,
+    }
 
+    let registeredRecord: import("@/Financial/domain").FinanceRecord | undefined
     try {
-      const financialRecord =
-        await this.deps.createFinancialRecord.execute(request)
-      if (financialRecord.getVoucher() !== voucher) {
+      registeredRecord = await this.deps.createFinancialRecord.execute(request)
+      this.assertExistingRecord(registeredRecord, equivalenceRequest)
+      if (registeredRecord.getVoucher() !== voucher) {
         await this.deleteGeneratedVoucher(voucher)
       }
       return {
-        financialRecord,
-        financialConceptName: financialRecord.getFinancialConcept().getName(),
+        financialRecord: registeredRecord,
+        financialConceptName: registeredRecord.getFinancialConcept().getName(),
         costCenterName:
-          financialRecord.getCostCenter()?.name ??
+          registeredRecord.getCostCenter()?.name ??
           costCenter.getCostCenterName(),
         availabilityAccountName:
-          financialRecord.getAvailabilityAccount().accountName,
-        currencySymbol: financialRecord.getAvailabilityAccount().symbol,
+          registeredRecord.getAvailabilityAccount().accountName,
+        currencySymbol: registeredRecord.getAvailabilityAccount().symbol,
       }
     } catch (error) {
       const normalized = this.normalizeCreateError(error)
-      if (!normalized.retryable) await this.deleteGeneratedVoucher(voucher)
+      if (
+        !normalized.retryable &&
+        (!registeredRecord || registeredRecord.getVoucher() !== voucher)
+      ) {
+        await this.deleteGeneratedVoucher(voucher)
+      }
       throw normalized
     }
   }

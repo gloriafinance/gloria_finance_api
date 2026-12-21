@@ -485,12 +485,17 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     )
   }
 
-  function createTelegramExpenseRegistration() {
+  function createTelegramExpenseRegistration(
+    createFinancialRecord: any = createStandardUseCase()
+  ) {
     let uploadNumber = 0
+    const uploadedVouchers: string[] = []
     const receiptStorage = {
       store: jest.fn(async () => {
         uploadNumber += 1
-        return `telegram/expense-${uploadNumber}.pdf`
+        const voucher = `telegram/expense-${uploadNumber}.pdf`
+        uploadedVouchers.push(voucher)
+        return voucher
       }),
     }
     const storage = { deleteFile: jest.fn(async () => undefined) }
@@ -513,13 +518,14 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
         FinancialYearMongoRepository.getInstance()
       ),
       receiptStorage,
-      createFinancialRecord: createStandardUseCase(),
+      createFinancialRecord,
       storage,
     }
     return {
       service: new TelegramExpenseRegistration(dependencies),
       receiptStorage,
       storage,
+      uploadedVouchers,
     }
   }
 
@@ -2409,6 +2415,22 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     expect(
       await getCostCenterMaster(COST_CENTER_ID, { year: 2026, month: 10 })
     ).toMatchObject({ total: 85.92 })
+    const stored = await db.collection("financial_records").findOne({})
+    expect(stored?.voucher).toBeDefined()
+    expect(registration.uploadedVouchers).toContain(stored?.voucher)
+    expect(
+      new Set(
+        registration.storage.deleteFile.mock.calls.map(
+          ([voucher]: [string]) => voucher
+        )
+      )
+    ).toEqual(
+      new Set(
+        registration.uploadedVouchers.filter(
+          (voucher) => voucher !== stored?.voucher
+        )
+      )
+    )
   })
 
   it("recovers an EXPENSE after the month closes without generating another voucher", async () => {
@@ -2432,6 +2454,39 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     )
     expect(retry.receiptStorage.store).not.toHaveBeenCalled()
     expect(await db.collection("financial_records").countDocuments()).toBe(1)
+  })
+
+  it("rolls back an EXPENSE effect failure and allows a subsequent retry", async () => {
+    await seedExpenseConcept()
+    const failingCreateFinancialRecord = createUseCaseWithOverrides({
+      availabilityAccountRepository: Object.assign(
+        Object.create(AvailabilityAccountMongoRepository.getInstance()),
+        {
+          adjustBalance: async () => {
+            throw new Error("stage:expense-balance")
+          },
+        }
+      ),
+    })
+    const failed = createTelegramExpenseRegistration(
+      failingCreateFinancialRecord
+    )
+    const input = telegramExpenseInput("telegram-expense-rollback")
+
+    await expect(failed.service.execute(input)).rejects.toThrow(
+      "Expense registration failed"
+    )
+    expect(await db.collection("financial_records").countDocuments()).toBe(0)
+    expect(await db.collection("movement_bank").countDocuments()).toBe(0)
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 1000 })
+    expect(failed.storage.deleteFile).not.toHaveBeenCalled()
+
+    const retry = createTelegramExpenseRegistration()
+    await retry.service.execute(input)
+
+    expect(await db.collection("financial_records").countDocuments()).toBe(1)
+    expect(await db.collection("movement_bank").countDocuments()).toBe(1)
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 914.08 })
   })
 
   it("keeps master totals consistent when rebuild runs concurrently with two financial operations", async () => {

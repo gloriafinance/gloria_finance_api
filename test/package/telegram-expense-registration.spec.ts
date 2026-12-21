@@ -57,6 +57,8 @@ function fixture(symbol = "R$") {
     toPrimitives: () => ({ active: true }),
   }
   const financialRecord = {
+    matchesRequest: () => true,
+    isSettled: () => true,
     getVoucher: () => "voucher-current",
     getFinancialConcept: () => concept,
     getCostCenter: () => ({ name: "Administration" }),
@@ -343,5 +345,22 @@ describe("TelegramExpenseRegistration", () => {
     await f.service.execute(f.input)
 
     expect(f.deleteFile).toHaveBeenCalledWith("voucher-current")
+  })
+
+  it("does not return a concurrent PENDING or VOID winner and never deletes its persisted voucher", async () => {
+    for (const status of ["PENDING", "VOID"] as const) {
+      const f = fixture()
+      f.execute.mockResolvedValueOnce({
+        ...f.financialRecord,
+        isSettled: () => false,
+        getVoucher: () => "voucher-current",
+        getStatus: () => status,
+      } as never)
+
+      await expect(f.service.execute(f.input)).rejects.toMatchObject({
+        category: "conflict",
+      })
+      expect(f.deleteFile).not.toHaveBeenCalled()
+    }
   })
 })

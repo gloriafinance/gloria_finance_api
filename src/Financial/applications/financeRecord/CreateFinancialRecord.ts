@@ -167,6 +167,9 @@ export class CreateFinancialRecord {
         costCenterId:
           costCenter?.getCostCenterId?.() ?? costCenter?.costCenterId,
         reference: args.reference,
+        recurringPaymentId: args.recurringPaymentId,
+        recurringCompetence: args.recurringCompetence,
+        bankingExternalReference: args.bankingExternalReference,
       })
     ) {
       throw new FinancialRecordOperationConflict()

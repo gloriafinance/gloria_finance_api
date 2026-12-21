@@ -240,6 +240,10 @@ export class FinanceRecord extends AggregateRoot {
     return this.recurringCompetence
   }
 
+  getBankingExternalReference(): string | undefined {
+    return this.bankingExternalReference
+  }
+
   getDate() {
     return this.date
   }
@@ -265,6 +269,9 @@ export class FinanceRecord extends AggregateRoot {
     availabilityAccountId: string
     costCenterId?: string
     reference?: { type: string; entityId: string }
+    recurringPaymentId?: string
+    recurringCompetence?: string
+    bankingExternalReference?: string
   }): boolean {
     const expectedAmount =
       request.type === FinancialRecordType.REVERSAL
@@ -283,6 +290,9 @@ export class FinanceRecord extends AggregateRoot {
       this.availabilityAccount.availabilityAccountId ===
         request.availabilityAccountId &&
       this.costCenter?.costCenterId === request.costCenterId &&
+      this.recurringPaymentId === request.recurringPaymentId &&
+      this.recurringCompetence === request.recurringCompetence &&
+      this.bankingExternalReference === request.bankingExternalReference &&
       ((currentReference === undefined && requestedReference === undefined) ||
         (currentReference?.type === requestedReference?.type &&
           currentReference?.entityId === requestedReference?.entityId))
