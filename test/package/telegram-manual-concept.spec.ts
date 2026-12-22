@@ -12,6 +12,7 @@ import {
 } from "@/package/chatbot/services/TelegramPendingOperation.service"
 import type { TelegramPendingOperation } from "@/package/chatbot/types/TelegramPendingOperation.type"
 import type {
+  TelegramAction,
   TelegramActor,
   TelegramAssistanceJobData,
   TelegramEvent,
@@ -70,6 +71,8 @@ class FakeRedis {
     return 1
   }
 }
+
+const enableExpense = (action: TelegramAction) => action !== "INCOME"
 
 const actor: TelegramActor = {
   churchId: "church-1",
@@ -140,6 +143,34 @@ const validPurchaseResponse = (
   },
 })
 
+const defaultPendingOptions: TelegramOption[] = Array.from(
+  { length: 10 },
+  (_, index) => ({
+    id: `c-${index + 1}`,
+    label: `Concept ${index + 1}`,
+  })
+)
+
+const validExpenseResponse = (
+  conceptStatus:
+    "MATCHED" | "UNDEFINED" | "ERROR" | "NOT_EVALUATED" = "UNDEFINED",
+  conceptId: string | null = null
+): GloriaAssistanceResponse => ({
+  requestId: "session-1",
+  operationType: "EXPENSE",
+  status: "VALID",
+  expense: {
+    date: "2026-10-21",
+    currency: "VES",
+    amount: "1500.00",
+  },
+  issues: [],
+  financialConcept: {
+    financialConceptId: conceptId,
+    status: conceptStatus,
+  },
+})
+
 const createInitialPendingOperation = (
   sessionId = "session-1",
   overrides: Partial<TelegramPendingOperation> = {}
@@ -156,18 +187,7 @@ const createInitialPendingOperation = (
   description: "Compra",
   attachments: [{ fileId: "f-1", mimeType: "image/jpeg", messageId: 1 }],
   assistanceResponse: validPurchaseResponse("UNDEFINED", null),
-  options: [
-    { id: "c-1", label: "Concept 1" },
-    { id: "c-2", label: "Concept 2" },
-    { id: "c-3", label: "Concept 3" },
-    { id: "c-4", label: "Concept 4" },
-    { id: "c-5", label: "Concept 5" },
-    { id: "c-6", label: "Concept 6" },
-    { id: "c-7", label: "Concept 7" },
-    { id: "c-8", label: "Concept 8" },
-    { id: "c-9", label: "Concept 9" },
-    { id: "c-10", label: "Concept 10" },
-  ],
+  options: defaultPendingOptions,
   status: "PENDING",
   revision: 0,
   page: 0,
@@ -175,6 +195,34 @@ const createInitialPendingOperation = (
   expiresAt: Date.now() + 172800 * 1000,
   ...overrides,
 })
+
+const createInitialExpensePendingOperation = (
+  sessionId = "session-1",
+  overrides: Partial<
+    Omit<TelegramPendingOperation, "operationType" | "assistanceResponse">
+  > & { assistanceResponse?: GloriaAssistanceResponse } = {}
+): TelegramPendingOperation =>
+  ({
+    sessionId,
+    requestId: sessionId,
+    operationType: "EXPENSE",
+    churchId: actor.churchId,
+    userId: actor.userId,
+    chatId: actor.chatId,
+    telegramUserId: actor.telegramUserId,
+    costCenterId: "cost-1",
+    availabilityAccountId: "account-1",
+    description: "Combustible",
+    attachments: [{ fileId: "f-1", mimeType: "image/jpeg", messageId: 1 }],
+    assistanceResponse: validExpenseResponse() as never,
+    options: defaultPendingOptions,
+    status: "PENDING",
+    revision: 0,
+    page: 0,
+    createdAt: Date.now(),
+    expiresAt: Date.now() + 172800 * 1000,
+    ...overrides,
+  }) as TelegramPendingOperation
 
 describe("Telegram Manual Financial Concept Selection", () => {
   describe("TelegramPendingOperationService atomic locking, ownership, and expiry", () => {
@@ -338,6 +386,7 @@ describe("Telegram Manual Financial Concept Selection", () => {
         cached?: string | null
         pendingOperation?: TelegramPendingOperation
         notifyError?: Error
+        actionAvailable?: (action: TelegramAction) => boolean
       } = {}
     ) {
       const redis = new FakeRedis()
@@ -371,6 +420,20 @@ describe("Telegram Manual Financial Concept Selection", () => {
           try {
             const parsed = JSON.parse(cachedValue)
             if (parsed?.version === 4) return cachedValue
+            const operationType =
+              parsed.operationType === "EXPENSE" ? "EXPENSE" : "PURCHASE"
+            const pendingOperation =
+              operationType === "EXPENSE"
+                ? createInitialExpensePendingOperation("session-1", {
+                    requestId: parsed.requestId,
+                    assistanceResponse: parsed,
+                    options: concepts,
+                  })
+                : createInitialPendingOperation("session-1", {
+                    requestId: parsed.requestId,
+                    assistanceResponse: parsed,
+                    options: concepts,
+                  })
             const state = JSON.stringify({
               version: 4,
               kind: "SUCCESS",
@@ -379,11 +442,7 @@ describe("Telegram Manual Financial Concept Selection", () => {
                 financialConceptId: concept.id,
                 name: concept.label,
               })),
-              pendingOperation: createInitialPendingOperation("session-1", {
-                requestId: parsed.requestId,
-                assistanceResponse: parsed,
-                options: concepts,
-              }),
+              pendingOperation,
               notification: {
                 status: "PENDING",
                 updatedAt: 0,
@@ -391,7 +450,7 @@ describe("Telegram Manual Financial Concept Selection", () => {
                 userId: "user-1",
                 chatId: "100",
                 telegramUserId: "100",
-                action: "PURCHASE",
+                action: operationType,
                 sessionId: "session-1",
                 correlationId: "session-1",
                 deliveryId: "assistance-1",
@@ -454,7 +513,26 @@ describe("Telegram Manual Financial Concept Selection", () => {
           currencySymbol: "R$",
         })),
       }
+      const expenseRegistration = {
+        execute: jest.fn(async () => ({
+          financialRecord: {},
+          financialConceptName: "Combustible",
+          costCenterName: "Administración",
+          availabilityAccountName: "Banco de Venezuela",
+          currencySymbol: "Bs",
+        })),
+      }
       const isFinalAttempt = jest.fn(async () => false)
+      const catalogs = {
+        list: jest.fn(async (_churchId, _action, step) => {
+          if (step === "FINANCIAL_CONCEPT") return concepts
+          if (step === "COST_CENTER")
+            return [{ id: "cost-1", label: "Cost Center" }]
+          if (step === "AVAILABILITY_ACCOUNT")
+            return [{ id: "account-1", label: "Account" }]
+          return [{ id: step + "-1", label: step }]
+        }),
+      }
 
       const job = new TelegramAssistanceJob({
         bot,
@@ -462,22 +540,17 @@ describe("Telegram Manual Financial Concept Selection", () => {
           resolve: jest.fn(async () => actor),
           can: jest.fn(async () => true),
         },
-        catalogs: {
-          list: jest.fn(async (_churchId, _action, step) => {
-            if (step === "FINANCIAL_CONCEPT") return concepts
-            if (step === "COST_CENTER")
-              return [{ id: "cost-1", label: "Cost Center" }]
-            if (step === "AVAILABILITY_ACCOUNT")
-              return [{ id: "account-1", label: "Account" }]
-            return [{ id: step + "-1", label: step }]
-          }),
-        },
+        catalogs,
         assistance: { generate },
         cache: cache as unknown as Pick<Redis, "get" | "set">,
         isFinalAttempt,
         notify,
         pendingOperations,
         purchaseRegistration,
+        expenseRegistration,
+        ...(options.actionAvailable
+          ? { isActionAvailable: options.actionAvailable }
+          : {}),
       })
 
       return {
@@ -492,6 +565,8 @@ describe("Telegram Manual Financial Concept Selection", () => {
         bot,
         notify,
         purchaseRegistration,
+        expenseRegistration,
+        catalogs,
         isFinalAttempt,
       }
     }
@@ -743,6 +818,230 @@ describe("Telegram Manual Financial Concept Selection", () => {
       expect(f.generate).not.toHaveBeenCalled()
       expect(f.messages.at(-1)).toContain("Verifica el movimiento")
     })
+
+    it("11b. EXPENSE VALID + UNDEFINED/ERROR requests manual concept selection", async () => {
+      for (const status of ["UNDEFINED", "ERROR"] as const) {
+        const f = createJobFixture({
+          actionAvailable: enableExpense,
+          assistanceResponse: validExpenseResponse(status, null),
+          activeConcepts: [
+            { id: "c-1", label: "Combustible" },
+            { id: "c-2", label: "Mantenimiento" },
+          ],
+        })
+
+        await f.job.handle(
+          createSession({
+            action: "EXPENSE",
+            data: {
+              costCenterId: "cost-1",
+              availabilityAccountId: "account-1",
+              description: "Combustible",
+              attachments: [
+                { fileId: "f-1", mimeType: "image/jpeg", messageId: 1 },
+              ],
+            },
+          })
+        )
+
+        const stored = JSON.parse((await f.cache.get("state-key"))!)
+        const op = stored.pendingOperation
+        expect(op.status).toBe("PENDING")
+        expect(op.operationType).toBe("EXPENSE")
+        expect(op.assistanceResponse.operationType).toBe("EXPENSE")
+        expect(op.assistanceResponse.financialConcept.status).toBe(status)
+        expect(op.options).toEqual([
+          { id: "c-1", label: "Combustible" },
+          { id: "c-2", label: "Mantenimiento" },
+        ])
+        expect(stored.notification.action).toBe("EXPENSE")
+        expect(stored.notification.deliveryType).toBe("MANUAL_CONCEPT_PROMPT")
+        expect(stored.notification.message).toContain(
+          "Comprobante de gasto procesado"
+        )
+        expect(stored.notification.message).toContain("21/10/2026")
+        expect(stored.notification.message).toContain(
+          "Importe documental: 1500.00 VES"
+        )
+        expect(stored.notification.message.toLowerCase()).not.toContain(
+          "compra"
+        )
+        expect(f.expenseRegistration.execute).not.toHaveBeenCalled()
+        expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+      }
+    })
+
+    it("11c. EXPENSE VALID + MATCHED auto-registers only with the expense service", async () => {
+      const f = createJobFixture({
+        actionAvailable: enableExpense,
+        assistanceResponse: validExpenseResponse("MATCHED", "c-1"),
+        activeConcepts: [{ id: "c-1", label: "Combustible" }],
+      })
+
+      await f.job.handle(
+        createSession({
+          action: "EXPENSE",
+          data: {
+            costCenterId: "cost-1",
+            availabilityAccountId: "account-1",
+            description: "Combustible",
+            attachments: [
+              { fileId: "f-1", mimeType: "image/jpeg", messageId: 1 },
+            ],
+          },
+        })
+      )
+
+      expect(f.expenseRegistration.execute).toHaveBeenCalledTimes(1)
+      expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+      expect(f.messages.at(-1)).toContain("Gasto registrado correctamente")
+      expect(f.messages.at(-1)).toContain("Fecha: 21/10/2026")
+      expect(f.messages.at(-1)).toContain("Importe: Bs 1500.00")
+      expect(f.messages.at(-1)).toContain("Concepto: Combustible")
+    })
+
+    it("11d. EXPENSE manual continuation reuses cached extraction and selected concept", async () => {
+      const resolved = createInitialExpensePendingOperation("session-1", {
+        status: "RESOLVED",
+        revision: 1,
+        selectedFinancialConcept: { id: "c-1", name: "Combustible" },
+      })
+      const f = createJobFixture({
+        actionAvailable: enableExpense,
+        cached: JSON.stringify(validExpenseResponse("UNDEFINED", null)),
+        pendingOperation: resolved,
+        activeConcepts: [
+          { id: "c-1", label: "Combustible" },
+          { id: "c-2", label: "Mantenimiento" },
+        ],
+      })
+
+      await f.job.handle(
+        createSession({
+          action: "EXPENSE",
+          jobId: "telegram-expense-registration-session-1",
+          data: {
+            costCenterId: "cost-1",
+            availabilityAccountId: "account-1",
+            financialConceptId: "c-1",
+            description: "Combustible",
+            attachments: [
+              { fileId: "f-1", mimeType: "image/jpeg", messageId: 1 },
+            ],
+          },
+        })
+      )
+
+      expect(f.generate).not.toHaveBeenCalled()
+      expect(f.downloadFile).not.toHaveBeenCalled()
+      expect(f.expenseRegistration.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: "EXPENSE",
+          selectedFinancialConceptId: "c-1",
+          response: validExpenseResponse("UNDEFINED", null),
+        })
+      )
+      expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+      expect(f.messages.at(-1)).toContain("Gasto registrado correctamente")
+    })
+
+    it("11e. EXPENSE manual continuation without cache expires without calling Assistance", async () => {
+      const resolved = createInitialExpensePendingOperation("session-1", {
+        status: "RESOLVED",
+        revision: 1,
+        selectedFinancialConcept: { id: "c-1", name: "Combustible" },
+      })
+      const f = createJobFixture({
+        actionAvailable: enableExpense,
+        cached: null,
+        pendingOperation: resolved,
+      })
+
+      await expect(
+        f.job.handle(
+          createSession({
+            action: "EXPENSE",
+            jobId: "telegram-expense-registration-session-1",
+            data: {
+              costCenterId: "cost-1",
+              availabilityAccountId: "account-1",
+              financialConceptId: "c-1",
+              description: "Combustible",
+              attachments: [
+                { fileId: "f-1", mimeType: "image/jpeg", messageId: 1 },
+              ],
+            },
+          })
+        )
+      ).rejects.toThrow("Manual expense registration data expired")
+
+      expect(f.generate).not.toHaveBeenCalled()
+      expect(f.downloadFile).not.toHaveBeenCalled()
+      expect(f.expenseRegistration.execute).not.toHaveBeenCalled()
+      expect((await f.pendingOperations.get("session-1"))?.status).toBe(
+        "RESOLVED"
+      )
+    })
+
+    it("11f. EXPENSE manual continuation with corrupt cache fails definitively without calling Assistance", async () => {
+      const f = createJobFixture({
+        actionAvailable: enableExpense,
+        cached: "{invalid-json",
+      })
+      f.isFinalAttempt.mockResolvedValueOnce(true)
+
+      await expect(
+        f.job.handle(
+          createSession({
+            action: "EXPENSE",
+            jobId: "telegram-expense-registration-session-1",
+            data: {
+              costCenterId: "cost-1",
+              availabilityAccountId: "account-1",
+              financialConceptId: "c-1",
+              description: "Combustible",
+              attachments: [
+                { fileId: "f-1", mimeType: "image/jpeg", messageId: 1 },
+              ],
+            },
+          })
+        )
+      ).rejects.toThrow("Telegram Assistance recovery failed")
+
+      expect(f.generate).not.toHaveBeenCalled()
+      expect(f.downloadFile).not.toHaveBeenCalled()
+      expect(f.messages.at(-1)).toContain(
+        "No se pudo confirmar el registro del gasto"
+      )
+    })
+
+    it("11g. Rejects continuation, action and pending operation type mismatches", async () => {
+      const f = createJobFixture({ actionAvailable: enableExpense })
+      await expect(
+        f.job.handle(
+          createSession({
+            action: "EXPENSE",
+            jobId: "telegram-purchase-registration-session-1",
+          })
+        )
+      ).rejects.toThrow()
+      expect(f.generate).not.toHaveBeenCalled()
+      expect(f.expenseRegistration.execute).not.toHaveBeenCalled()
+      expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+
+      const pendingMismatch = createJobFixture({
+        actionAvailable: enableExpense,
+        pendingOperation: createInitialPendingOperation("session-1"),
+      })
+      await expect(
+        pendingMismatch.job.handle(createSession({ action: "EXPENSE" }))
+      ).rejects.toThrow()
+      expect(pendingMismatch.generate).not.toHaveBeenCalled()
+      expect(pendingMismatch.expenseRegistration.execute).not.toHaveBeenCalled()
+      expect(
+        pendingMismatch.purchaseRegistration.execute
+      ).not.toHaveBeenCalled()
+    })
   })
 
   describe("TelegramFlowService manual concept selection, recovery, and concurrency", () => {
@@ -756,6 +1055,7 @@ describe("Telegram Manual Financial Concept Selection", () => {
           operation: TelegramPendingOperation,
           lang: string
         ) => Promise<void>
+        actionAvailable?: (action: TelegramAction) => boolean
       } = {}
     ) {
       let allowed = options.allowed ?? true
@@ -826,6 +1126,11 @@ describe("Telegram Manual Financial Concept Selection", () => {
       }
       const dispatchPurchaseRegistration =
         options.dispatchPurchaseRegistration ?? (async () => undefined)
+      const catalogCalls: Array<{
+        churchId: string
+        action: string
+        step: string
+      }> = []
 
       const service = new TelegramFlowService(
         sessionStore,
@@ -837,7 +1142,8 @@ describe("Telegram Manual Financial Concept Selection", () => {
           resolve: async () => ({ lang: "es", country: "BR" }),
         },
         {
-          list: async (_churchId, _action, step) => {
+          list: async (churchId, action, step) => {
+            catalogCalls.push({ churchId, action, step })
             if (options.onCatalogList) await options.onCatalogList()
             if (step === "FINANCIAL_CONCEPT") return activeConcepts
             return [{ id: step + "-1", label: step }]
@@ -846,7 +1152,8 @@ describe("Telegram Manual Financial Concept Selection", () => {
         bot,
         async () => {},
         pendingStore,
-        dispatchPurchaseRegistration
+        dispatchPurchaseRegistration,
+        options.actionAvailable
       )
 
       let updateCount = 0
@@ -884,6 +1191,7 @@ describe("Telegram Manual Financial Concept Selection", () => {
           activeConcepts = concepts
         },
         dispatchPurchaseRegistration,
+        catalogCalls,
       }
     }
 
@@ -1343,6 +1651,20 @@ describe("Telegram Manual Financial Concept Selection", () => {
       expect(f.messages.length).toBe(0)
     })
 
+    it("26b. Callback with a different Telegram identity is rejected without changing the purchase", async () => {
+      const pending = createInitialPendingOperation("session-1", {
+        telegramUserId: "999",
+      })
+      const f = createFlowFixture({ pendingOperation: pending })
+
+      await f.sendCallback(pendingOperationCallbackData(pending, "0"))
+
+      const op = (await f.pendingStore.get("session-1"))!
+      expect(op.status).toBe("PENDING")
+      expect(op.selectedFinancialConcept).toBeUndefined()
+      expect(f.messages).toHaveLength(0)
+    })
+
     it("27. Múltiples operaciones pendientes del mismo usuario coexisten sin interferir con la sesión activa", async () => {
       const pending1 = createInitialPendingOperation("session-1")
       const pending2 = createInitialPendingOperation("session-2", {
@@ -1363,6 +1685,249 @@ describe("Telegram Manual Financial Concept Selection", () => {
       expect((await f.pendingStore.get("session-2"))!.status).toBe("PENDING")
       expect(f.activeSession.value?.sessionId).toBe("active-session")
       expect(f.activeSession.value?.stepIndex).toBe(1)
+    })
+
+    it("27b. EXPENSE selection reuses the manual callback flow with the EXPENSE catalog", async () => {
+      const pending = createInitialExpensePendingOperation()
+      const dispatchPurchaseRegistration = jest.fn(async () => undefined)
+      const f = createFlowFixture({
+        pendingOperation: pending,
+        dispatchPurchaseRegistration,
+        actionAvailable: enableExpense,
+      })
+
+      await f.sendCallback(pendingOperationCallbackData(pending, "0"))
+
+      const op = (await f.pendingStore.get("session-1"))!
+      expect(op.status).toBe("RESOLVED")
+      expect(op.operationType).toBe("EXPENSE")
+      expect(op.selectedFinancialConcept).toEqual({
+        id: "c-1",
+        name: "Concept 1",
+      })
+      expect(op.assistanceResponse.operationType).toBe("EXPENSE")
+      expect(f.catalogCalls).toContainEqual({
+        churchId: actor.churchId,
+        action: "EXPENSE",
+        step: "FINANCIAL_CONCEPT",
+      })
+      expect(dispatchPurchaseRegistration).toHaveBeenCalledWith(
+        expect.objectContaining({
+          operationType: "EXPENSE",
+          status: "RESOLVED",
+        }),
+        "es"
+      )
+      expect(f.messages.at(-1)).toContain(
+        "Concepto financiero seleccionado: Concept 1"
+      )
+    })
+
+    it("27b2. EXPENSE selection recovers an enqueue failure on repeated callback without reselecting", async () => {
+      const pending = createInitialExpensePendingOperation()
+      const dispatchPurchaseRegistration = jest
+        .fn<
+          (operation: TelegramPendingOperation, lang: string) => Promise<void>
+        >()
+        .mockRejectedValueOnce(new Error("queue unavailable"))
+        .mockResolvedValueOnce(undefined)
+      const f = createFlowFixture({
+        pendingOperation: pending,
+        dispatchPurchaseRegistration,
+        actionAvailable: enableExpense,
+      })
+      const callback = pendingOperationCallbackData(pending, "0")
+
+      await expect(f.sendCallback(callback)).rejects.toThrow(
+        "queue unavailable"
+      )
+      const resolved = (await f.pendingStore.get("session-1"))!
+      expect(resolved.status).toBe("RESOLVED")
+      expect(resolved.selectedFinancialConcept).toEqual({
+        id: "c-1",
+        name: "Concept 1",
+      })
+
+      await f.sendCallback(pendingOperationCallbackData(pending, "1"))
+
+      const afterRecovery = (await f.pendingStore.get("session-1"))!
+      expect(afterRecovery.status).toBe("RESOLVED")
+      expect(afterRecovery.selectedFinancialConcept).toEqual({
+        id: "c-1",
+        name: "Concept 1",
+      })
+      expect(dispatchPurchaseRegistration).toHaveBeenCalledTimes(2)
+      expect(f.messages.at(-1)).toContain(
+        "Concepto financiero seleccionado: Concept 1"
+      )
+    })
+
+    it("27c. EXPENSE manual selection maps the shown concept after reordering and hides newly added concepts", async () => {
+      const persistedOptions = [
+        { id: "infra", label: "Combustible" },
+        { id: "food", label: "Mantenimiento" },
+      ]
+      const pending = createInitialExpensePendingOperation("session-1", {
+        revision: 1,
+        page: 0,
+        options: persistedOptions,
+      })
+      const f = createFlowFixture({
+        pendingOperation: pending,
+        actionAvailable: enableExpense,
+        activeConcepts: [
+          { id: "new-concept", label: "Nuevo" },
+          { id: "food", label: "Mantenimiento" },
+          { id: "infra", label: "Combustible" },
+        ],
+      })
+
+      await f.sendCallback(pendingOperationCallbackData(pending, "0"))
+
+      const op = (await f.pendingStore.get("session-1"))!
+      expect(op.status).toBe("RESOLVED")
+      expect(op.selectedFinancialConcept).toEqual({
+        id: "infra",
+        name: "Combustible",
+      })
+      expect(op.options).toEqual(persistedOptions)
+      expect(f.messages.at(-1)).toContain(
+        "Concepto financiero seleccionado: Combustible"
+      )
+    })
+
+    it("27d. EXPENSE deactivated concepts refresh only the original active options", async () => {
+      const pending = createInitialExpensePendingOperation("session-1", {
+        options: [
+          { id: "c-1", label: "Combustible" },
+          { id: "c-2", label: "Mantenimiento" },
+        ],
+      })
+      const f = createFlowFixture({
+        pendingOperation: pending,
+        actionAvailable: enableExpense,
+        activeConcepts: [
+          { id: "new-concept", label: "Nuevo" },
+          { id: "c-2", label: "Mantenimiento" },
+        ],
+      })
+
+      await f.sendCallback(pendingOperationCallbackData(pending, "0"))
+
+      const op = (await f.pendingStore.get("session-1"))!
+      expect(op.status).toBe("PENDING")
+      expect(op.selectedFinancialConcept).toBeUndefined()
+      expect(op.options).toEqual([{ id: "c-2", label: "Mantenimiento" }])
+      expect(op.page).toBe(0)
+      expect(op.revision).toBe(1)
+      expect(f.catalogCalls.at(-1)?.action).toBe("EXPENSE")
+    })
+
+    it("27e. EXPENSE callback rejects revoked permission, wrong identity and expired operations", async () => {
+      const pending = createInitialExpensePendingOperation()
+      const revoked = createFlowFixture({
+        pendingOperation: pending,
+        actionAvailable: enableExpense,
+        allowed: false,
+      })
+      await revoked.sendCallback(pendingOperationCallbackData(pending, "0"))
+      expect((await revoked.pendingStore.get("session-1"))?.status).toBe(
+        "PENDING"
+      )
+      expect(revoked.messages.at(-1)).toBe(
+        "No tienes permiso para realizar esta operación."
+      )
+
+      const otherChurch = createInitialExpensePendingOperation("session-1", {
+        churchId: "other-church",
+      })
+      const mismatch = createFlowFixture({
+        pendingOperation: otherChurch,
+        actionAvailable: enableExpense,
+      })
+      await mismatch.sendCallback(
+        pendingOperationCallbackData(otherChurch, "0")
+      )
+      expect((await mismatch.pendingStore.get("session-1"))?.status).toBe(
+        "PENDING"
+      )
+      expect(mismatch.messages).toHaveLength(0)
+
+      const otherTelegramUser = createInitialExpensePendingOperation(
+        "session-1",
+        { telegramUserId: "999" }
+      )
+      const telegramMismatch = createFlowFixture({
+        pendingOperation: otherTelegramUser,
+        actionAvailable: enableExpense,
+      })
+      await telegramMismatch.sendCallback(
+        pendingOperationCallbackData(otherTelegramUser, "0")
+      )
+      expect(
+        (await telegramMismatch.pendingStore.get("session-1"))?.status
+      ).toBe("PENDING")
+      expect(telegramMismatch.messages).toHaveLength(0)
+
+      const expired = createInitialExpensePendingOperation("session-1", {
+        expiresAt: Date.now() - 1,
+      })
+      const expiredFlow = createFlowFixture({
+        pendingOperation: expired,
+        actionAvailable: enableExpense,
+      })
+      await expiredFlow.sendCallback(pendingOperationCallbackData(expired, "0"))
+      expect(expiredFlow.messages.at(-1)).toContain("Esta opción expiró")
+      expect((await expiredFlow.pendingStore.get("session-1"))?.status).toBe(
+        "PENDING"
+      )
+    })
+
+    it("27f. EXPENSE cancel never reactivates and EXPENSE manual prompt avoids purchase wording", async () => {
+      const pending = createInitialExpensePendingOperation()
+      const canceled = createFlowFixture({
+        pendingOperation: pending,
+        actionAvailable: enableExpense,
+      })
+      await canceled.sendCallback(
+        pendingOperationCallbackData(pending, "cancel")
+      )
+      expect((await canceled.pendingStore.get("session-1"))?.status).toBe(
+        "CANCELLED"
+      )
+      expect(canceled.messages.at(-1)).toBe("Operación cancelada.")
+
+      const active = createInitialExpensePendingOperation("session-1")
+      const promptFlow = createFlowFixture({
+        pendingOperation: active,
+        actionAvailable: enableExpense,
+      })
+      await promptFlow.sendCallback(`c:${active.sessionId}:9:0`)
+      expect((await promptFlow.pendingStore.get("session-1"))?.status).toBe(
+        "PENDING"
+      )
+
+      const stalePending = createInitialExpensePendingOperation("session-1", {
+        page: 1,
+        revision: 2,
+      })
+      const staleFlow = createFlowFixture({
+        pendingOperation: stalePending,
+        actionAvailable: enableExpense,
+      })
+      ;(
+        staleFlow.bot.editMessageReplyMarkup as unknown as jest.Mock<any>
+      ).mockRejectedValueOnce(new Error("edit failed"))
+      await staleFlow.sendCallback(`c:${stalePending.sessionId}:0:0`)
+      expect(staleFlow.sentOptions.at(-1)?.text).toContain(
+        "Comprobante de gasto procesado"
+      )
+      expect(staleFlow.sentOptions.at(-1)?.text).toContain(
+        "Selecciona el concepto financiero correspondiente."
+      )
+      expect(staleFlow.sentOptions.at(-1)?.text.toLowerCase()).not.toContain(
+        "compra"
+      )
     })
 
     it("28. Callback data never exceeds 64 bytes", () => {

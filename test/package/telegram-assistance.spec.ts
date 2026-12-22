@@ -11,10 +11,12 @@ import { GloriaAssistanceError } from "@/package/chatbot/services/GloriaAssistan
 import { TelegramPurchaseRegistrationError } from "@/package/chatbot/services/TelegramPurchaseRegistration"
 import type {
   CatalogStep,
+  TelegramAction,
   TelegramAttachment,
   TelegramAssistanceJobData,
   TelegramSession,
 } from "@/package/chatbot/types/TelegramFlow.type"
+import { TelegramExpenseRegistrationError } from "@/package/chatbot/services/TelegramExpenseRegistration"
 import type { TelegramPendingOperation } from "@/package/chatbot/types/TelegramPendingOperation.type"
 
 const RESULT_KEY = "telegram:assistance:state:v4:church-1:user-1:session-1"
@@ -150,6 +152,7 @@ function fixture(
     cacheWriteError?: Error
     cacheWriteErrors?: Error[]
     pendingOperation?: TelegramPendingOperation
+    actionAvailable?: (action: TelegramAction) => boolean
   } = {}
 ) {
   const messages: string[] = []
@@ -220,6 +223,15 @@ function fixture(
       currencySymbol: "R$",
     })),
   }
+  const expenseRegistration = {
+    execute: jest.fn(async () => ({
+      financialRecord: {},
+      financialConceptName: "Combustible",
+      costCenterName: "Administración",
+      availabilityAccountName: "Banco de Venezuela",
+      currencySymbol: "Bs",
+    })),
+  }
 
   const deps = {
     bot: {
@@ -243,6 +255,10 @@ function fixture(
     isFinalAttempt,
     notify,
     purchaseRegistration,
+    expenseRegistration,
+    ...(options.actionAvailable
+      ? { isActionAvailable: options.actionAvailable }
+      : {}),
     pendingOperations: {
       get: getPendingOperation,
       create: createPendingOperation,
@@ -271,8 +287,60 @@ function fixture(
     sendTelegramMessage,
     notify,
     purchaseRegistration,
+    expenseRegistration,
   }
 }
+
+const enableExpense = (action: TelegramAction) => action !== "INCOME"
+
+const expenseCachedState = (
+  result: GloriaAssistanceResponse,
+  overrides: {
+    registration?: { status: "REGISTERED" | "FAILED"; updatedAt: number }
+    notification?: Record<string, unknown>
+  } = {}
+) =>
+  JSON.stringify({
+    version: 4,
+    kind: "SUCCESS",
+    result,
+    financialConcepts: [
+      { financialConceptId: "concept-1", name: "Combustible" },
+    ],
+    ...(overrides.registration ? { registration: overrides.registration } : {}),
+    notification: {
+      status: "PENDING",
+      updatedAt: 0,
+      churchId: "church-1",
+      userId: "user-1",
+      chatId: "100",
+      telegramUserId: "100",
+      action: "EXPENSE",
+      sessionId: "session-1",
+      correlationId: "session-1",
+      deliveryId: "assistance-expense-1",
+      lang: "es",
+      deliveryType: "MESSAGE",
+      message: "Gasto procesado",
+      ...overrides.notification,
+    },
+  })
+
+const expenseSession = (
+  overrides: Partial<TelegramAssistanceJobData> = {}
+): TelegramAssistanceJobData =>
+  session({
+    action: "EXPENSE",
+    data: {
+      costCenterId: "cost-1",
+      availabilityAccountId: "account-1",
+      description: "Combustible",
+      attachments: [
+        { fileId: "expense-file", mimeType: "image/jpeg", messageId: 5 },
+      ],
+    },
+    ...overrides,
+  })
 
 describe("TelegramAssistanceJob", () => {
   it("rejects a disabled EXPENSE before downloading or calling Assistance", async () => {
@@ -377,6 +445,561 @@ describe("TelegramAssistanceJob", () => {
     expect(f.generate).not.toHaveBeenCalled()
     expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
     expect(f.messages.at(-1)).toBe(telegramFlowText("es").notAvailable)
+  })
+
+  it("registers a fresh EXPENSE VALID + MATCHED with the expense service only", async () => {
+    const f = fixture({
+      actionAvailable: enableExpense,
+      concepts: [{ id: "concept-1", label: "Combustible" }],
+    })
+    f.generate.mockResolvedValueOnce(expenseAssistanceResult)
+
+    await f.job.handle(expenseSession())
+
+    expect(f.downloadFile).toHaveBeenCalledWith(
+      expect.objectContaining({ fileId: "expense-file" })
+    )
+    expect(f.generate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operationType: "EXPENSE",
+        description: "Combustible",
+        images: ["BASE64"],
+        financialConcepts: [
+          { financialConceptId: "concept-1", name: "Combustible" },
+        ],
+      })
+    )
+    expect(f.expenseRegistration.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "EXPENSE",
+        response: expenseAssistanceResult,
+        description: "Combustible",
+        attachments: [
+          { fileId: "expense-file", mimeType: "image/jpeg", messageId: 5 },
+        ],
+      })
+    )
+    expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+    const message = f.messages.at(-1)!
+    expect(message).toContain("✅ Gasto registrado correctamente")
+    expect(message).toContain("Fecha: 17/09/2026")
+    expect(message).toContain("Importe: Bs 20.00")
+    expect(message).toContain("Concepto: Combustible")
+    expect(message).toContain("Centro de costo: Administración")
+    expect(message).toContain("Cuenta: Banco de Venezuela")
+    expect(message.toLowerCase()).not.toContain("compra")
+    const stored = JSON.parse((await f.cache.get(RESULT_KEY))!)
+    expect(stored.registration.status).toBe("REGISTERED")
+    expect(stored.notification).toEqual(
+      expect.objectContaining({
+        action: "EXPENSE",
+        deliveryId: "assistance-expense-1:registered",
+        status: "DELIVERED",
+      })
+    )
+  })
+
+  it("does not confirm an EXPENSE before its registration resolves", async () => {
+    const f = fixture({
+      actionAvailable: enableExpense,
+      concepts: [{ id: "concept-1", label: "Combustible" }],
+    })
+    f.generate.mockResolvedValueOnce(expenseAssistanceResult)
+    let resolveRegistration!: (value: unknown) => void
+    f.expenseRegistration.execute.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRegistration = resolve
+        })
+    )
+
+    const handling = f.job.handle(expenseSession())
+    for (
+      let attempt = 0;
+      attempt < 50 && f.expenseRegistration.execute.mock.calls.length === 0;
+      attempt++
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+
+    expect(f.expenseRegistration.execute).toHaveBeenCalledTimes(1)
+    expect(f.messages).toHaveLength(0)
+    const pendingState = JSON.parse((await f.cache.get(RESULT_KEY))!)
+    expect(pendingState.registration).toBeUndefined()
+    expect(pendingState.notification.status).toBe("PENDING")
+
+    resolveRegistration({
+      financialRecord: {},
+      financialConceptName: "Combustible",
+      costCenterName: "Administración",
+      availabilityAccountName: "Banco de Venezuela",
+      currencySymbol: "Bs",
+    })
+    await handling
+
+    expect(f.messages.at(-1)).toContain("✅ Gasto registrado correctamente")
+    expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+  })
+
+  it("registers a cached EXPENSE VALID + MATCHED without calling Assistance again", async () => {
+    const f = fixture({
+      actionAvailable: enableExpense,
+      cached: expenseCachedState(expenseAssistanceResult),
+    })
+
+    await f.job.handle(expenseSession())
+
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(f.downloadFile).not.toHaveBeenCalled()
+    expect(f.expenseRegistration.execute).toHaveBeenCalledTimes(1)
+    expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+    expect(f.messages.at(-1)).toContain("✅ Gasto registrado correctamente")
+    expect(f.messages.at(-1)).toContain("Bs 20.00")
+  })
+
+  it("does not register or request selection for invalid EXPENSE extractions", async () => {
+    for (const status of [
+      "INVALID",
+      "INCOMPLETE",
+      "REVIEW_REQUIRED",
+    ] as const) {
+      const f = fixture({
+        actionAvailable: enableExpense,
+        concepts: [{ id: "concept-1", label: "Combustible" }],
+      })
+      f.generate.mockResolvedValueOnce({
+        ...expenseAssistanceResult,
+        status,
+        expense: null,
+        issues: [
+          { code: "DOCUMENT", field: "/expense/amount", message: "bad" },
+        ],
+        financialConcept: {
+          financialConceptId: null,
+          status: "NOT_EVALUATED",
+        },
+      } as GloriaAssistanceResponse)
+
+      await f.job.handle(expenseSession())
+
+      expect(f.expenseRegistration.execute).not.toHaveBeenCalled()
+      expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+      const stored = JSON.parse((await f.cache.get(RESULT_KEY))!)
+      expect(stored.pendingOperation).toBeUndefined()
+      expect(stored.notification.deliveryType).toBe("MESSAGE")
+      expect(stored.notification.message).toContain(status)
+      expect(stored.notification.message.toLowerCase()).not.toContain("compra")
+    }
+  })
+
+  it("validates the single-image rule for EXPENSE with availability enabled in tests", async () => {
+    const f = fixture({
+      actionAvailable: enableExpense,
+      concepts: [{ id: "concept-1", label: "Combustible" }],
+    })
+
+    await f.job.handle(
+      expenseSession({
+        data: {
+          costCenterId: "cost-1",
+          availabilityAccountId: "account-1",
+          description: "Combustible",
+          attachments: [
+            { fileId: "expense-file-1", mimeType: "image/jpeg", messageId: 5 },
+            { fileId: "expense-file-2", mimeType: "image/jpeg", messageId: 6 },
+          ],
+        },
+      })
+    )
+
+    expect(f.downloadFile).not.toHaveBeenCalled()
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(f.expenseRegistration.execute).not.toHaveBeenCalled()
+    expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+    expect(f.messages.at(-1)).toBe(telegramFlowText("es").rejected)
+  })
+
+  it("notifies the EXPENSE registration failure category without registering again", async () => {
+    const f = fixture({
+      actionAvailable: enableExpense,
+      cached: expenseCachedState(expenseAssistanceResult),
+    })
+    f.expenseRegistration.execute.mockRejectedValueOnce(
+      new TelegramExpenseRegistrationError(
+        "period",
+        false,
+        "Financial month is unavailable"
+      )
+    )
+
+    await f.job.handle(expenseSession())
+
+    expect(f.expenseRegistration.execute).toHaveBeenCalledTimes(1)
+    expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+    expect(f.messages.at(-1)).toContain(
+      telegramFlowText("es").expenseRegistrationPeriod
+    )
+    const stored = JSON.parse((await f.cache.get(RESULT_KEY))!)
+    expect(stored.registration).toEqual(
+      expect.objectContaining({ status: "FAILED", category: "period" })
+    )
+    expect(stored.notification.deliveryId).toBe(
+      "assistance-expense-1:registration-failed"
+    )
+  })
+
+  it("retains the cached EXPENSE extraction on technical registration failure and does not claim no record exists", async () => {
+    const f = fixture({
+      actionAvailable: enableExpense,
+      cached: expenseCachedState(expenseAssistanceResult),
+    })
+    f.expenseRegistration.execute.mockRejectedValue(
+      new TelegramExpenseRegistrationError(
+        "technical",
+        true,
+        "Expense registration failed",
+        new Error("commit outcome unknown")
+      )
+    )
+
+    await expect(f.job.handle(expenseSession())).rejects.toThrow(
+      "Expense registration failed"
+    )
+    expect(f.messages).toHaveLength(0)
+
+    f.isFinalAttempt.mockResolvedValueOnce(true)
+    await f.job.handle(expenseSession())
+
+    expect(f.messages.at(-1)).toContain(
+      "No se pudo confirmar el registro del gasto"
+    )
+    expect(f.messages.at(-1)).toContain("Verifica el movimiento")
+    expect(f.messages.at(-1)).not.toContain("No se registró")
+    const stored = JSON.parse((await f.cache.get(RESULT_KEY))!)
+    expect(stored.kind).toBe("SUCCESS")
+    expect(stored.registration).toBeUndefined()
+  })
+
+  it("recovers an EXPENSE after Redis state persistence fails using the idempotent service", async () => {
+    const f = fixture({
+      actionAvailable: enableExpense,
+      cached: expenseCachedState(expenseAssistanceResult),
+      cacheWriteErrors: [new Error("Redis registration state timeout")],
+    })
+
+    await expect(f.job.handle(expenseSession())).rejects.toThrow(
+      "Redis registration state timeout"
+    )
+    expect(f.expenseRegistration.execute).toHaveBeenCalledTimes(1)
+    expect(f.generate).not.toHaveBeenCalled()
+
+    await f.job.handle(expenseSession())
+
+    expect(f.expenseRegistration.execute).toHaveBeenCalledTimes(2)
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(f.messages.at(-1)).toContain("✅ Gasto registrado correctamente")
+  })
+
+  it("retries only the EXPENSE notification after a registered expense", async () => {
+    const notify = jest
+      .fn<NonNullable<TelegramAssistanceDependencies["notify"]>>()
+      .mockRejectedValueOnce(new Error("notification queue unavailable"))
+      .mockResolvedValueOnce({ queued: false, confirmed: true })
+    const f = fixture({
+      actionAvailable: enableExpense,
+      cached: expenseCachedState(expenseAssistanceResult),
+      notify,
+    })
+
+    await expect(f.job.handle(expenseSession())).rejects.toThrow(
+      "notification queue unavailable"
+    )
+    expect(f.expenseRegistration.execute).toHaveBeenCalledTimes(1)
+    const stored = JSON.parse((await f.cache.get(RESULT_KEY))!)
+    expect(stored.registration.status).toBe("REGISTERED")
+    expect(stored.notification.status).toBe("PENDING")
+
+    await f.job.handle(expenseSession())
+
+    expect(f.expenseRegistration.execute).toHaveBeenCalledTimes(1)
+    expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(notify).toHaveBeenCalledTimes(2)
+  })
+
+  it("does not overwrite a concurrent REGISTERED EXPENSE with a failure", async () => {
+    const f = fixture({
+      actionAvailable: enableExpense,
+      cached: expenseCachedState(expenseAssistanceResult),
+    })
+    f.expenseRegistration.execute.mockImplementationOnce(async () => {
+      await f.cache.set(
+        RESULT_KEY,
+        expenseCachedState(expenseAssistanceResult, {
+          registration: { status: "REGISTERED", updatedAt: 1 },
+          notification: {
+            status: "DELIVERED",
+            deliveryId: "assistance-expense-1:registered",
+          },
+        })
+      )
+      throw new TelegramExpenseRegistrationError(
+        "conflict",
+        false,
+        "Existing expense conflicts"
+      )
+    })
+
+    await f.job.handle(expenseSession())
+
+    const stored = JSON.parse((await f.cache.get(RESULT_KEY))!)
+    expect(stored.registration.status).toBe("REGISTERED")
+    expect(f.notify).not.toHaveBeenCalled()
+    expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+  })
+
+  it("retries a PURCHASE failure after a concurrent prompt delivery CAS loss", async () => {
+    const f = fixture({ cached: cachedSuccess })
+    f.purchaseRegistration.execute.mockRejectedValueOnce(
+      new TelegramPurchaseRegistrationError(
+        "catalog",
+        false,
+        "Purchase catalog is inactive"
+      )
+    )
+    const deliveredPrompt = JSON.parse(cachedSuccess)
+    deliveredPrompt.notification.status = "DELIVERED"
+    deliveredPrompt.notification.updatedAt = 2
+    f.cache.eval.mockImplementationOnce(async () => {
+      await f.cache.set(RESULT_KEY, JSON.stringify(deliveredPrompt))
+      return 0
+    })
+
+    await f.job.handle(session())
+
+    const stored = JSON.parse((await f.cache.get(RESULT_KEY))!)
+    expect(stored.registration).toEqual(
+      expect.objectContaining({ status: "FAILED", category: "catalog" })
+    )
+    expect(stored.notification.status).toBe("DELIVERED")
+    expect(stored.notification.deliveryId).toBe(
+      "assistance-1:registration-failed"
+    )
+    expect(f.notify).toHaveBeenCalledTimes(1)
+    expect(f.generate).not.toHaveBeenCalled()
+  })
+
+  it("retries an EXPENSE failure after a concurrent prompt delivery CAS loss", async () => {
+    const f = fixture({
+      actionAvailable: enableExpense,
+      cached: expenseCachedState(expenseAssistanceResult),
+    })
+    f.expenseRegistration.execute.mockRejectedValueOnce(
+      new TelegramExpenseRegistrationError(
+        "catalog",
+        false,
+        "Expense catalog is inactive"
+      )
+    )
+    const deliveredPrompt = JSON.parse(
+      expenseCachedState(expenseAssistanceResult)
+    )
+    deliveredPrompt.notification.status = "DELIVERED"
+    deliveredPrompt.notification.updatedAt = 2
+    f.cache.eval.mockImplementationOnce(async () => {
+      await f.cache.set(RESULT_KEY, JSON.stringify(deliveredPrompt))
+      return 0
+    })
+
+    await f.job.handle(expenseSession())
+
+    const stored = JSON.parse((await f.cache.get(RESULT_KEY))!)
+    expect(stored.registration).toEqual(
+      expect.objectContaining({ status: "FAILED", category: "catalog" })
+    )
+    expect(stored.notification.status).toBe("DELIVERED")
+    expect(stored.notification.deliveryId).toBe(
+      "assistance-expense-1:registration-failed"
+    )
+    expect(f.notify).toHaveBeenCalledTimes(1)
+    expect(f.generate).not.toHaveBeenCalled()
+  })
+
+  it("recovers the notification for a concurrent REGISTERED state after CAS loss", async () => {
+    const f = fixture({ cached: cachedSuccess })
+    f.purchaseRegistration.execute.mockRejectedValueOnce(
+      new TelegramPurchaseRegistrationError(
+        "conflict",
+        false,
+        "Purchase operation already exists"
+      )
+    )
+    const registeredPending = JSON.parse(cachedRegistered)
+    registeredPending.notification.status = "PENDING"
+    f.cache.eval.mockImplementationOnce(async () => {
+      await f.cache.set(RESULT_KEY, JSON.stringify(registeredPending))
+      return 0
+    })
+
+    await f.job.handle(session())
+
+    const stored = JSON.parse((await f.cache.get(RESULT_KEY))!)
+    expect(stored.registration.status).toBe("REGISTERED")
+    expect(stored.notification.status).toBe("DELIVERED")
+    expect(f.notify).toHaveBeenCalledTimes(1)
+    expect(f.purchaseRegistration.execute).toHaveBeenCalledTimes(1)
+  })
+
+  it("recovers the notification for a concurrent FAILED state after CAS loss", async () => {
+    const f = fixture({
+      actionAvailable: enableExpense,
+      cached: expenseCachedState(expenseAssistanceResult),
+    })
+    f.expenseRegistration.execute.mockRejectedValueOnce(
+      new TelegramExpenseRegistrationError(
+        "catalog",
+        false,
+        "Expense operation failed"
+      )
+    )
+    const failedPending = JSON.parse(
+      expenseCachedState(expenseAssistanceResult, {
+        registration: { status: "FAILED", category: "period", updatedAt: 1 },
+        notification: {
+          status: "PENDING",
+          deliveryId: "assistance-expense-1:registration-failed",
+          message: "No se pudo registrar el gasto",
+        },
+      })
+    )
+    f.cache.eval.mockImplementationOnce(async () => {
+      await f.cache.set(RESULT_KEY, JSON.stringify(failedPending))
+      return 0
+    })
+
+    await f.job.handle(expenseSession())
+
+    const stored = JSON.parse((await f.cache.get(RESULT_KEY))!)
+    expect(stored.registration).toEqual(
+      expect.objectContaining({ status: "FAILED", category: "period" })
+    )
+    expect(stored.notification.status).toBe("DELIVERED")
+    expect(f.notify).toHaveBeenCalledTimes(1)
+    expect(f.expenseRegistration.execute).toHaveBeenCalledTimes(1)
+  })
+
+  it("exhausts bounded registration failure CAS attempts without reporting success", async () => {
+    const f = fixture({
+      actionAvailable: enableExpense,
+      cached: expenseCachedState(expenseAssistanceResult),
+    })
+    f.expenseRegistration.execute.mockRejectedValueOnce(
+      new TelegramExpenseRegistrationError(
+        "catalog",
+        false,
+        "Expense catalog is inactive"
+      )
+    )
+    f.cache.eval.mockImplementation(async () => 0)
+    f.isFinalAttempt.mockResolvedValueOnce(true)
+
+    await expect(f.job.handle(expenseSession())).rejects.toMatchObject({
+      name: "UnrecoverableError",
+    })
+
+    expect(f.cache.eval).toHaveBeenCalledTimes(3)
+    expect(f.notify).not.toHaveBeenCalled()
+    expect(f.messages.at(-1)).toContain("Verifica el movimiento")
+    const stored = JSON.parse((await f.cache.get(RESULT_KEY))!)
+    expect(stored.registration).toBeUndefined()
+    expect(f.expenseRegistration.execute).toHaveBeenCalledTimes(1)
+  })
+
+  it("checks a definitive REGISTERED state after the third CAS loss without a fourth write", async () => {
+    const f = fixture({ cached: cachedSuccess })
+    f.purchaseRegistration.execute.mockRejectedValueOnce(
+      new TelegramPurchaseRegistrationError(
+        "conflict",
+        false,
+        "Purchase operation already exists"
+      )
+    )
+    let casAttempts = 0
+    f.cache.eval.mockImplementation(async () => {
+      casAttempts++
+      if (casAttempts === 3) {
+        await f.cache.set(RESULT_KEY, cachedRegistered)
+      }
+      return 0
+    })
+
+    await f.job.handle(session())
+
+    expect(f.cache.eval).toHaveBeenCalledTimes(3)
+    const stored = JSON.parse((await f.cache.get(RESULT_KEY))!)
+    expect(stored.registration.status).toBe("REGISTERED")
+    expect(f.notify).not.toHaveBeenCalled()
+    expect(f.purchaseRegistration.execute).toHaveBeenCalledTimes(1)
+  })
+
+  it("recovers a registration failure when Redis fails during state reload", async () => {
+    const f = fixture({
+      actionAvailable: enableExpense,
+      cached: expenseCachedState(expenseAssistanceResult),
+    })
+    f.expenseRegistration.execute.mockRejectedValueOnce(
+      new TelegramExpenseRegistrationError(
+        "catalog",
+        false,
+        "Expense catalog is inactive"
+      )
+    )
+    f.cache.get
+      .mockResolvedValueOnce(expenseCachedState(expenseAssistanceResult))
+      .mockRejectedValueOnce(new Error("Redis read timeout"))
+
+    await expect(f.job.handle(expenseSession())).rejects.toThrow(
+      "Telegram Assistance recovery could not be completed"
+    )
+    expect(f.notify).not.toHaveBeenCalled()
+    expect(f.expenseRegistration.execute).toHaveBeenCalledTimes(1)
+  })
+
+  it("ignores historical EXPENSE jobs and rejects mismatched continuation types", async () => {
+    const historical = fixture({
+      actionAvailable: enableExpense,
+      cached: expenseCachedState(expenseAssistanceResult),
+    })
+    await historical.job.handle(
+      expenseSession({ jobId: "telegram-assistance-session-1" })
+    )
+    expect(historical.expenseRegistration.execute).not.toHaveBeenCalled()
+    expect(historical.purchaseRegistration.execute).not.toHaveBeenCalled()
+    expect(historical.generate).not.toHaveBeenCalled()
+
+    const mismatch = fixture({ actionAvailable: enableExpense })
+    await expect(
+      mismatch.job.handle(
+        expenseSession({ jobId: "telegram-purchase-registration-session-1" })
+      )
+    ).rejects.toThrow()
+    expect(mismatch.expenseRegistration.execute).not.toHaveBeenCalled()
+    expect(mismatch.purchaseRegistration.execute).not.toHaveBeenCalled()
+    expect(mismatch.generate).not.toHaveBeenCalled()
+  })
+
+  it("rejects cached extraction identity mismatches before registration", async () => {
+    const f = fixture({
+      actionAvailable: enableExpense,
+      cached: cachedSuccess,
+    })
+
+    await expect(f.job.handle(expenseSession())).rejects.toThrow(
+      "Telegram Assistance recovery could not be completed"
+    )
+    expect(f.expenseRegistration.execute).not.toHaveBeenCalled()
+    expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
+    expect(f.generate).not.toHaveBeenCalled()
   })
 
   it("loads purchase concepts and sends one Assistance request", async () => {

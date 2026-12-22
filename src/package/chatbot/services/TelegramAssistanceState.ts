@@ -198,6 +198,19 @@ function parseSuccessState(
   ) {
     return undefined
   }
+  if (
+    pendingOperation &&
+    (pendingOperation.operationType !== notification.action ||
+      pendingOperation.sessionId !== notification.sessionId ||
+      pendingOperation.churchId !== notification.churchId ||
+      pendingOperation.userId !== notification.userId ||
+      pendingOperation.chatId !== notification.chatId ||
+      pendingOperation.telegramUserId !== notification.telegramUserId ||
+      (pendingOperation.memberId ?? undefined) !==
+        (notification.memberId ?? undefined))
+  ) {
+    return undefined
+  }
 
   return {
     version: TELEGRAM_ASSISTANCE_STATE_VERSION,
@@ -410,10 +423,12 @@ function isPendingOperation(value: unknown): value is TelegramPendingOperation {
   if (!isRecord(value)) return false
   const attachments = value.attachments
   const options = value.options
+  const operationType = value.operationType
+  const assistanceResponse = value.assistanceResponse
   return (
     isNonEmptyString(value.sessionId) &&
     isNonEmptyString(value.requestId) &&
-    value.operationType === "PURCHASE" &&
+    (operationType === "PURCHASE" || operationType === "EXPENSE") &&
     isNonEmptyString(value.churchId) &&
     isNonEmptyString(value.userId) &&
     isNonEmptyString(value.chatId) &&
@@ -422,7 +437,8 @@ function isPendingOperation(value: unknown): value is TelegramPendingOperation {
     isNonEmptyString(value.costCenterId) &&
     isNonEmptyString(value.availabilityAccountId) &&
     isNonEmptyString(value.description) &&
-    isRecord(value.assistanceResponse) &&
+    isRecord(assistanceResponse) &&
+    assistanceResponse.operationType === operationType &&
     Array.isArray(options) &&
     options.every(
       (option) =>

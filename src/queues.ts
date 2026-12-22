@@ -24,6 +24,7 @@ import { TelegramNotificationJob } from "@/package/chatbot"
 import { TelegramAssistanceNotificationJob } from "@/package/chatbot/jobs/TelegramAssistanceNotification.job"
 import { TelegramAssistanceJob } from "@/package/chatbot/jobs/TelegramAssistance.job"
 import {
+  buildTelegramExpenseRegistration,
   buildTelegramPurchaseRegistration,
   TELEGRAM_ASSISTANCE_JOB,
 } from "@/package/chatbot/services/TelegramFlow.factory"
@@ -75,6 +76,7 @@ export const Queues = (): IListQueue[] => [
       {
         notify: dispatchTelegramNotification,
         purchaseRegistration: buildTelegramPurchaseRegistration(),
+        expenseRegistration: buildTelegramExpenseRegistration(),
       },
     ],
   },

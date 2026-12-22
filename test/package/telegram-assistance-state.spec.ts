@@ -179,6 +179,145 @@ describe("TelegramAssistanceState", () => {
     ).toEqual(assistanceResult)
   })
 
+  it("parses EXPENSE pending operations without accepting type or identity mismatches", () => {
+    const notificationExpense = {
+      ...notification,
+      action: "EXPENSE",
+      deliveryType: "MANUAL_CONCEPT_PROMPT",
+    }
+    const pendingExpense = {
+      sessionId: "session-1",
+      requestId: "assistance-expense-1",
+      operationType: "EXPENSE",
+      churchId: "church-1",
+      userId: "user-1",
+      chatId: "100",
+      telegramUserId: "100",
+      costCenterId: "cost-1",
+      availabilityAccountId: "account-1",
+      description: "Combustible",
+      attachments: [{ fileId: "file-1", mimeType: "image/jpeg", messageId: 1 }],
+      assistanceResponse: {
+        requestId: "assistance-expense-1",
+        operationType: "EXPENSE",
+        status: "VALID",
+        expense: { date: "2026-10-21", currency: "VES", amount: "1500.00" },
+        issues: [],
+        financialConcept: {
+          financialConceptId: null,
+          status: "UNDEFINED",
+        },
+      },
+      options: [{ id: "concept-expense", label: "Combustible" }],
+      status: "PENDING",
+      revision: 0,
+      page: 0,
+      createdAt: 1,
+      expiresAt: 172800001,
+    }
+    const base = {
+      version: 4,
+      kind: "SUCCESS",
+      result: pendingExpense.assistanceResponse,
+      financialConcepts: [
+        { financialConceptId: "concept-expense", name: "Combustible" },
+      ],
+      pendingOperation: pendingExpense,
+      notification: notificationExpense,
+    }
+
+    expect(parseTelegramAssistanceState(base)).toEqual({
+      version: 4,
+      kind: "SUCCESS",
+      result: base.result,
+      financialConcepts: base.financialConcepts,
+      pendingOperation: pendingExpense,
+      notification: notificationExpense,
+    })
+
+    expect(
+      parseTelegramAssistanceState({
+        ...base,
+        pendingOperation: {
+          ...pendingExpense,
+          assistanceResponse: {
+            ...pendingExpense.assistanceResponse,
+            operationType: "PURCHASE",
+          },
+        },
+      })
+    ).toBeUndefined()
+
+    expect(
+      parseTelegramAssistanceState({
+        ...base,
+        pendingOperation: { ...pendingExpense, operationType: "INCOME" },
+      })
+    ).toBeUndefined()
+
+    expect(
+      parseTelegramAssistanceState({
+        ...base,
+        pendingOperation: { ...pendingExpense, churchId: "church-2" },
+      })
+    ).toBeUndefined()
+
+    expect(
+      parseTelegramAssistanceState({
+        ...base,
+        pendingOperation: { ...pendingExpense, sessionId: "session-2" },
+      })
+    ).toBeUndefined()
+  })
+
+  it("updates an EXPENSE notification generation without altering its extraction", async () => {
+    const expenseResult = {
+      requestId: "assistance-expense-1",
+      operationType: "EXPENSE" as const,
+      status: "VALID" as const,
+      expense: { date: "2026-10-21", currency: "VES", amount: "1500.00" },
+      issues: [],
+      financialConcept: {
+        financialConceptId: "concept-expense",
+        status: "MATCHED" as const,
+      },
+    }
+    let stored = JSON.stringify({
+      version: 4,
+      kind: "SUCCESS",
+      result: expenseResult,
+      financialConcepts: [
+        { financialConceptId: "concept-expense", name: "Combustible" },
+      ],
+      notification: { ...notification, action: "EXPENSE" },
+    })
+    const cache: TelegramAssistanceCache = {
+      get: async () => stored,
+      set: async (_key, value) => {
+        stored = value
+        return "OK"
+      },
+      eval: async (_script, _keyCount, _key, expectedRaw, nextRaw, _ttl) => {
+        if (stored !== expectedRaw) return 0
+        stored = nextRaw
+        return 1
+      },
+    }
+
+    expect(
+      await markTelegramNotificationStatus(
+        cache,
+        "state-key",
+        "DELIVERED",
+        "delivery-1"
+      )
+    ).toBe(true)
+    const updated = JSON.parse(stored)
+    expect(updated.result).toEqual(expenseResult)
+    expect(updated.notification.action).toBe("EXPENSE")
+    expect(updated.notification.status).toBe("DELIVERED")
+  })
+
   it("retries a same-generation CAS loss but never overwrites a later delivery generation", async () => {
     let stored = JSON.stringify({
       version: 4,

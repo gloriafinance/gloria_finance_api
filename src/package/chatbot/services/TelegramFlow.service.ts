@@ -20,12 +20,16 @@ import {
 } from "../types/TelegramFlow.definition"
 import {
   PAGE_SIZE,
+  type TelegramAction,
   type TelegramActor,
   type TelegramAttachment,
   type TelegramEvent,
   type TelegramSession,
 } from "../types/TelegramFlow.type"
-import { toAssistanceCountry } from "./AssistanceContract"
+import {
+  isAssistanceOperation,
+  toAssistanceCountry,
+} from "./AssistanceContract"
 import type { TelegramChatBotService, InlineKeyboard } from "./ChatBot.service"
 import { logErrorMessage, telegramLogContext } from "./TelegramLogContext"
 import { TelegramFlowRenderer } from "./TelegramFlowRenderer"
@@ -61,10 +65,11 @@ type FlowText = ReturnType<typeof telegramFlowText>
 export class TelegramFlowService {
   private readonly logger = Logger(TelegramFlowService.name)
   private readonly renderer: TelegramFlowRenderer
-  private readonly dispatchPurchaseRegistration: (
+  private readonly dispatchRegistration: (
     operation: TelegramPendingOperation,
     lang: string
   ) => Promise<void>
+  private readonly actionAvailable: (action: TelegramAction) => boolean
 
   constructor(
     private readonly sessions: TelegramSessionStore,
@@ -74,12 +79,14 @@ export class TelegramFlowService {
     private readonly bot: TelegramFlowBot,
     private readonly dispatch: (session: TelegramSession) => Promise<void>,
     private readonly pendingOperations: TelegramPendingOperationStore = TelegramPendingOperationService.getInstance(),
-    dispatchPurchaseRegistration: (
+    dispatchRegistration: (
       operation: TelegramPendingOperation,
       lang: string
-    ) => Promise<void>
+    ) => Promise<void>,
+    actionAvailable: (action: TelegramAction) => boolean = isActionAvailable
   ) {
-    this.dispatchPurchaseRegistration = dispatchPurchaseRegistration
+    this.dispatchRegistration = dispatchRegistration
+    this.actionAvailable = actionAvailable
     this.renderer = new TelegramFlowRenderer(bot)
   }
 
@@ -181,7 +188,7 @@ export class TelegramFlowService {
       await menu(text.forbidden)
       return
     }
-    if (session && !isActionAvailable(session.action)) {
+    if (session && !this.actionAvailable(session.action)) {
       this.logger.warn("telegram.flow.rejected", {
         ...telegramLogContext(session),
         reason: "action_unavailable",
@@ -243,7 +250,7 @@ export class TelegramFlowService {
       await menu(text.forbidden)
       return
     }
-    if (!isActionAvailable(action)) {
+    if (!this.actionAvailable(action)) {
       this.logger.warn("telegram.flow.rejected", {
         chatId: actor.chatId,
         action,
@@ -252,7 +259,7 @@ export class TelegramFlowService {
       await menu(text.notAvailable)
       return
     }
-    if (action === "PURCHASE" && !toAssistanceCountry(country)) {
+    if (isAssistanceOperation(action) && !toAssistanceCountry(country)) {
       this.logger.warn("telegram.flow.rejected", {
         chatId: actor.chatId,
         action,
@@ -596,16 +603,31 @@ export class TelegramFlowService {
         if (
           pending.churchId !== actor.churchId ||
           pending.userId !== actor.userId ||
-          pending.chatId !== actor.chatId
+          pending.chatId !== actor.chatId ||
+          pending.telegramUserId !== actor.telegramUserId
         ) {
           this.logger.warn("telegram.pending_operation.actor_mismatch", {
             sessionId,
             actorChurchId: actor.churchId,
             actorUserId: actor.userId,
             actorChatId: actor.chatId,
+            actorTelegramUserId: actor.telegramUserId,
             operationChurchId: pending.churchId,
             operationUserId: pending.userId,
             operationChatId: pending.chatId,
+            operationTelegramUserId: pending.telegramUserId,
+          })
+          return
+        }
+
+        if (
+          !pending.assistanceResponse ||
+          pending.assistanceResponse.operationType !== pending.operationType
+        ) {
+          this.logger.warn("telegram.pending_operation.type_mismatch", {
+            sessionId,
+            operationType: pending.operationType,
+            responseOperationType: pending.assistanceResponse?.operationType,
           })
           return
         }
@@ -630,7 +652,7 @@ export class TelegramFlowService {
           return
         }
 
-        if (!isActionAvailable(pending.operationType)) {
+        if (!this.actionAvailable(pending.operationType)) {
           this.logger.warn("telegram.pending_operation.action_unavailable", {
             sessionId,
             action: pending.operationType,
@@ -816,7 +838,7 @@ export class TelegramFlowService {
         shouldInvalidateButtons = true
       })
       if (operationToDispatch) {
-        await this.dispatchPurchaseRegistration(operationToDispatch, lang)
+        await this.dispatchRegistration(operationToDispatch, lang)
         if (shouldInvalidateButtons && this.bot.editMessageReplyMarkup) {
           await this.bot
             .editMessageReplyMarkup(actor.chatId, event.messageId, [])

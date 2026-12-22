@@ -1,7 +1,13 @@
 import { describe, expect, it, jest } from "bun:test"
 import { Job } from "bullmq"
 import type { MinimalQueue } from "bullmq"
-import { buildTelegramAssistanceJobId } from "@/package/chatbot/services/TelegramFlow.factory"
+import {
+  buildTelegramAssistanceJobId,
+  buildTelegramExpenseRegistrationJobId,
+  buildTelegramPurchaseRegistrationJobId,
+  dispatchTelegramRegistration,
+} from "@/package/chatbot/services/TelegramFlow.factory"
+import type { TelegramPendingOperation } from "@/package/chatbot/types/TelegramPendingOperation.type"
 import {
   buildTelegramAssistanceNotificationJobId,
   dispatchTelegramNotification,
@@ -34,6 +40,40 @@ function expectBullMqJobIdToBeValid(jobId: string): void {
   job.validateJobOptions()
 }
 
+function expensePendingOperation(): TelegramPendingOperation {
+  return {
+    sessionId: "session-1",
+    requestId: "assistance-expense-1",
+    operationType: "EXPENSE",
+    churchId: "church-1",
+    userId: "user-1",
+    chatId: "100",
+    telegramUserId: "100",
+    costCenterId: "cost-1",
+    availabilityAccountId: "account-1",
+    description: "Combustible",
+    attachments: [{ fileId: "file-1", mimeType: "image/jpeg", messageId: 1 }],
+    assistanceResponse: {
+      requestId: "assistance-expense-1",
+      operationType: "EXPENSE",
+      status: "VALID",
+      expense: { date: "2026-10-21", currency: "VES", amount: "1500.00" },
+      issues: [],
+      financialConcept: {
+        financialConceptId: null,
+        status: "UNDEFINED",
+      },
+    },
+    options: [{ id: "concept-expense", label: "Combustible" }],
+    selectedFinancialConcept: { id: "concept-expense", name: "Combustible" },
+    status: "RESOLVED",
+    revision: 1,
+    page: 0,
+    createdAt: 1,
+    expiresAt: 172800001,
+  }
+}
+
 describe("Telegram BullMQ job IDs", () => {
   it("uses IDs accepted by the installed BullMQ version", () => {
     expectBullMqJobIdToBeValid(
@@ -45,6 +85,115 @@ describe("Telegram BullMQ job IDs", () => {
         "delivery-1"
       )
     )
+  })
+
+  it("keeps the PURCHASE continuation identity and adds the EXPENSE continuation identity", () => {
+    const sessionId = "550e8400-e29b-41d4-a716-446655440000"
+    expect(buildTelegramPurchaseRegistrationJobId(sessionId)).toBe(
+      `telegram-purchase-registration-${sessionId}`
+    )
+    expect(buildTelegramExpenseRegistrationJobId(sessionId)).toBe(
+      `telegram-expense-registration-${sessionId}`
+    )
+    expectBullMqJobIdToBeValid(
+      buildTelegramPurchaseRegistrationJobId(sessionId)
+    )
+    expectBullMqJobIdToBeValid(buildTelegramExpenseRegistrationJobId(sessionId))
+    expect(buildTelegramExpenseRegistrationJobId(sessionId)).not.toBe(
+      buildTelegramPurchaseRegistrationJobId(sessionId)
+    )
+  })
+
+  it("dispatches EXPENSE manual continuations with the expense job id and policy", async () => {
+    const add = jest.fn(async () => undefined)
+    const queue = {
+      getJob: jest.fn(async () => undefined),
+      add,
+    }
+    const getQueue = jest
+      .spyOn(QueueRegistry.getInstance(), "getQueue")
+      .mockReturnValue(queue as never)
+    const operation = expensePendingOperation()
+    try {
+      await dispatchTelegramRegistration(operation, "es")
+
+      expect(add).toHaveBeenCalledWith(
+        "TelegramAssistanceJob",
+        expect.objectContaining({
+          action: "EXPENSE",
+          sessionId: "session-1",
+          correlationId: "session-1",
+          jobId: "telegram-expense-registration-session-1",
+          data: expect.objectContaining({
+            financialConceptId: "concept-expense",
+          }),
+        }),
+        {
+          jobId: "telegram-expense-registration-session-1",
+          attempts: 3,
+          backoff: { type: "exponential", delay: 5000 },
+          removeOnComplete: { age: 172800 },
+          removeOnFail: { age: 604800 },
+        }
+      )
+      expect(queue.getJob).toHaveBeenCalledWith(
+        "telegram-expense-registration-session-1"
+      )
+    } finally {
+      getQueue.mockRestore()
+    }
+  })
+
+  it("deduplicates active EXPENSE continuations and replaces failed ones", async () => {
+    const remove = jest.fn(async () => undefined)
+    const add = jest.fn(async () => undefined)
+    const getJob = jest
+      .fn()
+      .mockResolvedValueOnce({
+        getState: jest.fn(async () => "waiting"),
+        remove,
+      })
+      .mockResolvedValueOnce({
+        getState: jest.fn(async () => "failed"),
+        remove,
+      })
+    const getQueue = jest
+      .spyOn(QueueRegistry.getInstance(), "getQueue")
+      .mockReturnValue({ getJob, add } as never)
+    try {
+      await dispatchTelegramRegistration(expensePendingOperation(), "es")
+      expect(remove).not.toHaveBeenCalled()
+      expect(add).not.toHaveBeenCalled()
+
+      await dispatchTelegramRegistration(expensePendingOperation(), "es")
+      expect(remove).toHaveBeenCalledTimes(1)
+      expect(add).toHaveBeenCalledTimes(1)
+    } finally {
+      getQueue.mockRestore()
+    }
+  })
+
+  it("rejects a continuation whose operation type does not match its response", async () => {
+    const getQueue = jest
+      .spyOn(QueueRegistry.getInstance(), "getQueue")
+      .mockReturnValue({
+        getJob: jest.fn(async () => undefined),
+        add: jest.fn(async () => undefined),
+      } as never)
+    const mismatched = {
+      ...expensePendingOperation(),
+      assistanceResponse: {
+        ...expensePendingOperation().assistanceResponse,
+        operationType: "PURCHASE",
+      },
+    } as unknown as TelegramPendingOperation
+    try {
+      await expect(
+        dispatchTelegramRegistration(mismatched, "es")
+      ).rejects.toThrow("type mismatch")
+    } finally {
+      getQueue.mockRestore()
+    }
   })
 
   it("documents why the old colon-delimited IDs are invalid", () => {
