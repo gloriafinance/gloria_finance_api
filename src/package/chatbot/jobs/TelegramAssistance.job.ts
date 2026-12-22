@@ -196,8 +196,12 @@ export class TelegramAssistanceJob implements IJob {
           )
           return
         }
-        await this.handleRegistrationFailure(session, error)
-        return
+        try {
+          await this.handleRegistrationFailure(session, error)
+          return
+        } catch (registrationFailureError) {
+          error = registrationFailureError
+        }
       }
       if (error instanceof TelegramRegistrationStatePersistenceError) {
         if (!(await this.deps.isFinalAttempt(session.jobId))) {
@@ -877,22 +881,16 @@ export class TelegramAssistanceJob implements IJob {
         return
       }
 
-      if (attempt + 1 >= REGISTRATION_FAILURE_CAS_ATTEMPTS) break
-
       const latestRaw = await this.readRegistrationFailureState(key)
       const latestState = this.validateRegistrationFailureState(
         session,
         latestRaw
       )
       if (
-        latestState.registration?.status === "REGISTERED" ||
-        latestState.registration?.status === "FAILED"
+        latestState.registration?.status !== "REGISTERED" &&
+        latestState.registration?.status !== "FAILED" &&
+        !this.isSameRegistrationFailureContext(state, latestState)
       ) {
-        raw = latestRaw
-        state = latestState
-        continue
-      }
-      if (!this.isSameRegistrationFailureContext(state, latestState)) {
         throw new TelegramRecoveryError(
           new Error(
             "Telegram Assistance registration state changed during failure recovery"
@@ -901,6 +899,25 @@ export class TelegramAssistanceJob implements IJob {
       }
       raw = latestRaw
       state = latestState
+      if (attempt + 1 >= REGISTRATION_FAILURE_CAS_ATTEMPTS) break
+    }
+
+    if (
+      state.registration?.status === "REGISTERED" ||
+      state.registration?.status === "FAILED"
+    ) {
+      this.logger.info(
+        state.registration.status === "REGISTERED"
+          ? "telegram.assistance.registration_already_confirmed"
+          : "telegram.assistance.registration_already_failed",
+        {
+          ...telegramLogContext(session),
+          registrationState: state.registration.status,
+          failureCategory: state.registration.category ?? error.category,
+        }
+      )
+      await this.notifyStoredNotification(session, key, state)
+      return
     }
 
     throw new TelegramRecoveryError(

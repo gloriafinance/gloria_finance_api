@@ -1,9 +1,11 @@
-import { describe, it, expect } from "bun:test"
+import { describe, it, expect, jest } from "bun:test"
 import {
   TelegramFlowService,
   type TelegramFlowBot,
 } from "@/package/chatbot/services/TelegramFlow.service"
-import type { TelegramSessionStore } from "@/package/chatbot/services/TelegramSession.service"
+import type {
+  TelegramSessionStore,
+} from "@/package/chatbot/services/TelegramSession.service"
 import {
   callbackData,
   currentStep,
@@ -21,6 +23,7 @@ import {
   getTelegramMainMenuOptions,
   getTelegramReplyCatalog,
 } from "@/package/chatbot/localization/TelegramLinkReply.localization"
+import * as TelegramLinkReplyLocalization from "@/package/chatbot/localization/TelegramLinkReply.localization"
 import { telegramFlowText } from "@/package/chatbot/localization/TelegramFlow.localization"
 
 const actor: TelegramActor = {
@@ -462,6 +465,26 @@ describe("Telegram financial conversation", () => {
   it("rejects a purchase when the church country is not supported", async () => {
     const f = fixture({ lang: "es", country: "US" })
     await f.send({ text: purchaseLabel() })
+    expect(f.session).toBeUndefined()
+    expect(f.menu.at(-1)).toBe(telegramFlowText("es").unsupportedRegion)
+  })
+
+  it("rejects EXPENSE when started in an unsupported region", async () => {
+    const resolveAction = jest
+      .spyOn(TelegramLinkReplyLocalization, "resolveTelegramMenuAction")
+      .mockReturnValue("EXPENSE")
+    const f = fixture({
+      lang: "es",
+      country: "US",
+      actionAvailable: (action) => action !== "INCOME",
+    })
+
+    try {
+      await f.send({ text: "EXPENSE" })
+    } finally {
+      resolveAction.mockRestore()
+    }
+
     expect(f.session).toBeUndefined()
     expect(f.menu.at(-1)).toBe(telegramFlowText("es").unsupportedRegion)
   })

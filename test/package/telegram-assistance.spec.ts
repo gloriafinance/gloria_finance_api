@@ -901,16 +901,45 @@ describe("TelegramAssistanceJob", () => {
       )
     )
     f.cache.eval.mockImplementation(async () => 0)
+    f.isFinalAttempt.mockResolvedValueOnce(true)
 
-    await expect(f.job.handle(expenseSession())).rejects.toThrow(
-      "Telegram Assistance recovery could not be completed"
-    )
+    await expect(f.job.handle(expenseSession())).rejects.toMatchObject({
+      name: "UnrecoverableError",
+    })
 
     expect(f.cache.eval).toHaveBeenCalledTimes(3)
     expect(f.notify).not.toHaveBeenCalled()
+    expect(f.messages.at(-1)).toContain("Verifica el movimiento")
     const stored = JSON.parse((await f.cache.get(RESULT_KEY))!)
     expect(stored.registration).toBeUndefined()
     expect(f.expenseRegistration.execute).toHaveBeenCalledTimes(1)
+  })
+
+  it("checks a definitive REGISTERED state after the third CAS loss without a fourth write", async () => {
+    const f = fixture({ cached: cachedSuccess })
+    f.purchaseRegistration.execute.mockRejectedValueOnce(
+      new TelegramPurchaseRegistrationError(
+        "conflict",
+        false,
+        "Purchase operation already exists"
+      )
+    )
+    let casAttempts = 0
+    f.cache.eval.mockImplementation(async () => {
+      casAttempts++
+      if (casAttempts === 3) {
+        await f.cache.set(RESULT_KEY, cachedRegistered)
+      }
+      return 0
+    })
+
+    await f.job.handle(session())
+
+    expect(f.cache.eval).toHaveBeenCalledTimes(3)
+    const stored = JSON.parse((await f.cache.get(RESULT_KEY))!)
+    expect(stored.registration.status).toBe("REGISTERED")
+    expect(f.notify).not.toHaveBeenCalled()
+    expect(f.purchaseRegistration.execute).toHaveBeenCalledTimes(1)
   })
 
   it("recovers a registration failure when Redis fails during state reload", async () => {
