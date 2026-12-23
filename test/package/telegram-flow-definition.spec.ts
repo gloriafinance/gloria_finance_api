@@ -40,10 +40,10 @@ const attachment = (messageId: number, fileSize?: number) => ({
 })
 
 describe("Telegram flow definition", () => {
-  it("offers purchase only and keeps the other definitions for later", () => {
+  it("offers purchase and expense while keeping income disabled", () => {
     expect(isActionAvailable("PURCHASE")).toBe(true)
     expect(isActionAvailable("INCOME")).toBe(false)
-    expect(isActionAvailable("EXPENSE")).toBe(false)
+    expect(isActionAvailable("EXPENSE")).toBe(true)
     expect(TELEGRAM_FLOWS.INCOME).toBeDefined()
     expect(TELEGRAM_FLOWS.EXPENSE).toBeDefined()
   })

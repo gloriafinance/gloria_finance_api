@@ -60,9 +60,9 @@ const attachments = (): AttachmentsStepDefinition => ({
 /**
  * The conversation step order has a single owner: this table. Every action asks
  * for a short purpose description before the receipts; income and expense no
- * longer ask the user to pick a financial concept. Incomes and expenses keep
- * their definitions so they can be re-enabled without rewriting the engine,
- * but only available actions can be started or queued.
+ * longer ask the user to pick a financial concept. Income keeps its definition
+ * so it can be enabled without rewriting the engine, but only available
+ * actions can be started or queued.
  */
 export const TELEGRAM_FLOWS: Record<
   TelegramAction,

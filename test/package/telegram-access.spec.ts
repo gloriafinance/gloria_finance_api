@@ -114,6 +114,16 @@ describe("TelegramAccessService", () => {
 
     await expect(service.can(actor, "PURCHASE")).resolves.toBe(true)
     await expect(service.can(actor, "INCOME")).resolves.toBe(false)
+    await expect(service.can(actor, "EXPENSE")).resolves.toBe(false)
+
+    const financialRecordsService = new TelegramAccessService(
+      users(linkedUser()),
+      authorization(["financial_records:create"])
+    )
+
+    await expect(financialRecordsService.can(actor, "EXPENSE")).resolves.toBe(
+      true
+    )
   })
 
   it("rejects an actor whose chat no longer matches the linked account", async () => {
