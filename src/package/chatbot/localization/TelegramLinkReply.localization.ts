@@ -16,18 +16,21 @@ const CATALOGS_OPTS: Record<TelegramLinkReplyLocale, TelegramCatalogOptions> = {
   "pt-BR": {
     options: [
       { action: "PURCHASE", text: "🛒Registrar uma compra" },
+      { action: "EXPENSE", text: "💸 Registrar despesa" },
       { action: "HELP", text: "❔ Ajuda" },
     ],
   },
   es: {
     options: [
       { action: "PURCHASE", text: "🛒Registrar una compra" },
+      { action: "EXPENSE", text: "💸 Registrar gasto" },
       { action: "HELP", text: "❔ Ayuda" },
     ],
   },
   en: {
     options: [
       { action: "PURCHASE", text: "🛒Register purchase" },
+      { action: "EXPENSE", text: "💸 Register expense" },
       { action: "HELP", text: "❔ Help" },
     ],
   },

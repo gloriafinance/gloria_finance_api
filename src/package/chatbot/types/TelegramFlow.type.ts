@@ -1,8 +1,9 @@
 export type TelegramAction = "PURCHASE" | "INCOME" | "EXPENSE"
 
-/** Actions reachable from the chat menu until their flows are refined. */
+/** Actions reachable from the chat menu. */
 export const TELEGRAM_AVAILABLE_ACTIONS: readonly TelegramAction[] = [
   "PURCHASE",
+  "EXPENSE",
 ]
 
 export type CatalogStep =

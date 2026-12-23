@@ -343,11 +343,11 @@ const expenseSession = (
   })
 
 describe("TelegramAssistanceJob", () => {
-  it("rejects a disabled EXPENSE before downloading or calling Assistance", async () => {
-    const f = fixture()
-    f.generate.mockResolvedValueOnce(expenseAssistanceResult)
-
-    await f.job.handle(
+  it("honors an explicitly disabled EXPENSE before downloading or calling Assistance", async () => {
+    const disabled = fixture({
+      actionAvailable: (action) => action !== "EXPENSE",
+    })
+    await disabled.job.handle(
       session({
         action: "EXPENSE",
         data: {
@@ -361,15 +361,15 @@ describe("TelegramAssistanceJob", () => {
       })
     )
 
-    expect(f.downloadFile).not.toHaveBeenCalled()
-    expect(f.generate).not.toHaveBeenCalled()
-    expect(f.purchaseRegistration.execute).not.toHaveBeenCalled()
-    expect(f.messages.at(-1)).toBe(telegramFlowText("es").notAvailable)
+    expect(disabled.downloadFile).not.toHaveBeenCalled()
+    expect(disabled.generate).not.toHaveBeenCalled()
+    expect(disabled.purchaseRegistration.execute).not.toHaveBeenCalled()
+    expect(disabled.messages.at(-1)).toBe(telegramFlowText("es").notAvailable)
   })
 
-  it("rejects EXPENSE classifications while the worker operation is disabled", async () => {
+  it("honors an explicitly disabled EXPENSE before classifying a result", async () => {
     for (const status of ["MATCHED", "UNDEFINED", "ERROR"] as const) {
-      const f = fixture()
+      const f = fixture({ actionAvailable: (action) => action !== "EXPENSE" })
       f.generate.mockResolvedValueOnce({
         ...expenseAssistanceResult,
         financialConcept:
@@ -400,8 +400,11 @@ describe("TelegramAssistanceJob", () => {
     }
   })
 
-  it("rejects a cached EXPENSE before reading or delivering its result", async () => {
-    const f = fixture({ cached: cachedExpenseSuccess })
+  it("honors an explicitly disabled cached EXPENSE before reading its result", async () => {
+    const f = fixture({
+      cached: cachedExpenseSuccess,
+      actionAvailable: (action) => action !== "EXPENSE",
+    })
 
     await f.job.handle(
       session({
@@ -423,8 +426,8 @@ describe("TelegramAssistanceJob", () => {
     expect(f.messages.at(-1)).toBe(telegramFlowText("es").notAvailable)
   })
 
-  it("rejects multiple EXPENSE images before downloading or calling Assistance", async () => {
-    const f = fixture()
+  it("honors an explicitly disabled EXPENSE before validating its images", async () => {
+    const f = fixture({ actionAvailable: (action) => action !== "EXPENSE" })
 
     await f.job.handle(
       session({

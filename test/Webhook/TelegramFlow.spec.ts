@@ -1,11 +1,9 @@
-import { describe, it, expect, jest } from "bun:test"
+import { describe, it, expect } from "bun:test"
 import {
   TelegramFlowService,
   type TelegramFlowBot,
 } from "@/package/chatbot/services/TelegramFlow.service"
-import type {
-  TelegramSessionStore,
-} from "@/package/chatbot/services/TelegramSession.service"
+import type { TelegramSessionStore } from "@/package/chatbot/services/TelegramSession.service"
 import {
   callbackData,
   currentStep,
@@ -22,8 +20,8 @@ import { toTelegramEvent } from "@/package/chatbot/types/TelegramUpdate.type"
 import {
   getTelegramMainMenuOptions,
   getTelegramReplyCatalog,
+  resolveTelegramMenuAction,
 } from "@/package/chatbot/localization/TelegramLinkReply.localization"
-import * as TelegramLinkReplyLocalization from "@/package/chatbot/localization/TelegramLinkReply.localization"
 import { telegramFlowText } from "@/package/chatbot/localization/TelegramFlow.localization"
 
 const actor: TelegramActor = {
@@ -171,6 +169,8 @@ function fixture(
 }
 
 const purchaseLabel = () => getTelegramMainMenuOptions("es").options[0]!.text
+const expenseLabel = (lang = "es") =>
+  getTelegramMainMenuOptions(lang).options[1]!.text
 
 async function selectCostCenterAndAccount(
   f: ReturnType<typeof fixture>
@@ -386,39 +386,15 @@ describe("Telegram financial conversation", () => {
     expect(f.dispatched).toHaveLength(0)
   })
 
-  it("keeps EXPENSE disabled by default and enforces one image only when tests enable it", async () => {
-    const initialSession: TelegramSession = {
-      ...actor,
-      sessionId: "expense-session-1",
-      action: "EXPENSE",
-      lang: "es",
-      country: "BR",
-      stepIndex: 3,
-      revision: 4,
-      page: 0,
-      options: [],
-      data: {
-        costCenterId: "COST_CENTER-1",
-        availabilityAccountId: "AVAILABILITY_ACCOUNT-1",
-        description: "Compra de combustible",
-        attachments: [],
-      },
-      ready: false,
-    }
-    const disabled = fixture({
-      lang: "es",
-      initialSession: { ...initialSession, sessionId: "expense-disabled" },
-    })
-    await disabled.send({ text: "hola" })
-    expect(disabled.session).toBeUndefined()
-    expect(disabled.menu.at(-1)).toBe(telegramFlowText("es").notAvailable)
+  it("starts EXPENSE from the menu and enforces one image only", async () => {
+    const f = fixture({ lang: "es", country: "BR" })
+    await f.send({ text: expenseLabel() })
+    expect(f.session?.action).toBe("EXPENSE")
+    await f.click("0")
+    await f.click("0")
+    await f.send({ text: "Combustible para el ministerio" })
 
-    const enabled = fixture({
-      lang: "es",
-      initialSession,
-      actionAvailable: (action) => action !== "INCOME",
-    })
-    await enabled.send({
+    await f.send({
       messageId: 30,
       attachment: {
         fileId: "expense-1",
@@ -426,9 +402,9 @@ describe("Telegram financial conversation", () => {
         messageId: 30,
       },
     })
-    expect(enabled.session?.data.attachments).toHaveLength(1)
+    expect(f.session?.data.attachments).toHaveLength(1)
 
-    await enabled.send({
+    await f.send({
       messageId: 31,
       attachment: {
         fileId: "expense-2",
@@ -436,12 +412,12 @@ describe("Telegram financial conversation", () => {
         messageId: 31,
       },
     })
-    expect(enabled.session?.data.attachments).toHaveLength(1)
-    expect(enabled.messages.at(-1)).toBe(telegramFlowText("es").invalid)
+    expect(f.session?.data.attachments).toHaveLength(1)
+    expect(f.messages.at(-1)).toBe(telegramFlowText("es").invalid)
 
-    await enabled.click("finish")
-    expect(enabled.dispatched).toHaveLength(1)
-    expect(enabled.dispatched[0]).toEqual(
+    await f.click("finish")
+    expect(f.dispatched).toHaveLength(1)
+    expect(f.dispatched[0]).toEqual(
       expect.objectContaining({
         action: "EXPENSE",
         ready: true,
@@ -452,14 +428,71 @@ describe("Telegram financial conversation", () => {
     )
   })
 
-  it("offers only purchase and help and ignores retired menu labels", async () => {
-    const options = getTelegramMainMenuOptions("es").options
-    expect(options.map((option) => option.action)).toEqual(["PURCHASE", "HELP"])
+  it("offers and recognizes EXPENSE in every supported menu locale", async () => {
+    const labels = {
+      es: "💸 Registrar gasto",
+      "pt-BR": "💸 Registrar despesa",
+      en: "💸 Register expense",
+    } as const
+
+    for (const [lang, label] of Object.entries(labels)) {
+      const options = getTelegramMainMenuOptions(lang).options
+      expect(options.map((option) => option.action)).toEqual([
+        "PURCHASE",
+        "EXPENSE",
+        "HELP",
+      ])
+      expect(options[1]?.text).toBe(label)
+      expect(resolveTelegramMenuAction(label, lang)).toBe("EXPENSE")
+    }
 
     const f = fixture()
     await f.send({ text: "💰Registrar ingreso" })
     expect(f.session).toBeUndefined()
     expect(f.menu.at(-1)).toBe(telegramFlowText("pt-BR").welcome)
+  })
+
+  it("renders operation-specific expense prompts without changing purchase prompts", async () => {
+    const expected = [
+      {
+        lang: "es",
+        description:
+          "¿Para qué fue el gasto? Describe brevemente su finalidad. Por ejemplo: combustible, mantenimiento o ayuda ministerial.",
+        files:
+          "Envía una imagen JPEG o PNG del comprobante de pago, de hasta 5 MB. Después, presiona Finalizar.",
+      },
+      {
+        lang: "pt-BR",
+        description:
+          "Qual foi a finalidade da despesa? Descreva brevemente. Por exemplo: combustível, manutenção ou ajuda ministerial.",
+        files:
+          "Envie uma imagem JPEG ou PNG do comprovante de pagamento, de até 5 MB. Depois, pressione Finalizar.",
+      },
+      {
+        lang: "en",
+        description:
+          "What was the expense for? Briefly describe its purpose. For example: fuel, maintenance or ministry assistance.",
+        files:
+          "Send one JPEG or PNG image of the payment receipt, up to 5 MB. Then press Finish.",
+      },
+    ] as const
+
+    for (const item of expected) {
+      const f = fixture({ lang: item.lang, country: "BR" })
+      await f.send({ text: expenseLabel(item.lang) })
+      await f.click("0")
+      await f.click("0")
+      expect(f.prompts.at(-1)).toBe(item.description)
+
+      await f.send({ text: "Gasto de manutenção" })
+      expect(f.prompts.at(-1)).toContain(item.files)
+    }
+
+    const purchase = fixture({ lang: "es", country: "BR" })
+    await purchase.send({ text: purchaseLabel() })
+    await purchase.click("0")
+    await purchase.click("0")
+    expect(purchase.prompts.at(-1)).toContain("¿Para qué fue la compra?")
   })
 
   it("rejects a purchase when the church country is not supported", async () => {
@@ -470,20 +503,12 @@ describe("Telegram financial conversation", () => {
   })
 
   it("rejects EXPENSE when started in an unsupported region", async () => {
-    const resolveAction = jest
-      .spyOn(TelegramLinkReplyLocalization, "resolveTelegramMenuAction")
-      .mockReturnValue("EXPENSE")
     const f = fixture({
       lang: "es",
       country: "US",
-      actionAvailable: (action) => action !== "INCOME",
     })
 
-    try {
-      await f.send({ text: "EXPENSE" })
-    } finally {
-      resolveAction.mockRestore()
-    }
+    await f.send({ text: expenseLabel() })
 
     expect(f.session).toBeUndefined()
     expect(f.menu.at(-1)).toBe(telegramFlowText("es").unsupportedRegion)

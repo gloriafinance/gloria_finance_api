@@ -1,5 +1,5 @@
 import { normalizeTelegramLinkReplyLocale } from "./TelegramLinkReply.localization"
-import type { TelegramStep } from "../types/TelegramFlow.type"
+import type { TelegramAction, TelegramStep } from "../types/TelegramFlow.type"
 import type {
   GloriaAssistanceExpenseResponse,
   GloriaAssistancePurchaseResponse,
@@ -8,7 +8,7 @@ import type {
 const catalogs = {
   "pt-BR": {
     welcome: "Selecione a operação desejada.",
-    help: "Selecione uma operação no menu. Escreva para que foi a compra, envie as fotos e pressione Finalizar.",
+    help: "Selecione uma operação no menu. Para compras, escreva para que foi a compra e envie as fotos. Para despesas, descreva a finalidade e envie uma imagem do comprovante. Depois, pressione Finalizar.",
     forbidden: "Você não tem permissão para realizar esta operação.",
     cancelled: "Operação cancelada.",
     expired: "Esta opção expirou. Selecione uma operação no menu.",
@@ -18,10 +18,14 @@ const catalogs = {
     concept: "Selecione o conceito financeiro:",
     description:
       "Para que foi a compra? Escreva em poucas palavras. Exemplos: «Compra de produtos para organizar um culto especial» ou «Compra realizada para uma venda».",
+    expenseDescription:
+      "Qual foi a finalidade da despesa? Descreva brevemente. Por exemplo: combustível, manutenção ou ajuda ministerial.",
     descriptionInvalid:
       "A descrição deve ter entre 3 e 160 caracteres e não pode ser um comando ou uma opção do menu. Exemplo: «Compra de produtos para um culto especial».",
     files:
       "Envie as fotos JPEG ou PNG da fatura (até 10 arquivos de 5 MB, 20 MB no total). Aguarde a confirmação de cada envio antes de finalizar.",
+    expenseFiles:
+      "Envie uma imagem JPEG ou PNG do comprovante de pagamento, de até 5 MB. Depois, pressione Finalizar.",
     count: "Arquivos recebidos:",
     invalid:
       "Arquivo não aceito ou já recebido. Envie JPEG ou PNG, até 5 MB por arquivo.",
@@ -130,7 +134,7 @@ const catalogs = {
   },
   es: {
     welcome: "Selecciona la operación deseada.",
-    help: "Selecciona una operación en el menú. Escribe para qué fue la compra, envía las fotos y presiona Finalizar.",
+    help: "Selecciona una operación en el menú. Para compras, escribe para qué fue la compra y envía las fotos. Para gastos, describe su finalidad y envía una imagen del comprobante. Después, presiona Finalizar.",
     forbidden: "No tienes permiso para realizar esta operación.",
     cancelled: "Operación cancelada.",
     expired: "Esta opción expiró. Selecciona una operación en el menú.",
@@ -140,10 +144,14 @@ const catalogs = {
     concept: "Selecciona el concepto financiero:",
     description:
       "¿Para qué fue la compra? Escríbelo en pocas palabras. Ejemplos: «Compra de productos para organizar un culto especial» o «Compra realizada para una venta».",
+    expenseDescription:
+      "¿Para qué fue el gasto? Describe brevemente su finalidad. Por ejemplo: combustible, mantenimiento o ayuda ministerial.",
     descriptionInvalid:
       "La descripción debe tener entre 3 y 160 caracteres y no puede ser un comando ni una opción del menú. Ejemplo: «Compra de productos para un culto especial».",
     files:
       "Envía fotos JPEG o PNG de la factura (hasta 10 archivos de 5 MB, 20 MB en total). Espera la confirmación de cada envío antes de finalizar.",
+    expenseFiles:
+      "Envía una imagen JPEG o PNG del comprobante de pago, de hasta 5 MB. Después, presiona Finalizar.",
     count: "Archivos recibidos:",
     invalid:
       "Archivo no admitido o ya recibido. Envía JPEG o PNG, hasta 5 MB por archivo.",
@@ -252,7 +260,7 @@ const catalogs = {
   },
   en: {
     welcome: "Select an operation.",
-    help: "Select an operation from the menu. Write what the purchase was for, send the photos and press Finish.",
+    help: "Select an operation from the menu. For purchases, write what the purchase was for and send the photos. For expenses, describe its purpose and send one receipt image. Then press Finish.",
     forbidden: "You are not authorized to perform this operation.",
     cancelled: "Operation cancelled.",
     expired: "This option expired. Select an operation from the menu.",
@@ -262,10 +270,14 @@ const catalogs = {
     concept: "Select the financial concept:",
     description:
       "What was the purchase for? Write it in a few words. Examples: “Purchase of supplies for a special service” or “Purchase made for a sale”.",
+    expenseDescription:
+      "What was the expense for? Briefly describe its purpose. For example: fuel, maintenance or ministry assistance.",
     descriptionInvalid:
       "The description must be between 3 and 160 characters and cannot be a command or a menu option. Example: “Purchase of supplies for a special service”.",
     files:
       "Send JPEG or PNG photos of the invoice (up to 10 files, 5 MB each, 20 MB total). Wait for each upload acknowledgement before finishing.",
+    expenseFiles:
+      "Send one JPEG or PNG image of the payment receipt, up to 5 MB. Then press Finish.",
     count: "Files received:",
     invalid:
       "Unsupported or duplicate file. Send JPEG or PNG, up to 5 MB each.",
@@ -401,8 +413,18 @@ export function telegramAssistanceFailureMessage(
         }[category]
   return `${message}\n\n${text.reference} ${sessionId}`
 }
-export function stepPrompt(step: TelegramStep, lang: string): string {
+export function stepPrompt(
+  step: TelegramStep,
+  lang: string,
+  action: TelegramAction
+): string {
   const text = telegramFlowText(lang)
+  if (action === "EXPENSE" && step === "DESCRIPTION") {
+    return text.expenseDescription
+  }
+  if (action === "EXPENSE" && step === "ATTACHMENTS") {
+    return text.expenseFiles
+  }
   return {
     COST_CENTER: text.cost,
     AVAILABILITY_ACCOUNT: text.account,

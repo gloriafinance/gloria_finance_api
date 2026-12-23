@@ -25,7 +25,7 @@ export class TelegramFlowRenderer {
       text: label,
       callback_data: callbackData(session, value),
     })
-    let message = stepPrompt(step.key, session.lang)
+    let message = stepPrompt(step.key, session.lang, session.action)
     const keyboard: InlineKeyboard = []
 
     if (step.kind === "attachments") {
