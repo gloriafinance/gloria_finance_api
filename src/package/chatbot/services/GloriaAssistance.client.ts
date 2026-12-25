@@ -298,15 +298,14 @@ export function validateGloriaAssistanceResponse(
 export function validateGloriaAssistanceResponse(
   value: unknown,
   operationType: "INCOME",
-  requestedConceptIds?: readonly string[],
-  expectedIncomeMode?: AssistanceIncomeMode
+  requestedConceptIds: readonly string[] | undefined,
+  expectedIncomeMode: AssistanceIncomeMode
 ): GloriaAssistanceIncomeResponse
 export function validateGloriaAssistanceResponse(
   value: unknown,
-  operationType: AssistanceOperationType,
-  requestedConceptIds?: readonly string[],
-  expectedIncomeMode?: AssistanceIncomeMode
-): GloriaAssistanceResponse
+  operationType: "PURCHASE" | "EXPENSE",
+  requestedConceptIds?: readonly string[]
+): GloriaAssistancePurchaseResponse | GloriaAssistanceExpenseResponse
 export function validateGloriaAssistanceResponse(
   value: unknown,
   operationType: AssistanceOperationType,
@@ -314,8 +313,6 @@ export function validateGloriaAssistanceResponse(
   expectedIncomeMode?: AssistanceIncomeMode
 ): GloriaAssistanceResponse {
   if (!isRecord(value)) throw new Error("Gloria Assistance invalid response")
-  const incomeResponseHasProperty =
-    operationType === "INCOME" && Object.hasOwn(value, "income")
   const responseKeys =
     operationType === "PURCHASE"
       ? [
@@ -339,7 +336,7 @@ export function validateGloriaAssistanceResponse(
             "requestId",
             "operationType",
             "status",
-            ...(incomeResponseHasProperty ? ["income"] : []),
+            "income",
             "issues",
             "financialConcept",
           ]
@@ -437,8 +434,11 @@ export function validateGloriaAssistanceResponse(
     return value as GloriaAssistanceExpenseResponse
   }
 
-  const incomeMode =
-    expectedIncomeMode ?? (incomeResponseHasProperty ? "BANK" : "CASH")
+  if (expectedIncomeMode === undefined) {
+    throw new Error("Gloria Assistance income modality is required")
+  }
+  const incomeMode = expectedIncomeMode
+  const incomeResponseHasProperty = Object.hasOwn(value, "income")
   if (incomeMode === "CASH" && incomeResponseHasProperty) {
     throw new Error("Gloria Assistance income modality is invalid")
   }
@@ -482,8 +482,28 @@ export function validateGloriaAssistanceResponse(
     if (value.status === "INVALID" && income !== null) {
       throw new Error("Gloria Assistance invalid response")
     }
-    if (value.status === "REVIEW_REQUIRED" && income === null) {
-      throw new Error("Gloria Assistance invalid response")
+    if (value.status === "INCOMPLETE") {
+      if (income !== null && income.date !== null && income.amount !== null) {
+        throw new Error("Gloria Assistance invalid response")
+      }
+      if (
+        income !== null &&
+        income.amount !== null &&
+        !isPositiveDecimal(income.amount)
+      ) {
+        throw new Error("Gloria Assistance invalid response")
+      }
+    }
+    if (value.status === "REVIEW_REQUIRED") {
+      if (
+        income === null ||
+        income.date === null ||
+        income.amount === null ||
+        !isValidDate(income.date) ||
+        !isPositiveDecimal(income.amount)
+      ) {
+        throw new Error("Gloria Assistance invalid response")
+      }
     }
     if (
       value.issues.some(
@@ -680,12 +700,27 @@ export class GloriaAssistanceClient {
 
     try {
       const data = await this.readJson(response)
-      const result = validateGloriaAssistanceResponse(
-        data,
-        request.operationType,
-        request.financialConcepts.map((concept) => concept.financialConceptId),
-        expectedIncomeMode
+      const requestedConceptIds = request.financialConcepts.map(
+        (concept) => concept.financialConceptId
       )
+      let result: GloriaAssistanceResponse
+      if (request.operationType === "INCOME") {
+        if (expectedIncomeMode === undefined) {
+          throw new Error("Gloria Assistance income modality is required")
+        }
+        result = validateGloriaAssistanceResponse(
+          data,
+          "INCOME",
+          requestedConceptIds,
+          expectedIncomeMode
+        )
+      } else {
+        result = validateGloriaAssistanceResponse(
+          data,
+          request.operationType,
+          requestedConceptIds
+        )
+      }
       this.logger.info("gloria_assistance.request_completed", {
         requestId: request.requestId,
         correlationId: request.correlationId,

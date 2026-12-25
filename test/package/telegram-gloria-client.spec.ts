@@ -3,6 +3,7 @@ import { GCPAuthService } from "@/package/gcp/infrastructure/GCPAuth.service"
 import {
   GloriaAssistanceClient,
   GloriaAssistanceError,
+  validateGloriaAssistanceResponse,
   type GloriaAssistanceClientOptions,
   type GloriaAssistanceRequest,
 } from "@/package/chatbot/services/GloriaAssistance.client"
@@ -251,6 +252,16 @@ describe("GloriaAssistanceClient", () => {
     })
   })
 
+  it("requires an explicit INCOME modality when validating a response", () => {
+    expect(() =>
+      Reflect.apply(validateGloriaAssistanceResponse, undefined, [
+        incomeCashResponse(),
+        "INCOME",
+        undefined,
+      ])
+    ).toThrow("income modality is required")
+  })
+
   it("accepts INCOME MATCHED, UNDEFINED and ERROR classifications", async () => {
     for (const status of ["MATCHED", "UNDEFINED", "ERROR"] as const) {
       fetchMock.mockResolvedValueOnce(
@@ -286,8 +297,13 @@ describe("GloriaAssistanceClient", () => {
         field: "/income/date",
       },
       {
+        status: "INCOMPLETE",
+        income: null,
+        field: "",
+      },
+      {
         status: "REVIEW_REQUIRED",
-        income: { date: "2026-12-22", amount: null },
+        income: { date: "2026-12-22", amount: "150.00" },
         field: "/income/amount",
       },
     ] as const
@@ -322,6 +338,56 @@ describe("GloriaAssistanceClient", () => {
         status: testCase.status,
         operationType: "INCOME",
       })
+    }
+  })
+
+  it("rejects incoherent non-VALID bank INCOME states", async () => {
+    const cases = [
+      {
+        status: "REVIEW_REQUIRED",
+        income: { date: null, amount: "150.00" },
+      },
+      {
+        status: "REVIEW_REQUIRED",
+        income: { date: "2026-12-22", amount: null },
+      },
+      {
+        status: "REVIEW_REQUIRED",
+        income: { date: "2026-12-22", amount: "0" },
+      },
+      {
+        status: "INCOMPLETE",
+        income: { date: "2026-12-22", amount: "150.00" },
+      },
+    ] as const
+
+    for (const testCase of cases) {
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify(
+            incomeBankResponse({
+              status: testCase.status,
+              income: testCase.income,
+              financialConcept: {
+                financialConceptId: null,
+                status: "NOT_EVALUATED",
+              },
+              issues: [
+                {
+                  code: "DOCUMENT_ISSUE",
+                  field: "/income/amount",
+                  message: "Document issue",
+                },
+              ],
+            })
+          ),
+          { status: 200 }
+        )
+      )
+
+      await expect(
+        new GloriaAssistanceClient(options()).generate(incomeBankRequest)
+      ).rejects.toMatchObject({ category: "invalid_success_response" })
     }
   })
 
