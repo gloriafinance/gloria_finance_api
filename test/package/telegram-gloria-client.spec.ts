@@ -66,6 +66,54 @@ const expenseResponse = (
   ...overrides,
 })
 
+const incomeCashRequest: GloriaAssistanceRequest = {
+  ...request,
+  operationType: "INCOME",
+  description: "Oferta do culto de domingo",
+  financialConcepts: [
+    { financialConceptId: "income-concept-1", name: "Ofertas de culto" },
+  ],
+  images: [],
+}
+
+const incomeBankRequest: GloriaAssistanceRequest = {
+  ...incomeCashRequest,
+  description: "Diezmo de un visitante",
+  financialConcepts: [
+    { financialConceptId: "income-concept-2", name: "Diezmos" },
+  ],
+  images: ["BANK-RECEIPT-BASE64"],
+}
+
+const incomeCashResponse = (
+  overrides: Record<string, unknown> = {}
+): Record<string, unknown> => ({
+  requestId: "income-cash-response-1",
+  operationType: "INCOME",
+  status: "VALID",
+  financialConcept: {
+    financialConceptId: "income-concept-1",
+    status: "MATCHED",
+  },
+  issues: [],
+  ...overrides,
+})
+
+const incomeBankResponse = (
+  overrides: Record<string, unknown> = {}
+): Record<string, unknown> => ({
+  requestId: "income-bank-response-1",
+  operationType: "INCOME",
+  status: "VALID",
+  income: { date: "2026-12-22", amount: "150.00" },
+  financialConcept: {
+    financialConceptId: "income-concept-2",
+    status: "MATCHED",
+  },
+  issues: [],
+  ...overrides,
+})
+
 const options = (
   overrides: Partial<GloriaAssistanceClientOptions> = {}
 ): GloriaAssistanceClientOptions => ({
@@ -146,6 +194,230 @@ describe("GloriaAssistanceClient", () => {
       financialConcepts: expenseRequest.financialConcepts,
       images: ["BASE64"],
     })
+  })
+
+  it("sends CASH INCOME without amount, date, currency or images", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(incomeCashResponse()), { status: 200 })
+    )
+
+    const result = await new GloriaAssistanceClient(options()).generate(
+      incomeCashRequest
+    )
+
+    expect(result).toMatchObject({
+      requestId: "income-cash-response-1",
+      operationType: "INCOME",
+      status: "VALID",
+    })
+    expect(result).not.toHaveProperty("income")
+    const [, init] = fetchMock.mock.calls[0]!
+    expect(JSON.parse(String(init!.body))).toEqual({
+      operationType: "INCOME",
+      provider: "deepseek",
+      model: "deepseek-flash",
+      reasoningEffort: "high",
+      lang: "pt-BR",
+      country: "BR",
+      description: incomeCashRequest.description,
+      financialConcepts: incomeCashRequest.financialConcepts,
+      images: [],
+    })
+  })
+
+  it("sends bank INCOME with exactly one image and only date/amount in income", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(incomeBankResponse()), { status: 200 })
+    )
+
+    await expect(
+      new GloriaAssistanceClient(options()).generate(incomeBankRequest)
+    ).resolves.toMatchObject({
+      operationType: "INCOME",
+      income: { date: "2026-12-22", amount: "150.00" },
+    })
+
+    const [, init] = fetchMock.mock.calls[0]!
+    expect(JSON.parse(String(init!.body))).toEqual({
+      operationType: "INCOME",
+      provider: "deepseek",
+      model: "deepseek-flash",
+      reasoningEffort: "high",
+      lang: "pt-BR",
+      country: "BR",
+      description: incomeBankRequest.description,
+      financialConcepts: incomeBankRequest.financialConcepts,
+      images: ["BANK-RECEIPT-BASE64"],
+    })
+  })
+
+  it("accepts INCOME MATCHED, UNDEFINED and ERROR classifications", async () => {
+    for (const status of ["MATCHED", "UNDEFINED", "ERROR"] as const) {
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify(
+            incomeBankResponse({
+              financialConcept:
+                status === "MATCHED"
+                  ? { financialConceptId: "income-concept-2", status }
+                  : { financialConceptId: null, status },
+            })
+          ),
+          { status: 200 }
+        )
+      )
+
+      await expect(
+        new GloriaAssistanceClient(options()).generate(incomeBankRequest)
+      ).resolves.toMatchObject({ status: "VALID", operationType: "INCOME" })
+    }
+  })
+
+  it("accepts the documented non-VALID bank INCOME states", async () => {
+    const cases = [
+      {
+        status: "INVALID",
+        income: null,
+        field: "",
+      },
+      {
+        status: "INCOMPLETE",
+        income: { date: null, amount: "150.00" },
+        field: "/income/date",
+      },
+      {
+        status: "REVIEW_REQUIRED",
+        income: { date: "2026-12-22", amount: null },
+        field: "/income/amount",
+      },
+    ] as const
+
+    for (const testCase of cases) {
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify(
+            incomeBankResponse({
+              status: testCase.status,
+              income: testCase.income,
+              financialConcept: {
+                financialConceptId: null,
+                status: "NOT_EVALUATED",
+              },
+              issues: [
+                {
+                  code: "DOCUMENT_ISSUE",
+                  field: testCase.field,
+                  message: "Document issue",
+                },
+              ],
+            })
+          ),
+          { status: 200 }
+        )
+      )
+
+      await expect(
+        new GloriaAssistanceClient(options()).generate(incomeBankRequest)
+      ).resolves.toMatchObject({
+        status: testCase.status,
+        operationType: "INCOME",
+      })
+    }
+  })
+
+  it("rejects an INCOME modality mismatch, invalid document state or currency", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify(
+          incomeBankResponse({
+            operationType: "EXPENSE",
+          })
+        ),
+        { status: 200 }
+      )
+    )
+    await expect(
+      new GloriaAssistanceClient(options()).generate(incomeBankRequest)
+    ).rejects.toMatchObject({ category: "invalid_success_response" })
+
+    const cashWithIncome = incomeCashResponse({ income: null })
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(cashWithIncome), { status: 200 })
+    )
+    await expect(
+      new GloriaAssistanceClient(options()).generate(incomeCashRequest)
+    ).rejects.toMatchObject({ category: "invalid_success_response" })
+
+    const { income: _income, ...bankWithoutIncome } = incomeBankResponse()
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(bankWithoutIncome), { status: 200 })
+    )
+    await expect(
+      new GloriaAssistanceClient(options()).generate(incomeBankRequest)
+    ).rejects.toMatchObject({ category: "invalid_success_response" })
+
+    for (const body of [
+      incomeBankResponse({ income: null }),
+      incomeBankResponse({
+        status: "INCOMPLETE",
+        financialConcept: {
+          financialConceptId: null,
+          status: "NOT_EVALUATED",
+        },
+        issues: [],
+      }),
+      incomeBankResponse({
+        status: "INVALID",
+        financialConcept: {
+          financialConceptId: null,
+          status: "NOT_EVALUATED",
+        },
+        income: { date: "2026-12-22", amount: "150.00" },
+        issues: [
+          { code: "DOCUMENT_ISSUE", field: "", message: "Document issue" },
+        ],
+      }),
+      incomeBankResponse({
+        income: { date: "2026-12-22", amount: "150.00", currency: "BRL" },
+      }),
+    ]) {
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify(body), { status: 200 })
+      )
+      await expect(
+        new GloriaAssistanceClient(options()).generate(incomeBankRequest)
+      ).rejects.toMatchObject({ category: "invalid_success_response" })
+    }
+  })
+
+  it("rejects an INCOME concept that was not sent in the catalog", async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify(
+          incomeBankResponse({
+            financialConcept: {
+              financialConceptId: "income-concept-not-sent",
+              status: "MATCHED",
+            },
+          })
+        ),
+        { status: 200 }
+      )
+    )
+
+    await expect(
+      new GloriaAssistanceClient(options()).generate(incomeBankRequest)
+    ).rejects.toMatchObject({ category: "invalid_success_response" })
+  })
+
+  it("rejects an INCOME request with more than one image before authentication", async () => {
+    const invalidRequest = { ...incomeBankRequest, images: ["A", "B"] }
+
+    await expect(
+      new GloriaAssistanceClient(options()).generate(invalidRequest)
+    ).rejects.toThrow("zero or one image")
+    expect(getInstance).not.toHaveBeenCalled()
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it("requests the identity token for the configured endpoint", async () => {

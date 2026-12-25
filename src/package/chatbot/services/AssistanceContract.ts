@@ -77,7 +77,12 @@ export function isAssistanceErrorResponse(
   )
 }
 
-export type AssistanceOperationType = "PURCHASE" | "EXPENSE"
+export type AssistanceOperationType = "PURCHASE" | "EXPENSE" | "INCOME"
+
+export type AssistanceIncomeMode = "CASH" | "BANK"
+
+/** INCOME accepts zero images for CASH or one image for bank/online. */
+export const MAX_INCOME_ATTACHMENTS = 1
 
 /** Upper bound agreed with Gloria Assistance for one extraction request. */
 export const MAX_FINANCIAL_CONCEPTS = 200
@@ -85,15 +90,23 @@ export const MAX_FINANCIAL_CONCEPTS = 200
 export function isAssistanceOperation(
   value: unknown
 ): value is AssistanceOperationType {
-  return value === "PURCHASE" || value === "EXPENSE"
+  return value === "PURCHASE" || value === "EXPENSE" || value === "INCOME"
 }
 
 export function maxAssistanceImages(
   operationType: AssistanceOperationType
 ): number {
-  return operationType === "EXPENSE"
-    ? MAX_EXPENSE_ATTACHMENTS
-    : MAX_PURCHASE_ATTACHMENTS
+  if (operationType === "EXPENSE") return MAX_EXPENSE_ATTACHMENTS
+  if (operationType === "INCOME") return MAX_INCOME_ATTACHMENTS
+  return MAX_PURCHASE_ATTACHMENTS
+}
+
+export function incomeModeFromImages(
+  images: readonly unknown[]
+): AssistanceIncomeMode | undefined {
+  if (images.length === 0) return "CASH"
+  if (images.length === 1) return "BANK"
+  return undefined
 }
 
 export function toAssistanceCountry(
