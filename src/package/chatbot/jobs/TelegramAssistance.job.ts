@@ -311,6 +311,16 @@ export class TelegramAssistanceJob implements IJob {
       await this.notifyImmediate(session, text.notAvailable)
       return
     }
+    // INCOME is supported by the Assistance client contract, but its Telegram
+    // conversation and financial registration remain out of this task's scope.
+    if (session.action === "INCOME") {
+      this.logger.warn("telegram.assistance.rejected", {
+        ...context,
+        reason: "action_unavailable",
+      })
+      await this.notifyImmediate(session, text.notAvailable)
+      return
+    }
 
     const manualContinuationType = this.manualContinuationType(session.jobId)
     if (manualContinuationType && manualContinuationType !== session.action) {
@@ -1056,10 +1066,17 @@ export class TelegramAssistanceJob implements IJob {
     result: unknown,
     operationType: "PURCHASE" | "EXPENSE",
     financialConceptIds?: readonly string[]
-  ): GloriaAssistanceResponse {
+  ): GloriaAssistancePurchaseResponse | GloriaAssistanceExpenseResponse {
+    if (operationType === "PURCHASE") {
+      return validateGloriaAssistanceResponse(
+        result,
+        "PURCHASE",
+        financialConceptIds
+      )
+    }
     return validateGloriaAssistanceResponse(
       result,
-      operationType,
+      "EXPENSE",
       financialConceptIds
     )
   }
@@ -1327,7 +1344,7 @@ export class TelegramAssistanceJob implements IJob {
         assistanceResponse: result,
       }
     }
-    if (session.action !== "EXPENSE") {
+    if (result.operationType !== "EXPENSE" || session.action !== "EXPENSE") {
       throw new TelegramAssistanceProcessingError(
         "Expense response does not match session action"
       )
@@ -1348,6 +1365,11 @@ export class TelegramAssistanceJob implements IJob {
       description?: string
     }[]
   ): string {
+    if (result.operationType === "INCOME") {
+      throw new TelegramAssistanceProcessingError(
+        "Income responses are not available in Telegram"
+      )
+    }
     const concept = result.financialConcept
     const name = concept?.financialConceptId
       ? financialConcepts.find(
@@ -1365,6 +1387,11 @@ export class TelegramAssistanceJob implements IJob {
     result: GloriaAssistanceResponse,
     text: ReturnType<typeof telegramFlowText>
   ): string {
+    if (result.operationType === "INCOME") {
+      throw new TelegramAssistanceProcessingError(
+        "Income responses are not available in Telegram"
+      )
+    }
     let message = telegramManualConceptSelectionMessage(session.lang, result)
     if (result.operationType === "PURCHASE" && !result.purchase?.items.length) {
       message += "\n" + text.empty
