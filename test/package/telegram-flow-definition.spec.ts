@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test"
 import {
-  appendAttachment,
+  canAppendAttachment,
   currentStep,
   isActionAvailable,
   isComplete,
@@ -48,8 +48,8 @@ describe("Telegram flow definition", () => {
     expect(TELEGRAM_FLOWS.EXPENSE).toBeDefined()
   })
 
-  it("asks for a description and no financial concept in every flow", () => {
-    for (const action of ["PURCHASE", "INCOME", "EXPENSE"] as const) {
+  it("asks for a description and no financial concept in purchase and expense", () => {
+    for (const action of ["PURCHASE", "EXPENSE"] as const) {
       const steps = TELEGRAM_FLOWS[action].map((step) => step.key)
       expect(steps).toContain("DESCRIPTION")
       expect(steps).not.toContain("FINANCIAL_CONCEPT")
@@ -57,11 +57,9 @@ describe("Telegram flow definition", () => {
     }
   })
 
-  it("defines the income and expense steps", () => {
+  it("defines the shared income entry and the expense steps", () => {
     expect(TELEGRAM_FLOWS.INCOME.map((step) => step.key)).toEqual([
       "AVAILABILITY_ACCOUNT",
-      "DESCRIPTION",
-      "ATTACHMENTS",
     ])
     expect(TELEGRAM_FLOWS.EXPENSE.map((step) => step.key)).toEqual([
       "COST_CENTER",
@@ -73,6 +71,7 @@ describe("Telegram flow definition", () => {
 
   it("requires the description for the income and expense flows", () => {
     const incomeBase = {
+      incomeMode: "BANK" as const,
       availabilityAccountId: "account-1",
       attachments: [attachment(1)],
     }
@@ -104,6 +103,45 @@ describe("Telegram flow definition", () => {
         })
       )
     ).toBe(true)
+  })
+
+  it("rejects incomplete or inconsistent income data", () => {
+    const base = {
+      availabilityAccountId: "account-1",
+      description: "Ofrenda del domingo",
+    }
+    const cash = {
+      ...base,
+      incomeMode: "CASH" as const,
+      receivedDate: "2026-12-24",
+      receivedAmount: "150.50",
+      attachments: [],
+    }
+    const bank = {
+      ...base,
+      incomeMode: "BANK" as const,
+      attachments: [attachment(1)],
+    }
+    for (const data of [
+      { ...cash, receivedDate: "2026-02-29" },
+      { ...cash, receivedDate: undefined },
+      { ...cash, receivedAmount: undefined },
+      { ...cash, receivedAmount: "0.00" },
+      { ...cash, attachments: [attachment(1)] },
+      { ...bank, attachments: [] },
+      { ...bank, attachments: [attachment(1), attachment(2)] },
+      {
+        ...bank,
+        attachments: [{ ...attachment(1), mimeType: "application/pdf" }],
+      },
+      { ...bank, incomeMode: undefined },
+      { ...bank, receivedAmount: "2.00" },
+      { ...bank, receivedDate: "2026-12-24" },
+    ]) {
+      expect(isComplete(session({ action: "INCOME", data }))).toBe(false)
+    }
+    expect(isComplete(session({ action: "INCOME", data: cash }))).toBe(true)
+    expect(isComplete(session({ action: "INCOME", data: bank }))).toBe(true)
   })
 
   it("requires cost center, account, description and at least one attachment", () => {
@@ -171,7 +209,7 @@ describe("Telegram flow definition", () => {
   it("accepts only JPEG and PNG attachments", () => {
     const pdf = session({ attachmentAfterMessageId: 0 })
     expect(
-      appendAttachment(pdf, {
+      canAppendAttachment(pdf, {
         fileId: "pdf",
         mimeType: "application/pdf",
         messageId: 1,
@@ -179,31 +217,30 @@ describe("Telegram flow definition", () => {
     ).toBe(false)
     expect(pdf.data.attachments).toHaveLength(0)
 
-    expect(appendAttachment(pdf, attachment(1))).toBe(true)
-    expect(pdf.data.attachments).toHaveLength(1)
+    expect(canAppendAttachment(pdf, attachment(1))).toBe(true)
   })
 
   it("enforces the per-file size, count and accumulated size", () => {
     const oversized = session({ attachmentAfterMessageId: 0 })
     expect(
-      appendAttachment(oversized, attachment(1, MAX_ATTACHMENT_BYTES + 1))
+      canAppendAttachment(oversized, attachment(1, MAX_ATTACHMENT_BYTES + 1))
     ).toBe(false)
 
     const accumulated = session({ attachmentAfterMessageId: 0 })
     const quarter = MAX_TOTAL_ATTACHMENT_BYTES / 4
     for (let index = 1; index <= 4; index++) {
-      expect(appendAttachment(accumulated, attachment(index, quarter))).toBe(
-        true
-      )
+      const file = attachment(index, quarter)
+      expect(canAppendAttachment(accumulated, file)).toBe(true)
+      accumulated.data.attachments.push(file)
     }
-    expect(appendAttachment(accumulated, attachment(5, quarter))).toBe(false)
+    expect(canAppendAttachment(accumulated, attachment(5, quarter))).toBe(false)
     expect(accumulated.data.attachments).toHaveLength(4)
 
     const full = session({ attachmentAfterMessageId: 0 })
-    for (let index = 1; index <= 11; index++) {
-      appendAttachment(full, attachment(index))
-    }
-    expect(full.data.attachments).toHaveLength(10)
+    full.data.attachments = Array.from({ length: 10 }, (_, index) =>
+      attachment(index + 1)
+    )
+    expect(canAppendAttachment(full, attachment(11))).toBe(false)
   })
 
   it("allows exactly one attachment for EXPENSE", () => {
@@ -218,15 +255,18 @@ describe("Telegram flow definition", () => {
       },
     })
 
-    expect(appendAttachment(expense, attachment(1))).toBe(true)
-    expect(appendAttachment(expense, attachment(2))).toBe(false)
+    expect(canAppendAttachment(expense, attachment(1))).toBe(true)
+    expense.data.attachments.push(attachment(1))
+    expect(canAppendAttachment(expense, attachment(2))).toBe(false)
     expect(expense.data.attachments).toHaveLength(1)
     expect(isComplete(expense)).toBe(true)
   })
 
   it("ignores attachments sent before the current step", () => {
     const sessionAtAttachments = session({ attachmentAfterMessageId: 10 })
-    expect(appendAttachment(sessionAtAttachments, attachment(10))).toBe(false)
-    expect(appendAttachment(sessionAtAttachments, attachment(11))).toBe(true)
+    expect(canAppendAttachment(sessionAtAttachments, attachment(10))).toBe(
+      false
+    )
+    expect(canAppendAttachment(sessionAtAttachments, attachment(11))).toBe(true)
   })
 })

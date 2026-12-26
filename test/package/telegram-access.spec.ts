@@ -121,6 +121,9 @@ describe("TelegramAccessService", () => {
       authorization(["financial_records:create"])
     )
 
+    await expect(financialRecordsService.can(actor, "INCOME")).resolves.toBe(
+      true
+    )
     await expect(financialRecordsService.can(actor, "EXPENSE")).resolves.toBe(
       true
     )

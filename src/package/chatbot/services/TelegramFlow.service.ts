@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto"
 import { Logger } from "@/Shared/adapter"
 import {
+  parseIncomeAmount,
+  parseIncomeDate,
+} from "../types/TelegramIncomeValues"
+import {
   getTelegramReplyCatalog,
   resolveTelegramMenuAction,
 } from "../localization/TelegramLinkReply.localization"
@@ -9,7 +13,7 @@ import {
   telegramManualConceptSelectionMessage,
 } from "../localization/TelegramFlow.localization"
 import {
-  appendAttachment,
+  canAppendAttachment,
   currentStepDefinition,
   isActionAvailable,
   isComplete,
@@ -33,6 +37,7 @@ import {
 import type { TelegramChatBotService, InlineKeyboard } from "./ChatBot.service"
 import { logErrorMessage, telegramLogContext } from "./TelegramLogContext"
 import { TelegramFlowRenderer } from "./TelegramFlowRenderer"
+import { validateTelegramIncomeReceipt } from "./TelegramReceiptStorage"
 import type { TelegramAccess } from "./TelegramAccess.service"
 import type { TelegramLanguage } from "./TelegramLanguage.service"
 import type {
@@ -51,7 +56,11 @@ import type { TelegramPendingOperation } from "../types/TelegramPendingOperation
 
 export type TelegramFlowBot = Pick<
   TelegramChatBotService,
-  "sendMainMenu" | "sendTelegramMessage" | "sendOptions" | "answerCallbackQuery"
+  | "sendMainMenu"
+  | "sendTelegramMessage"
+  | "sendOptions"
+  | "answerCallbackQuery"
+  | "downloadFile"
 > & {
   editMessageReplyMarkup?: (
     chatId: string,
@@ -142,15 +151,24 @@ export class TelegramFlowService {
       // The linked user language (member settings, then church) is the source
       // of truth. It is resolved on every update so a language change or a
       // stale session never keeps the conversation in the wrong language.
-      const { lang, country } = (await this.language.resolve({
+      const locale = await this.language.resolve({
         churchId: actor.churchId,
         memberId: actor.memberId,
-      })) ?? { lang: event.lang, country: "BR" }
+      })
+      const { lang, country } = locale ?? { lang: event.lang, country: "BR" }
 
       if (session && session.lang !== lang) session.lang = lang
       if (session && session.country !== country) session.country = country
 
-      await this.handle(transaction, session, event, actor, lang, country)
+      await this.handle(
+        transaction,
+        session,
+        event,
+        actor,
+        lang,
+        country,
+        locale?.timezone
+      )
     })
   }
 
@@ -160,7 +178,8 @@ export class TelegramFlowService {
     event: TelegramEvent,
     actor: TelegramActor,
     lang: string,
-    country: string
+    country: string,
+    timezone?: string
   ): Promise<void> {
     const text = telegramFlowText(lang)
     const menu = (message: string) =>
@@ -198,7 +217,15 @@ export class TelegramFlowService {
       return
     }
     if (!session) {
-      await this.startSession(transaction, event, actor, lang, country, menu)
+      await this.startSession(
+        transaction,
+        event,
+        actor,
+        lang,
+        country,
+        menu,
+        timezone
+      )
       return
     }
     if (command === "cancel") {
@@ -210,12 +237,32 @@ export class TelegramFlowService {
       await menu(text.cancelled)
       return
     }
+    if (
+      session.action === "INCOME" &&
+      (!timezone || !toAssistanceCountry(country))
+    ) {
+      await transaction.clear()
+      await menu(text.unsupportedRegion)
+      return
+    }
     if (session.ready) {
+      if (session.action === "INCOME" && event.callback) {
+        if (parseCallback(session, event.callback.data) === "cancel") {
+          await transaction.clear()
+          await menu(text.cancelled)
+        }
+        return
+      }
+      if (
+        session.action === "INCOME" &&
+        event.text?.trim() !== session.data.description
+      )
+        return
       await this.finalize(session, transaction)
       return
     }
 
-    await this.advance(session, event, transaction, text)
+    await this.advance(session, event, transaction, text, timezone)
   }
 
   private async startSession(
@@ -224,7 +271,8 @@ export class TelegramFlowService {
     actor: TelegramActor,
     lang: string,
     country: string,
-    menu: (message: string) => Promise<void>
+    menu: (message: string) => Promise<void>,
+    timezone?: string
   ): Promise<void> {
     if (event.callback) {
       this.logger.debug("telegram.flow.callback_expired", {
@@ -259,7 +307,10 @@ export class TelegramFlowService {
       await menu(text.notAvailable)
       return
     }
-    if (isAssistanceOperation(action) && !toAssistanceCountry(country)) {
+    if (
+      (isAssistanceOperation(action) && !toAssistanceCountry(country)) ||
+      (action === "INCOME" && !timezone)
+    ) {
       this.logger.warn("telegram.flow.rejected", {
         chatId: actor.chatId,
         action,
@@ -293,12 +344,56 @@ export class TelegramFlowService {
     session: TelegramSession,
     event: TelegramEvent,
     transaction: TelegramSessionTransaction,
-    text: FlowText
+    text: FlowText,
+    timezone?: string
   ): Promise<void> {
     const step = currentStepDefinition(session)
 
     if (event.callback) {
-      await this.handleCallback(session, event, transaction, text)
+      await this.handleCallback(session, event, transaction, text, timezone)
+      return
+    }
+    if (
+      session.action === "INCOME" &&
+      event.attachment &&
+      step.kind !== "attachments"
+    ) {
+      const received = session.data.attachments[0]
+      if (received?.messageId !== event.attachment.messageId) {
+        await this.bot.sendTelegramMessage(
+          session.chatId,
+          session.data.incomeMode === "CASH"
+            ? text.incomeCashAttachment
+            : text.invalid
+        )
+      }
+      await this.renderer.render(session)
+      return
+    }
+    if (step.kind === "incomeAmount" && event.text !== undefined) {
+      const amount = parseIncomeAmount(event.text, session.lang)
+      if (amount) {
+        session.data.receivedAmount = amount
+        await this.enterNextStep(session, event.messageId)
+        await transaction.save(session)
+      } else {
+        await this.bot.sendTelegramMessage(
+          session.chatId,
+          text.incomeAmountInvalid
+        )
+      }
+      await this.renderer.render(session)
+      return
+    }
+    if (step.kind === "incomeDate" && timezone && event.text !== undefined) {
+      await this.handleIncomeDate(
+        session,
+        event,
+        transaction,
+        text,
+        timezone,
+        event.text
+      )
       return
     }
     if (step.kind === "text" && event.text) {
@@ -322,7 +417,8 @@ export class TelegramFlowService {
     session: TelegramSession,
     event: TelegramEvent,
     transaction: TelegramSessionTransaction,
-    text: FlowText
+    text: FlowText,
+    timezone?: string
   ): Promise<void> {
     const value = parseCallback(session, event.callback?.data)
     if (!value) {
@@ -348,8 +444,24 @@ export class TelegramFlowService {
     }
 
     const step = currentStepDefinition(session)
+    if (step.kind === "incomeDateChoice" && timezone) {
+      if (value === "today") {
+        await this.handleIncomeDate(session, event, transaction, text, timezone)
+        return
+      }
+      if (value === "other-date") {
+        await this.enterNextStep(session, event.messageId)
+        await transaction.save(session)
+      }
+      await this.renderer.render(session)
+      return
+    }
     if (step.kind === "attachments") {
-      if (value === "finish" && isComplete(session)) {
+      if (
+        session.action !== "INCOME" &&
+        value === "finish" &&
+        isComplete(session)
+      ) {
         this.logger.info("telegram.flow.finish_requested", {
           ...telegramLogContext(session),
           attachments: session.data.attachments.length,
@@ -426,7 +538,13 @@ export class TelegramFlowService {
       session.action,
       step.key
     )
-    if (!active.some((item) => item.id === option.id)) {
+    const selected = active.find((item) => item.id === option.id)
+    if (
+      !selected ||
+      (session.action === "INCOME" &&
+        selected.incomeMode !== "CASH" &&
+        selected.incomeMode !== "BANK")
+    ) {
       this.logger.warn("telegram.flow.catalog_refreshed", {
         ...telegramLogContext(session),
         step: step.key,
@@ -436,11 +554,19 @@ export class TelegramFlowService {
       session.page = 0
       session.revision++
       await transaction.save(session)
+      if (session.action === "INCOME") {
+        await this.bot.sendTelegramMessage(
+          session.chatId,
+          telegramFlowText(session.lang).rejected
+        )
+      }
       await this.renderer.render(session)
       return
     }
 
-    writeStepValue(session, step, option.id)
+    if (session.action === "INCOME")
+      session.data.incomeMode = selected.incomeMode
+    writeStepValue(session, step, selected.id)
     await this.enterNextStep(session, event.messageId)
     await transaction.save(session)
     this.logger.debug("telegram.flow.step_completed", {
@@ -482,13 +608,23 @@ export class TelegramFlowService {
       })
       await this.bot.sendTelegramMessage(
         session.chatId,
-        text.descriptionInvalid
+        session.action === "INCOME"
+          ? text.incomeDescriptionInvalid
+          : text.descriptionInvalid
       )
       await this.renderer.render(session)
       return
     }
 
     writeStepValue(session, step, description)
+    if (session.action === "INCOME") {
+      if (!isComplete(session))
+        throw new Error("Telegram session is incomplete")
+      session.ready = true
+      await transaction.save(session)
+      await this.finalize(session, transaction)
+      return
+    }
     await this.enterNextStep(session, event.messageId)
     await transaction.save(session)
     this.logger.debug("telegram.flow.step_completed", {
@@ -510,7 +646,30 @@ export class TelegramFlowService {
     const duplicate = session.data.attachments.some(
       (file) => file.messageId === event.messageId
     )
-    if (appendAttachment(session, attachment)) {
+    if (canAppendAttachment(session, attachment)) {
+      if (session.action === "INCOME") {
+        try {
+          const { data } = await this.bot.downloadFile(attachment)
+          await validateTelegramIncomeReceipt(
+            Buffer.from(data, "base64"),
+            attachment.mimeType
+          )
+        } catch (error) {
+          this.logger.warn("telegram.flow.receipt_rejected", {
+            ...telegramLogContext(session),
+            error: logErrorMessage(error),
+          })
+          await this.bot.sendTelegramMessage(session.chatId, text.invalid)
+          await this.renderer.render(session)
+          return
+        }
+      }
+      session.data.attachments.push(attachment)
+      if (session.action === "INCOME") {
+        await this.enterNextStep(session, event.messageId)
+      } else {
+        session.revision++
+      }
       await transaction.save(session)
       this.logger.debug("telegram.flow.attachment_added", {
         ...telegramLogContext(session),
@@ -527,6 +686,49 @@ export class TelegramFlowService {
         count: session.data.attachments.length,
       })
       await this.bot.sendTelegramMessage(session.chatId, text.invalid)
+    }
+    await this.renderer.render(session)
+  }
+
+  private async handleIncomeDate(
+    session: TelegramSession,
+    event: TelegramEvent,
+    transaction: TelegramSessionTransaction,
+    text: FlowText,
+    timezone: string,
+    input?: string
+  ): Promise<void> {
+    let today: string
+    try {
+      today = new Intl.DateTimeFormat("sv-SE", {
+        timeZone: timezone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date())
+    } catch (error) {
+      this.logger.warn("telegram.flow.income_timezone_invalid", {
+        ...telegramLogContext(session),
+        timezone,
+        error: logErrorMessage(error),
+      })
+      await this.bot.sendTelegramMessage(
+        session.chatId,
+        text.incomeTimezoneInvalid
+      )
+      await this.renderer.render(session)
+      return
+    }
+    const date =
+      input === undefined ? today : parseIncomeDate(input, session.lang)
+    if (!date || date > today) {
+      await this.bot.sendTelegramMessage(session.chatId, text.incomeDateInvalid)
+    } else {
+      session.data.receivedDate = date
+      // A Today selection supplies the date without entering the manual step.
+      if (input === undefined) session.stepIndex++
+      await this.enterNextStep(session, event.messageId)
+      await transaction.save(session)
     }
     await this.renderer.render(session)
   }
@@ -575,7 +777,10 @@ export class TelegramFlowService {
     await this.bot.sendMainMenu({
       chatId: session.chatId,
       lang: session.lang,
-      message: telegramFlowText(session.lang).queued,
+      message:
+        session.action === "INCOME"
+          ? telegramFlowText(session.lang).incomeComplete
+          : telegramFlowText(session.lang).queued,
     })
   }
 

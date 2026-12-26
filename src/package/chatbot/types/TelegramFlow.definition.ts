@@ -1,10 +1,10 @@
+import { maxAssistanceImages } from "../services/AssistanceContract"
+import { isIncomeDate, parseIncomeAmount } from "./TelegramIncomeValues"
 import {
   ATTACHMENT_MIME_TYPES,
   DESCRIPTION_MAX_LENGTH,
   DESCRIPTION_MIN_LENGTH,
-  MAX_EXPENSE_ATTACHMENTS,
   MAX_ATTACHMENT_BYTES,
-  MAX_PURCHASE_ATTACHMENTS,
   MAX_TOTAL_ATTACHMENT_BYTES,
   TELEGRAM_AVAILABLE_ACTIONS,
   type CatalogStep,
@@ -37,7 +37,12 @@ export type AttachmentsStepDefinition = {
 }
 
 export type TelegramStepDefinition =
-  CatalogStepDefinition | TextStepDefinition | AttachmentsStepDefinition
+  | CatalogStepDefinition
+  | TextStepDefinition
+  | AttachmentsStepDefinition
+  | { key: "INCOME_AMOUNT"; kind: "incomeAmount" }
+  | { key: "INCOME_DATE_CHOICE"; kind: "incomeDateChoice" }
+  | { key: "INCOME_DATE"; kind: "incomeDate" }
 
 const catalog = (
   key: CatalogStep,
@@ -57,13 +62,6 @@ const attachments = (): AttachmentsStepDefinition => ({
   kind: "attachments",
 })
 
-/**
- * The conversation step order has a single owner: this table. Every action asks
- * for a short purpose description before the receipts; income and expense no
- * longer ask the user to pick a financial concept. Income keeps its definition
- * so it can be enabled without rewriting the engine, but only available
- * actions can be started or queued.
- */
 export const TELEGRAM_FLOWS: Record<
   TelegramAction,
   readonly TelegramStepDefinition[]
@@ -74,17 +72,35 @@ export const TELEGRAM_FLOWS: Record<
     description(),
     attachments(),
   ],
-  INCOME: [
-    catalog("AVAILABILITY_ACCOUNT", "availabilityAccountId"),
-    description(),
-    attachments(),
-  ],
+  INCOME: [catalog("AVAILABILITY_ACCOUNT", "availabilityAccountId")],
   EXPENSE: [
     catalog("COST_CENTER", "costCenterId"),
     catalog("AVAILABILITY_ACCOUNT", "availabilityAccountId"),
     description(),
     attachments(),
   ],
+}
+
+const INCOME_FLOWS: Record<"CASH" | "BANK", readonly TelegramStepDefinition[]> =
+  {
+    CASH: [
+      ...TELEGRAM_FLOWS.INCOME,
+      { key: "INCOME_AMOUNT", kind: "incomeAmount" },
+      { key: "INCOME_DATE_CHOICE", kind: "incomeDateChoice" },
+      { key: "INCOME_DATE", kind: "incomeDate" },
+      description(),
+    ],
+    BANK: [...TELEGRAM_FLOWS.INCOME, attachments(), description()],
+  }
+
+function flowSteps(
+  session: TelegramSession
+): readonly TelegramStepDefinition[] {
+  if (session.action === "INCOME") {
+    const mode = session.data.incomeMode
+    if (mode === "CASH" || mode === "BANK") return INCOME_FLOWS[mode]
+  }
+  return TELEGRAM_FLOWS[session.action]
 }
 
 export function isActionAvailable(action: TelegramAction): boolean {
@@ -94,7 +110,7 @@ export function isActionAvailable(action: TelegramAction): boolean {
 export function currentStepDefinition(
   session: TelegramSession
 ): TelegramStepDefinition {
-  const step = TELEGRAM_FLOWS[session.action]?.[session.stepIndex]
+  const step = flowSteps(session)[session.stepIndex]
   if (!step) throw new Error("Invalid Telegram conversation step")
   return step
 }
@@ -121,6 +137,14 @@ function isStepFilled(
   if (step.kind === "catalog") {
     return Boolean(session.data[step.field])
   }
+  if (step.kind === "incomeAmount") {
+    const amount = session.data.receivedAmount
+    return amount !== undefined && parseIncomeAmount(amount, "en") === amount
+  }
+  if (step.kind === "incomeDateChoice") return true
+  if (step.kind === "incomeDate") {
+    return isIncomeDate(session.data.receivedDate ?? "")
+  }
   const description = session.data[step.field]?.trim()
   return Boolean(
     description &&
@@ -130,15 +154,48 @@ function isStepFilled(
 }
 
 export function isComplete(session: TelegramSession): boolean {
-  const steps = TELEGRAM_FLOWS[session.action]
-  if (!steps) return false
-  if (session.data.attachments.length === 0) {
-    return false
+  const steps = flowSteps(session)
+  if (session.action === "INCOME") {
+    const { incomeMode, attachments, receivedAmount, receivedDate } =
+      session.data
+    if (incomeMode === "CASH") {
+      if (attachments.length !== 0) return false
+    } else if (incomeMode === "BANK") {
+      const [receipt] = attachments
+      if (
+        attachments.length !== 1 ||
+        !receipt ||
+        !isAllowedAttachment(receipt) ||
+        !isIncomeReceiptReference(receipt) ||
+        receivedAmount !== undefined ||
+        receivedDate !== undefined
+      )
+        return false
+    } else {
+      return false
+    }
   }
   return steps.every((step) => isStepFilled(session, step))
 }
 
-export function appendAttachment(
+function isAllowedAttachment(attachment: TelegramAttachment): boolean {
+  return (
+    ATTACHMENT_MIME_TYPES.includes(attachment.mimeType) &&
+    (attachment.fileSize ?? 0) <= MAX_ATTACHMENT_BYTES
+  )
+}
+
+function isIncomeReceiptReference(attachment: TelegramAttachment): boolean {
+  return (
+    Boolean(attachment.fileId.trim()) &&
+    Number.isSafeInteger(attachment.messageId) &&
+    attachment.messageId > 0 &&
+    (attachment.fileSize === undefined ||
+      (Number.isSafeInteger(attachment.fileSize) && attachment.fileSize > 0))
+  )
+}
+
+export function canAppendAttachment(
   session: TelegramSession,
   attachment: TelegramAttachment
 ): boolean {
@@ -146,25 +203,18 @@ export function appendAttachment(
     (total, file) => total + (file.fileSize ?? 0),
     0
   )
-  if (
-    !ATTACHMENT_MIME_TYPES.includes(attachment.mimeType) ||
-    (attachment.fileSize !== undefined &&
-      attachment.fileSize > MAX_ATTACHMENT_BYTES) ||
-    session.data.attachments.length >=
-      (session.action === "EXPENSE"
-        ? MAX_EXPENSE_ATTACHMENTS
-        : MAX_PURCHASE_ATTACHMENTS) ||
-    totalBytes + (attachment.fileSize ?? 0) > MAX_TOTAL_ATTACHMENT_BYTES ||
-    attachment.messageId <= (session.attachmentAfterMessageId ?? 0) ||
-    session.data.attachments.some(
+  return (
+    isAllowedAttachment(attachment) &&
+    session.data.attachments.length < maxAssistanceImages(session.action) &&
+    (session.action !== "INCOME" ||
+      (session.data.incomeMode === "BANK" &&
+        isIncomeReceiptReference(attachment))) &&
+    totalBytes + (attachment.fileSize ?? 0) <= MAX_TOTAL_ATTACHMENT_BYTES &&
+    attachment.messageId > (session.attachmentAfterMessageId ?? 0) &&
+    !session.data.attachments.some(
       (file) => file.messageId === attachment.messageId
     )
-  ) {
-    return false
-  }
-  session.data.attachments.push(attachment)
-  session.revision++
-  return true
+  )
 }
 
 export const callbackData = (session: TelegramSession, value: string) =>

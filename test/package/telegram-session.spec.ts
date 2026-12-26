@@ -111,6 +111,29 @@ describe("TelegramSessionService", () => {
     expect(loaded?.sessionId).toBe("session-1")
   })
 
+  it("round-trips INCOME session fields without converting the amount or date", async () => {
+    const { service } = build()
+    const income = session({
+      action: "INCOME",
+      stepIndex: 4,
+      revision: 4,
+      ready: true,
+      data: {
+        availabilityAccountId: "cash-1",
+        incomeMode: "CASH",
+        receivedAmount: "100.10",
+        receivedDate: "2026-12-24",
+        description: "Ofrenda del domingo",
+        attachments: [],
+      },
+    })
+
+    await service.run(actor, 1, (transaction) => transaction.save(income))
+    await service.run(actor, 2, async (transaction) => {
+      expect(await transaction.read()).toEqual(income)
+    })
+  })
+
   it("clears the stored session", async () => {
     const { redis, service } = build()
 

@@ -1325,26 +1325,33 @@ describe("TelegramAssistanceJob", () => {
     expect(f.messages.at(-1)).toBe(telegramFlowText("es").rejected)
   })
 
-  it("rejects a usage that is not available yet", async () => {
-    const f = fixture()
+  it.each([false, true])(
+    "blocks a complete INCOME job before Assistance even with availability override %s",
+    async (overrideAvailability) => {
+      const f = fixture(
+        overrideAvailability ? { actionAvailable: () => true } : {}
+      )
 
-    await f.job.handle(
-      session({
-        action: "INCOME",
-        stepIndex: 2,
-        data: {
-          availabilityAccountId: "account-1",
-          description: "Ofrenda del domingo",
-          attachments: [
-            { fileId: "file-1", mimeType: "image/jpeg", messageId: 5 },
-          ],
-        },
-      })
-    )
+      await f.job.handle(
+        session({
+          action: "INCOME",
+          stepIndex: 2,
+          data: {
+            incomeMode: "BANK",
+            availabilityAccountId: "account-1",
+            description: "Ofrenda del domingo",
+            attachments: [
+              { fileId: "file-1", mimeType: "image/jpeg", messageId: 5 },
+            ],
+          },
+        })
+      )
 
-    expect(f.generate).not.toHaveBeenCalled()
-    expect(f.messages.at(-1)).toBe(telegramFlowText("es").notAvailable)
-  })
+      expect(f.downloadFile).not.toHaveBeenCalled()
+      expect(f.generate).not.toHaveBeenCalled()
+      expect(f.messages.at(-1)).toBe(telegramFlowText("es").notAvailable)
+    }
+  )
 
   it("rejects a church outside the supported regions", async () => {
     const f = fixture()

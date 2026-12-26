@@ -1,4 +1,22 @@
-import { describe, it, expect } from "bun:test"
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  it,
+  expect,
+  setSystemTime,
+} from "bun:test"
+import {
+  AccountType,
+  AvailabilityAccount,
+  type IAvailabilityAccountRepository,
+} from "@/FinanceConfig/domain"
+import {
+  FinancialTools,
+  type TelegramFinancialCatalogs,
+} from "@/package/chatbot/services/chatbot/FinancialTools"
+import { dispatchTelegramAssistance } from "@/package/chatbot/services/TelegramFlow.factory"
+import type { InlineKeyboard } from "@/package/chatbot/services/ChatBot.service"
 import {
   TelegramFlowService,
   type TelegramFlowBot,
@@ -24,6 +42,12 @@ import {
 } from "@/package/chatbot/localization/TelegramLinkReply.localization"
 import { telegramFlowText } from "@/package/chatbot/localization/TelegramFlow.localization"
 
+import {
+  PNG_RECEIPT_BASE64,
+  JPEG_RECEIPT_BASE64,
+  PNG_WITH_ANIMATION_CONTROL_BASE64,
+} from "../fixtures/telegram-receipts"
+
 const actor: TelegramActor = {
   churchId: "church-1",
   userId: "user-1",
@@ -40,9 +64,12 @@ function fixture(
     country?: string
     initialSession?: TelegramSession
     actionAvailable?: (action: TelegramAction) => boolean
+    catalogs?: TelegramFinancialCatalogs
+    timezone?: string
+    onDispatch?: (session: TelegramSession) => Promise<void>
   } = {}
 ) {
-  const allowed = options.allowed ?? true
+  let allowed = options.allowed ?? true
   const linked = options.linked ?? true
   let resolvedLang = Object.hasOwn(options, "lang") ? options.lang : "pt-BR"
   let resolvedCountry = options.country ?? "BR"
@@ -56,6 +83,8 @@ function fixture(
   const menu: string[] = []
   const messages: string[] = []
   const prompts: string[] = []
+  const keyboards: InlineKeyboard[] = []
+  const downloaded: string[] = []
   const store: TelegramSessionStore = {
     async run(_actor, id, handler) {
       if (seen.has(id)) return
@@ -78,10 +107,26 @@ function fixture(
     async sendTelegramMessage(_chatId, message) {
       messages.push(message)
     },
-    async sendOptions(_chatId, text) {
+    async sendOptions(_chatId, text, keyboard) {
       prompts.push(text)
+      keyboards.push(keyboard)
     },
     async answerCallbackQuery() {},
+    async downloadFile(file) {
+      downloaded.push(file.fileId)
+      const dataById: Record<string, string> = {
+        corrupt: Buffer.from("not a PNG").toString("base64"),
+        animated: PNG_WITH_ANIMATION_CONTROL_BASE64,
+      }
+      return {
+        mimeType: file.mimeType,
+        data:
+          dataById[file.fileId] ??
+          (file.mimeType === "image/jpeg"
+            ? JPEG_RECEIPT_BASE64
+            : PNG_RECEIPT_BASE64),
+      }
+    },
   }
   const language = {
     resolve: async (subject: { churchId: string; memberId?: string }) => {
@@ -91,10 +136,14 @@ function fixture(
       })
       languageLookups++
       if (!resolvedLang) return undefined
-      return { lang: resolvedLang, country: resolvedCountry }
+      return {
+        lang: resolvedLang,
+        country: resolvedCountry,
+        timezone: options.timezone ?? "America/Sao_Paulo",
+      }
     },
   }
-  const catalogs = {
+  const catalogs = options.catalogs ?? {
     list: async (churchId: string, _action: TelegramAction, step: string) => {
       expect(churchId).toBe(actor.churchId)
       return [{ id: step + "-1", label: step }]
@@ -111,6 +160,7 @@ function fixture(
         catalogs,
         bot,
         async (value) => {
+          await options.onDispatch?.(value)
           dispatched.push(structuredClone(value))
         },
         async () => {},
@@ -127,6 +177,7 @@ function fixture(
         catalogs,
         bot,
         async (value) => {
+          await options.onDispatch?.(value)
           dispatched.push(structuredClone(value))
         },
         async () => {}
@@ -149,6 +200,9 @@ function fixture(
   return {
     send,
     click,
+    setAllowed(value: boolean) {
+      allowed = value
+    },
     setLang(value: string | undefined) {
       resolvedLang = value
     },
@@ -165,6 +219,8 @@ function fixture(
     menu,
     messages,
     prompts,
+    keyboards,
+    downloaded,
   }
 }
 
@@ -590,5 +646,411 @@ describe("Telegram financial conversation", () => {
         },
       })
     ).not.toThrow()
+  })
+})
+
+const incomeLabel = "💰 Registrar receita"
+
+function incomeAccount(type: AccountType) {
+  // Give every account a name that suggests a different modality than its type.
+  return AvailabilityAccount.create(
+    actor.churchId,
+    type === AccountType.CASH ? "Banco Central" : "Caixa",
+    true,
+    type,
+    "R$"
+  )
+}
+
+function incomeFixture(
+  type: AccountType,
+  options: Parameters<typeof fixture>[0] = {}
+) {
+  let account = incomeAccount(type)
+  const many = async (filter: { churchId: string; active: boolean }) => {
+    expect(filter).toEqual({ churchId: actor.churchId, active: true })
+    return account.getChurchId() === filter.churchId &&
+      account.toPrimitives().active === filter.active
+      ? [account]
+      : []
+  }
+  const f = fixture({
+    actionAvailable: (action) => action === "INCOME",
+    ...options,
+    catalogs: new FinancialTools(
+      {} as never,
+      { many } as unknown as IAvailabilityAccountRepository,
+      {} as never
+    ),
+  })
+  return {
+    ...f,
+    get session() {
+      return f.session
+    },
+    accountId: account.getAvailabilityAccountId(),
+    async selectAccount() {
+      await f.send({ text: incomeLabel })
+      await f.click("0")
+    },
+    changeAccount(
+      changes: Partial<ReturnType<AvailabilityAccount["toPrimitives"]>>
+    ) {
+      account = AvailabilityAccount.fromPrimitives({
+        ...account.toPrimitives(),
+        ...changes,
+      })
+    },
+  }
+}
+
+const receipt = {
+  fileId: "receipt-1",
+  mimeType: "image/png",
+  messageId: 50,
+  fileSize: 100,
+}
+
+describe("Telegram INCOME conversation", () => {
+  beforeEach(() => setSystemTime(new Date("2026-12-25T01:00:00Z")))
+  afterEach(() => setSystemTime())
+
+  it("collects CASH with Today using the church date across UTC midnight", async () => {
+    const f = incomeFixture(AccountType.CASH, {
+      timezone: "America/Sao_Paulo",
+    })
+    await f.send({ text: incomeLabel })
+    expect(f.prompts.at(-1)).toBe(telegramFlowText("pt-BR").incomeAccount)
+    const oldAccount = f.keyboards.at(-1)![0]![0]!.callback_data
+    await f.click("0")
+    expect(currentStep(f.session!)).toBe("INCOME_AMOUNT")
+    await f.send({ messageId: receipt.messageId, attachment: receipt })
+    expect(f.messages.at(-1)).toBe(
+      telegramFlowText("pt-BR").incomeCashAttachment
+    )
+    expect(f.session?.data.attachments).toEqual([])
+    expect(f.downloaded).toHaveLength(0)
+    await f.send({ text: "150,09", updateId: 501 })
+    expect(currentStep(f.session!)).toBe("INCOME_DATE_CHOICE")
+    const keyboard = f.keyboards.at(-1)!
+    expect(keyboard[0]?.map((button) => button.text)).toEqual([
+      "Hoje",
+      "Outra data",
+    ])
+    await f.send({ callback: { id: "stale", data: oldAccount } })
+    await f.send({ text: "150,09", updateId: 501 })
+    expect(currentStep(f.session!)).toBe("INCOME_DATE_CHOICE")
+    await f.send({
+      callback: { id: "today", data: keyboard[0]![0]!.callback_data },
+    })
+    expect(currentStep(f.session!)).toBe("DESCRIPTION")
+    await f.send({ text: "  Oferta do culto  ", updateId: 510 })
+    await f.send({ text: "  Oferta do culto  ", updateId: 510 })
+    expect(f.dispatched).toHaveLength(1)
+    expect(f.dispatched[0]?.data).toEqual({
+      incomeMode: "CASH",
+      availabilityAccountId: f.accountId,
+      receivedAmount: "150.09",
+      receivedDate: "2026-12-24",
+      description: "Oferta do culto",
+      attachments: [],
+    })
+    expect(f.session).toBeUndefined()
+    expect(f.menu.at(-1)).toBe(telegramFlowText("pt-BR").incomeComplete)
+  })
+
+  it("rejects Today without advancing when the church timezone is invalid", async () => {
+    const f = incomeFixture(AccountType.CASH, {
+      lang: "es",
+      timezone: "America/SaoPaulo",
+    })
+    await f.selectAccount()
+    await f.send({ text: "150,50" })
+
+    const today = f.keyboards.at(-1)![0]![0]!.callback_data
+    await expect(
+      f.send({ callback: { id: "invalid-timezone-today", data: today } })
+    ).resolves.toBeUndefined()
+
+    expect(f.session?.stepIndex).toBe(2)
+    expect(currentStep(f.session!)).toBe("INCOME_DATE_CHOICE")
+    expect(f.session?.data.receivedDate).toBeUndefined()
+    expect(f.dispatched).toHaveLength(0)
+    expect(f.messages.at(-1)).toBe(
+      telegramFlowText("es").incomeTimezoneInvalid
+    )
+  })
+
+  it("rejects a manual date without advancing when the church timezone is invalid", async () => {
+    const f = incomeFixture(AccountType.CASH, {
+      lang: "en",
+      timezone: "America/SaoPaulo",
+    })
+    await f.selectAccount()
+    await f.send({ text: "150.50" })
+    await f.click("other-date")
+
+    await expect(f.send({ text: "12/24/2026" })).resolves.toBeUndefined()
+
+    expect(currentStep(f.session!)).toBe("INCOME_DATE")
+    expect(f.session?.data.receivedDate).toBeUndefined()
+    expect(f.dispatched).toHaveLength(0)
+    expect(f.messages.at(-1)).toBe(
+      telegramFlowText("en").incomeTimezoneInvalid
+    )
+  })
+
+  it.each([
+    ["es", "0050,1", "29/02/2024", "31/02/2024"],
+    ["en", "50.10", "02/29/2024", "02/31/2024"],
+  ])(
+    "collects a strict manual date and amount in %s",
+    async (lang, amount, date, invalidDate) => {
+      const text = telegramFlowText(lang)
+      const f = incomeFixture(AccountType.CASH, { lang })
+      await f.selectAccount()
+      for (const input of [
+        "0",
+        "-1",
+        "word",
+        "1e2",
+        "1.234",
+        "1,234",
+        "1,000.00",
+        "90071992547409" + (lang === "en" ? ".92" : ",92"),
+      ]) {
+        await f.send({ text: input })
+        expect(currentStep(f.session!)).toBe("INCOME_AMOUNT")
+        expect(f.messages.at(-1)).toBe(text.incomeAmountInvalid)
+      }
+      await f.send({ text: amount })
+      await f.click("other-date")
+      expect(f.prompts.at(-1)).toBe(text.incomeDate)
+      for (const input of [invalidDate, "2024-02-29", "12/12/9999"]) {
+        await f.send({ text: input })
+        expect(f.messages.at(-1)).toBe(text.incomeDateInvalid)
+        expect(f.session?.data.receivedDate).toBeUndefined()
+        expect(currentStep(f.session!)).toBe("INCOME_DATE")
+      }
+      await f.send({ text: date })
+      for (const invalid of ["/foo", incomeLabel, "ab", "x".repeat(161)]) {
+        await f.send({ text: invalid })
+        expect(currentStep(f.session!)).toBe("DESCRIPTION")
+        expect(f.dispatched).toHaveLength(0)
+      }
+      await f.send({ text: "  Ofrenda del domingo  " })
+      expect(f.dispatched[0]?.data).toMatchObject({
+        receivedAmount: "50.10",
+        receivedDate: "2024-02-29",
+        description: "Ofrenda del domingo",
+      })
+    }
+  )
+
+  it.each([AccountType.BANK, AccountType.WALLET])(
+    "requires exactly one valid receipt for %s and goes straight to the reason",
+    async (type) => {
+      const f = incomeFixture(type)
+      const validReceipt = {
+        ...receipt,
+        mimeType: type === AccountType.BANK ? "image/jpeg" : "image/png",
+      }
+      await f.selectAccount()
+      expect(currentStep(f.session!)).toBe("ATTACHMENTS")
+      expect(f.prompts.at(-1)).toContain(telegramFlowText("pt-BR").incomeFiles)
+      await f.send({ text: "Oferta" })
+      await f.click("finish")
+      for (const attachment of [
+        { ...receipt, mimeType: "application/pdf" },
+        { ...receipt, fileSize: MAX_ATTACHMENT_BYTES + 1 },
+        { ...receipt, fileId: "" },
+        { ...receipt, messageId: 1 },
+        { ...receipt, fileId: "corrupt" },
+        { ...receipt, fileId: "animated" },
+      ]) {
+        await f.send({ messageId: attachment.messageId, attachment })
+        expect(f.messages.at(-1)).toBe(telegramFlowText("pt-BR").invalid)
+        expect(currentStep(f.session!)).toBe("ATTACHMENTS")
+      }
+      expect(f.dispatched).toHaveLength(0)
+      expect(f.session?.data.incomeMode).toBe("BANK")
+      const stale = callbackData(f.session!, "finish")
+      await f.send({
+        messageId: receipt.messageId,
+        updateId: 555,
+        attachment: validReceipt,
+      })
+      expect(currentStep(f.session!)).toBe("DESCRIPTION")
+      await f.send({
+        messageId: receipt.messageId,
+        updateId: 555,
+        attachment: validReceipt,
+      })
+      await f.send({ messageId: receipt.messageId, attachment: validReceipt })
+      await f.send({
+        messageId: 51,
+        attachment: { ...receipt, messageId: 51, fileId: "extra" },
+      })
+      expect(f.messages.at(-1)).toBe(telegramFlowText("pt-BR").invalid)
+      expect(f.downloaded).toEqual(["corrupt", "animated", receipt.fileId])
+      await f.send({ callback: { id: "stale", data: stale } })
+      expect(f.dispatched).toHaveLength(0)
+      await f.send({ text: "Oferta do culto" })
+      expect(f.dispatched).toHaveLength(1)
+      expect(f.dispatched[0]?.data).toEqual({
+        incomeMode: "BANK",
+        availabilityAccountId: f.accountId,
+        description: "Oferta do culto",
+        attachments: [validReceipt],
+      })
+      expect(f.session).toBeUndefined()
+    }
+  )
+
+  it.each([
+    ["inactive", { active: false }],
+    ["another church", { churchId: "church-2" }],
+    ["investment", { accountType: AccountType.INVESTMENT }],
+    ["unknown type", { accountType: "UNKNOWN" as AccountType }],
+  ] as const)(
+    "rejects a displayed account that is now %s",
+    async (_label, changes) => {
+      const f = incomeFixture(AccountType.CASH)
+      await f.send({ text: incomeLabel })
+      expect(f.session?.options).toHaveLength(1)
+      f.changeAccount(changes)
+      await f.click("0")
+      expect(currentStep(f.session!)).toBe("AVAILABILITY_ACCOUNT")
+      expect(f.session?.options).toEqual([])
+      expect(f.session?.data.incomeMode).toBeUndefined()
+      expect(f.messages.at(-1)).toBe(telegramFlowText("pt-BR").rejected)
+    }
+  )
+
+  it("classifies by the current account type when revalidating the choice", async () => {
+    const f = incomeFixture(AccountType.CASH)
+    await f.send({ text: incomeLabel })
+    f.changeAccount({ accountType: AccountType.WALLET })
+    await f.click("0")
+    expect(currentStep(f.session!)).toBe("ATTACHMENTS")
+    expect(f.session?.data.incomeMode).toBe("BANK")
+  })
+
+  it("checks permission at entry and clears a flow after revocation", async () => {
+    const f = incomeFixture(AccountType.CASH, { allowed: false })
+    await f.send({ text: incomeLabel })
+    expect(f.session).toBeUndefined()
+    expect(f.menu.at(-1)).toBe(telegramFlowText("pt-BR").forbidden)
+    f.setAllowed(true)
+    await f.selectAccount()
+    f.setAllowed(false)
+    await f.send({ text: "30" })
+    expect(f.session).toBeUndefined()
+    expect(f.menu.at(-1)).toBe(telegramFlowText("pt-BR").forbidden)
+    expect(f.dispatched).toHaveLength(0)
+  })
+
+  it("does not resume an INCOME session after the church moves outside supported regions", async () => {
+    const f = incomeFixture(AccountType.CASH)
+    await f.selectAccount()
+    f.setCountry("AR")
+    await f.send({ text: "30" })
+    expect(f.session).toBeUndefined()
+    expect(f.menu.at(-1)).toBe(telegramFlowText("pt-BR").unsupportedRegion)
+  })
+
+  it("cancels and restarts with fresh callbacks", async () => {
+    const f = incomeFixture(AccountType.BANK)
+    await f.selectAccount()
+    const stale = callbackData(f.session!, "cancel")
+    await f.click("cancel")
+    expect(f.session).toBeUndefined()
+    await f.send({ text: incomeLabel })
+    await f.send({ callback: { id: "old-cancel", data: stale } })
+    expect(currentStep(f.session!)).toBe("AVAILABILITY_ACCOUNT")
+    await f.send({ text: "/start" })
+    expect(f.session).toBeUndefined()
+    expect(f.dispatched).toHaveLength(0)
+  })
+
+  it.each([
+    { incomeMode: "CASH" as const, receivedAmount: "150.50" },
+    { incomeMode: "BANK" as const },
+  ])(
+    "blocks finalization of a ready $incomeMode session with missing data",
+    async (data) => {
+      const f = fixture({
+        actionAvailable: () => true,
+        initialSession: {
+          ...actor,
+          sessionId: "incomplete-income",
+          action: "INCOME",
+          lang: "pt-BR",
+          country: "BR",
+          stepIndex: data.incomeMode === "BANK" ? 2 : 4,
+          revision: 10,
+          page: 0,
+          options: [],
+          ready: true,
+          data: {
+            ...data,
+            availabilityAccountId: "account-1",
+            description: "Oferta do culto",
+            attachments: [],
+          },
+        },
+      })
+      await expect(f.send({ text: "Oferta do culto" })).rejects.toThrow(
+        "Telegram session is incomplete"
+      )
+      expect(f.dispatched).toHaveLength(0)
+    }
+  )
+
+  it("retries a complete session after dispatch fails without accepting stale buttons", async () => {
+    let attempts = 0
+    const f = incomeFixture(AccountType.BANK, {
+      onDispatch: async () => {
+        if (++attempts === 1) throw new Error("dispatch unavailable")
+      },
+    })
+    await f.send({ text: incomeLabel })
+    const stale = callbackData(f.session!, "cancel")
+    await f.click("0")
+    await f.send({ messageId: receipt.messageId, attachment: receipt })
+    const reason = { text: "Oferta do culto", updateId: 700 }
+    await expect(f.send(reason)).rejects.toThrow("dispatch unavailable")
+    expect(f.session?.ready).toBe(true)
+
+    await f.send({ callback: { id: "stale-cancel", data: stale } })
+    expect(f.session?.ready).toBe(true)
+    expect(attempts).toBe(1)
+    await f.send(reason)
+    await f.send(reason)
+    expect(attempts).toBe(2)
+    expect(f.dispatched).toHaveLength(1)
+    expect(f.session).toBeUndefined()
+  })
+
+  it("keeps INCOME out of the production menu and rejects it before production queue access", async () => {
+    const f = fixture()
+    await f.send({ text: incomeLabel })
+    expect(f.session).toBeUndefined()
+    expect(f.menu.at(-1)).toBe(telegramFlowText("pt-BR").notAvailable)
+    for (const lang of ["es", "pt-BR", "en"]) {
+      expect(
+        getTelegramMainMenuOptions(lang).options.some(
+          ({ action }) => action === "INCOME"
+        )
+      ).toBe(false)
+    }
+
+    const income = incomeFixture(AccountType.BANK)
+    await income.selectAccount()
+    await income.send({ messageId: receipt.messageId, attachment: receipt })
+    await income.send({ text: "Oferta do culto" })
+    await expect(
+      dispatchTelegramAssistance(income.dispatched[0]!)
+    ).rejects.toThrow("Telegram INCOME dispatch is unavailable")
   })
 })

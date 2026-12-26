@@ -11,6 +11,22 @@ import type {
   TelegramOption,
 } from "../../types/TelegramFlow.type"
 
+import type { AssistanceIncomeMode } from "../AssistanceContract"
+
+function incomeModeForAccount(
+  type: AccountType
+): AssistanceIncomeMode | undefined {
+  switch (type) {
+    case AccountType.CASH:
+      return "CASH"
+    case AccountType.BANK:
+    case AccountType.WALLET:
+      return "BANK"
+    default:
+      return undefined
+  }
+}
+
 export interface TelegramFinancialCatalogs {
   list(
     churchId: string,
@@ -40,14 +56,23 @@ export class FinancialTools implements TelegramFinancialCatalogs {
             id: center.getCostCenterId(),
             label: center.getCostCenterName(),
           }))
-      case "AVAILABILITY_ACCOUNT":
+      case "AVAILABILITY_ACCOUNT": {
+        const accounts = await this.accounts.many({ churchId, active: true })
+        const optionFor = (account: (typeof accounts)[number]) => ({
+          id: account.getAvailabilityAccountId(),
+          label: account.getAccountName() + " (" + account.getSymbol() + ")",
+        })
+        if (action === "INCOME") {
+          return accounts.flatMap((account) => {
+            const incomeMode = incomeModeForAccount(account.getType())
+            return incomeMode ? [{ ...optionFor(account), incomeMode }] : []
+          })
+        }
         // Investment accounts hold balances that cannot fund a purchase or expense.
-        return (await this.accounts.many({ churchId, active: true }))
+        return accounts
           .filter((account) => account.getType() !== AccountType.INVESTMENT)
-          .map((account) => ({
-            id: account.getAvailabilityAccountId(),
-            label: account.getAccountName() + " (" + account.getSymbol() + ")",
-          }))
+          .map(optionFor)
+      }
       case "FINANCIAL_CONCEPT": {
         const type =
           action === "INCOME"

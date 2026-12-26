@@ -7,6 +7,26 @@ import type {
 
 const catalogs = {
   "pt-BR": {
+    incomeAccount: "Em qual conta você recebeu o dinheiro?",
+    incomeAmount:
+      "Qual foi o valor recebido? Use vírgula para os centavos, por exemplo 150,50.",
+    incomeDateChoice: "Quando você recebeu o dinheiro?",
+    incomeDate: "Informe a data em DD/MM/AAAA.",
+    incomeToday: "Hoje",
+    incomeOtherDate: "Outra data",
+    incomeFiles:
+      "Envie uma imagem JPEG ou PNG do comprovante do recebimento, de até 5 MB.",
+    incomeDescription: "Por que você recebeu esse dinheiro?",
+    incomeAmountInvalid:
+      "Informe um valor positivo com até dois decimais, sem separador de milhares.",
+    incomeDateInvalid: "Informe uma data válida, igual ou anterior a hoje.",
+    incomeTimezoneInvalid:
+      "A configuração de fuso horário da igreja é inválida. Informe isso ao suporte.",
+    incomeDescriptionInvalid: "Escreva um motivo com 3 a 160 caracteres.",
+    incomeCashAttachment:
+      "Para recebimentos em dinheiro, envie apenas os dados solicitados.",
+    incomeComplete:
+      "Dados do recebimento coletados. Nenhum lançamento foi registrado.",
     welcome: "Selecione a operação desejada.",
     help: "Selecione uma operação no menu. Para compras, escreva para que foi a compra e envie as fotos. Para despesas, descreva a finalidade e envie uma imagem do comprovante. Depois, pressione Finalizar.",
     forbidden: "Você não tem permissão para realizar esta operação.",
@@ -133,6 +153,26 @@ const catalogs = {
     registeredAccount: "Conta de disponibilidade:",
   },
   es: {
+    incomeAccount: "¿En qué cuenta recibiste el dinero?",
+    incomeAmount:
+      "¿Cuál fue el importe recibido? Usa una coma para los centavos, por ejemplo 150,50.",
+    incomeDateChoice: "¿Cuándo recibiste el dinero?",
+    incomeDate: "Escribe la fecha en formato DD/MM/AAAA.",
+    incomeToday: "Hoy",
+    incomeOtherDate: "Otra fecha",
+    incomeFiles:
+      "Envía una imagen JPEG o PNG del comprobante de recepción, de hasta 5 MB.",
+    incomeDescription: "¿Por qué recibiste ese dinero?",
+    incomeAmountInvalid:
+      "Escribe un importe positivo con hasta dos decimales, sin separador de miles.",
+    incomeDateInvalid: "Escribe una fecha válida, igual o anterior a hoy.",
+    incomeTimezoneInvalid:
+      "La configuración de zona horaria de la iglesia no es válida. Informa al soporte.",
+    incomeDescriptionInvalid: "Escribe un motivo de 3 a 160 caracteres.",
+    incomeCashAttachment:
+      "Para ingresos en efectivo, envía solo los datos solicitados.",
+    incomeComplete:
+      "Datos del ingreso recopilados. Aún no se ha registrado ningún movimiento.",
     welcome: "Selecciona la operación deseada.",
     help: "Selecciona una operación en el menú. Para compras, escribe para qué fue la compra y envía las fotos. Para gastos, describe su finalidad y envía una imagen del comprobante. Después, presiona Finalizar.",
     forbidden: "No tienes permiso para realizar esta operación.",
@@ -259,6 +299,24 @@ const catalogs = {
     registeredAccount: "Cuenta de disponibilidad:",
   },
   en: {
+    incomeAccount: "Which account received the money?",
+    incomeAmount:
+      "How much did you receive? Use a decimal point for cents, for example 150.50.",
+    incomeDateChoice: "When did you receive the money?",
+    incomeDate: "Enter the date in MM/DD/YYYY format.",
+    incomeToday: "Today",
+    incomeOtherDate: "Another date",
+    incomeFiles: "Send one JPEG or PNG image of the receipt, up to 5 MB.",
+    incomeDescription: "Why did you receive the money?",
+    incomeAmountInvalid:
+      "Enter a positive amount with up to two decimal places and no thousands separator.",
+    incomeDateInvalid: "Enter a valid date on or before today.",
+    incomeTimezoneInvalid:
+      "The church time zone configuration is invalid. Please contact support.",
+    incomeDescriptionInvalid: "Enter a reason between 3 and 160 characters.",
+    incomeCashAttachment: "For cash receipts, send only the requested details.",
+    incomeComplete:
+      "Income details collected. No transaction has been recorded.",
     welcome: "Select an operation.",
     help: "Select an operation from the menu. For purchases, write what the purchase was for and send the photos. For expenses, describe its purpose and send one receipt image. Then press Finish.",
     forbidden: "You are not authorized to perform this operation.",
@@ -419,6 +477,11 @@ export function stepPrompt(
   action: TelegramAction
 ): string {
   const text = telegramFlowText(lang)
+  if (action === "INCOME") {
+    if (step === "AVAILABILITY_ACCOUNT") return text.incomeAccount
+    if (step === "DESCRIPTION") return text.incomeDescription
+    if (step === "ATTACHMENTS") return text.incomeFiles
+  }
   if (action === "EXPENSE" && step === "DESCRIPTION") {
     return text.expenseDescription
   }
@@ -431,6 +494,9 @@ export function stepPrompt(
     FINANCIAL_CONCEPT: text.concept,
     DESCRIPTION: text.description,
     ATTACHMENTS: text.files,
+    INCOME_AMOUNT: text.incomeAmount,
+    INCOME_DATE_CHOICE: text.incomeDateChoice,
+    INCOME_DATE: text.incomeDate,
   }[step]
 }
 

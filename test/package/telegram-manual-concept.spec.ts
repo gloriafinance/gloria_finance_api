@@ -1105,6 +1105,9 @@ describe("Telegram Manual Financial Concept Selection", () => {
       }
 
       const bot: TelegramFlowBot = {
+        downloadFile: jest.fn(async () => {
+          throw new Error("Unexpected attachment download")
+        }),
         sendMainMenu: jest.fn(async (input) => {
           messages.push(input.message)
         }),
@@ -1139,7 +1142,11 @@ describe("Telegram Manual Financial Concept Selection", () => {
           can: async () => allowed,
         },
         {
-          resolve: async () => ({ lang: "es", country: "BR" }),
+          resolve: async () => ({
+            lang: "es",
+            country: "BR",
+            timezone: "America/Sao_Paulo",
+          }),
         },
         {
           list: async (churchId, action, step) => {

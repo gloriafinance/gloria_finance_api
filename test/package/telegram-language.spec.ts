@@ -36,7 +36,9 @@ const buildMember = (lang?: string) =>
 
 const buildChurch = (lang: string, country = "BR") =>
   ({
-    toPrimitives: () => ({ lang, country }),
+    getLang: () => lang,
+    getCountry: () => country,
+    getTimezone: () => "America/Manaus",
   }) as unknown as Church
 
 describe("TelegramLanguageService", () => {
@@ -48,7 +50,11 @@ describe("TelegramLanguageService", () => {
 
     await expect(
       service.resolve({ churchId: "church-1", memberId: "member-1" })
-    ).resolves.toEqual({ lang: "pt-BR", country: "AR" })
+    ).resolves.toEqual({
+      lang: "pt-BR",
+      country: "AR",
+      timezone: "America/Manaus",
+    })
   })
 
   it("looks up the member inside the actor church", async () => {
@@ -85,7 +91,11 @@ describe("TelegramLanguageService", () => {
 
     await expect(
       service.resolve({ churchId: "church-1", memberId: "member-1" })
-    ).resolves.toEqual({ lang: "es", country: "AR" })
+    ).resolves.toEqual({
+      lang: "es",
+      country: "AR",
+      timezone: "America/Manaus",
+    })
   })
 
   it("uses the church language when the actor has no member", async () => {
@@ -97,6 +107,7 @@ describe("TelegramLanguageService", () => {
     await expect(service.resolve({ churchId: "church-1" })).resolves.toEqual({
       lang: "pt-BR",
       country: "BR",
+      timezone: "America/Manaus",
     })
   })
 
