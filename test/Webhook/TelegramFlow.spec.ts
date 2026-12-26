@@ -716,7 +716,9 @@ describe("Telegram INCOME conversation", () => {
   afterEach(() => setSystemTime())
 
   it("collects CASH with Today using the church date across UTC midnight", async () => {
-    const f = incomeFixture(AccountType.CASH, { timezone: "America/Manaus" })
+    const f = incomeFixture(AccountType.CASH, {
+      timezone: "America/Sao_Paulo",
+    })
     await f.send({ text: incomeLabel })
     expect(f.prompts.at(-1)).toBe(telegramFlowText("pt-BR").incomeAccount)
     const oldAccount = f.keyboards.at(-1)![0]![0]!.callback_data
@@ -755,6 +757,47 @@ describe("Telegram INCOME conversation", () => {
     })
     expect(f.session).toBeUndefined()
     expect(f.menu.at(-1)).toBe(telegramFlowText("pt-BR").incomeComplete)
+  })
+
+  it("rejects Today without advancing when the church timezone is invalid", async () => {
+    const f = incomeFixture(AccountType.CASH, {
+      lang: "es",
+      timezone: "America/SaoPaulo",
+    })
+    await f.selectAccount()
+    await f.send({ text: "150,50" })
+
+    const today = f.keyboards.at(-1)![0]![0]!.callback_data
+    await expect(
+      f.send({ callback: { id: "invalid-timezone-today", data: today } })
+    ).resolves.toBeUndefined()
+
+    expect(f.session?.stepIndex).toBe(2)
+    expect(currentStep(f.session!)).toBe("INCOME_DATE_CHOICE")
+    expect(f.session?.data.receivedDate).toBeUndefined()
+    expect(f.dispatched).toHaveLength(0)
+    expect(f.messages.at(-1)).toBe(
+      telegramFlowText("es").incomeTimezoneInvalid
+    )
+  })
+
+  it("rejects a manual date without advancing when the church timezone is invalid", async () => {
+    const f = incomeFixture(AccountType.CASH, {
+      lang: "en",
+      timezone: "America/SaoPaulo",
+    })
+    await f.selectAccount()
+    await f.send({ text: "150.50" })
+    await f.click("other-date")
+
+    await expect(f.send({ text: "12/24/2026" })).resolves.toBeUndefined()
+
+    expect(currentStep(f.session!)).toBe("INCOME_DATE")
+    expect(f.session?.data.receivedDate).toBeUndefined()
+    expect(f.dispatched).toHaveLength(0)
+    expect(f.messages.at(-1)).toBe(
+      telegramFlowText("en").incomeTimezoneInvalid
+    )
   })
 
   it.each([

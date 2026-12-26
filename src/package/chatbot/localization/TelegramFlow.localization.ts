@@ -20,6 +20,8 @@ const catalogs = {
     incomeAmountInvalid:
       "Informe um valor positivo com até dois decimais, sem separador de milhares.",
     incomeDateInvalid: "Informe uma data válida, igual ou anterior a hoje.",
+    incomeTimezoneInvalid:
+      "A configuração de fuso horário da igreja é inválida. Informe isso ao suporte.",
     incomeDescriptionInvalid: "Escreva um motivo com 3 a 160 caracteres.",
     incomeCashAttachment:
       "Para recebimentos em dinheiro, envie apenas os dados solicitados.",
@@ -164,6 +166,8 @@ const catalogs = {
     incomeAmountInvalid:
       "Escribe un importe positivo con hasta dos decimales, sin separador de miles.",
     incomeDateInvalid: "Escribe una fecha válida, igual o anterior a hoy.",
+    incomeTimezoneInvalid:
+      "La configuración de zona horaria de la iglesia no es válida. Informa al soporte.",
     incomeDescriptionInvalid: "Escribe un motivo de 3 a 160 caracteres.",
     incomeCashAttachment:
       "Para ingresos en efectivo, envía solo los datos solicitados.",
@@ -307,6 +311,8 @@ const catalogs = {
     incomeAmountInvalid:
       "Enter a positive amount with up to two decimal places and no thousands separator.",
     incomeDateInvalid: "Enter a valid date on or before today.",
+    incomeTimezoneInvalid:
+      "The church time zone configuration is invalid. Please contact support.",
     incomeDescriptionInvalid: "Enter a reason between 3 and 160 characters.",
     incomeCashAttachment: "For cash receipts, send only the requested details.",
     incomeComplete:

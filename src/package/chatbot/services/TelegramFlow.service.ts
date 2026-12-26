@@ -698,12 +698,27 @@ export class TelegramFlowService {
     timezone: string,
     input?: string
   ): Promise<void> {
-    const today = new Intl.DateTimeFormat("sv-SE", {
-      timeZone: timezone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).format(new Date())
+    let today: string
+    try {
+      today = new Intl.DateTimeFormat("sv-SE", {
+        timeZone: timezone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date())
+    } catch (error) {
+      this.logger.warn("telegram.flow.income_timezone_invalid", {
+        ...telegramLogContext(session),
+        timezone,
+        error: logErrorMessage(error),
+      })
+      await this.bot.sendTelegramMessage(
+        session.chatId,
+        text.incomeTimezoneInvalid
+      )
+      await this.renderer.render(session)
+      return
+    }
     const date =
       input === undefined ? today : parseIncomeDate(input, session.lang)
     if (!date || date > today) {
