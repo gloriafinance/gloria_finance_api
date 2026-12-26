@@ -1,3 +1,5 @@
+import type { AssistanceIncomeMode } from "../services/AssistanceContract"
+
 export type TelegramAction = "PURCHASE" | "INCOME" | "EXPENSE"
 
 /** Actions reachable from the chat menu. */
@@ -8,7 +10,13 @@ export const TELEGRAM_AVAILABLE_ACTIONS: readonly TelegramAction[] = [
 
 export type CatalogStep =
   "COST_CENTER" | "AVAILABILITY_ACCOUNT" | "FINANCIAL_CONCEPT"
-export type TelegramStep = CatalogStep | "DESCRIPTION" | "ATTACHMENTS"
+export type TelegramStep =
+  | CatalogStep
+  | "DESCRIPTION"
+  | "ATTACHMENTS"
+  | "INCOME_AMOUNT"
+  | "INCOME_DATE_CHOICE"
+  | "INCOME_DATE"
 
 export const TELEGRAM_PERMISSIONS: Record<TelegramAction, string> = {
   PURCHASE: "purchases:manage",
@@ -26,6 +34,7 @@ export type TelegramAttachment = {
 export type TelegramOption = {
   id: string
   label: string
+  incomeMode?: AssistanceIncomeMode
   description?: string
 }
 
@@ -49,6 +58,9 @@ export type TelegramEvent = {
 }
 
 export type TelegramSessionData = {
+  incomeMode?: AssistanceIncomeMode
+  receivedAmount?: string
+  receivedDate?: string
   costCenterId?: string
   availabilityAccountId?: string
   financialConceptId?: string

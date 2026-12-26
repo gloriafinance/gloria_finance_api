@@ -31,6 +31,11 @@ export class TelegramFlowRenderer {
     if (step.kind === "attachments") {
       message += "\n" + text.count + " " + session.data.attachments.length
       if (isComplete(session)) keyboard.push([button(text.finish, "finish")])
+    } else if (step.kind === "incomeDateChoice") {
+      keyboard.push([
+        button(text.incomeToday, "today"),
+        button(text.incomeOtherDate, "other-date"),
+      ])
     } else if (step.kind === "catalog") {
       const start = session.page * PAGE_SIZE
       session.options.slice(start, start + PAGE_SIZE).forEach((item, index) => {

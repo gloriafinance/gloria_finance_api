@@ -1,5 +1,8 @@
 import type { LinkTelegramAccountStatus } from "../LinkTelegramAccount"
-import type { TelegramAction } from "../types/TelegramFlow.type"
+import {
+  TELEGRAM_AVAILABLE_ACTIONS,
+  type TelegramAction,
+} from "../types/TelegramFlow.type"
 
 export type TelegramLinkReplyLocale = "pt-BR" | "es" | "en"
 
@@ -18,6 +21,7 @@ const CATALOGS_OPTS: Record<TelegramLinkReplyLocale, TelegramCatalogOptions> = {
       { action: "PURCHASE", text: "🛒Registrar uma compra" },
       { action: "EXPENSE", text: "💸 Registrar despesa" },
       { action: "HELP", text: "❔ Ajuda" },
+      { action: "INCOME", text: "💰 Registrar receita" },
     ],
   },
   es: {
@@ -25,6 +29,7 @@ const CATALOGS_OPTS: Record<TelegramLinkReplyLocale, TelegramCatalogOptions> = {
       { action: "PURCHASE", text: "🛒Registrar una compra" },
       { action: "EXPENSE", text: "💸 Registrar gasto" },
       { action: "HELP", text: "❔ Ayuda" },
+      { action: "INCOME", text: "💰 Registrar ingreso" },
     ],
   },
   en: {
@@ -32,6 +37,7 @@ const CATALOGS_OPTS: Record<TelegramLinkReplyLocale, TelegramCatalogOptions> = {
       { action: "PURCHASE", text: "🛒Register purchase" },
       { action: "EXPENSE", text: "💸 Register expense" },
       { action: "HELP", text: "❔ Help" },
+      { action: "INCOME", text: "💰 Register income" },
     ],
   },
 }
@@ -115,7 +121,14 @@ export const getTelegramReplyCatalog = (
 export const getTelegramMainMenuOptions = (
   value?: string
 ): TelegramCatalogOptions => {
-  return CATALOGS_OPTS[normalizeTelegramLinkReplyLocale(value)]
+  return {
+    options: CATALOGS_OPTS[
+      normalizeTelegramLinkReplyLocale(value)
+    ].options.filter(
+      ({ action }) =>
+        action === "HELP" || TELEGRAM_AVAILABLE_ACTIONS.includes(action)
+    ),
+  }
 }
 
 /** The link locale and the Telegram client's locale may differ. */
@@ -123,9 +136,9 @@ export function resolveTelegramMenuAction(
   text: string,
   lang: string
 ): TelegramAction | "HELP" | undefined {
-  const primary = getTelegramMainMenuOptions(lang).options.find(
-    (option) => option.text === text
-  )
+  const primary = CATALOGS_OPTS[
+    normalizeTelegramLinkReplyLocale(lang)
+  ].options.find((option) => option.text === text)
   if (primary) return primary.action
   for (const locale of ["pt-BR", "es", "en"] as const) {
     const option = CATALOGS_OPTS[locale].options.find(

@@ -311,8 +311,7 @@ export class TelegramAssistanceJob implements IJob {
       await this.notifyImmediate(session, text.notAvailable)
       return
     }
-    // INCOME is supported by the Assistance client contract, but its Telegram
-    // conversation and financial registration remain out of this task's scope.
+    // Keep INCOME blocked until Telegram financial registration is integrated.
     if (session.action === "INCOME") {
       this.logger.warn("telegram.assistance.rejected", {
         ...context,

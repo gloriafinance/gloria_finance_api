@@ -16,6 +16,67 @@ type TelegramAttachmentDownloader = Pick<TelegramChatBotService, "downloadFile">
 export const MAX_RECEIPT_PIXELS_PER_IMAGE = 12_000_000
 export const MAX_RECEIPT_PIXELS_TOTAL = 24_000_000
 
+async function validateTelegramReceiptImage(
+  imageData: Buffer,
+  mimeType: string,
+  totalPixels: number,
+  maxSide?: number
+): Promise<number> {
+  const expectedFormat = mimeType === "image/jpeg" ? "jpeg" : "png"
+  const image = sharp(imageData, {
+    failOn: "warning",
+    limitInputPixels: MAX_RECEIPT_PIXELS_PER_IMAGE,
+  })
+  const metadata = await image.metadata()
+  const { format, width, height } = metadata
+
+  if (format !== expectedFormat) {
+    throw new Error("Telegram attachment MIME does not match content")
+  }
+  if (
+    !Number.isSafeInteger(width) ||
+    !Number.isSafeInteger(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    throw new Error("Telegram receipt image dimensions are invalid")
+  }
+
+  if (maxSide !== undefined && (width > maxSide || height > maxSide)) {
+    throw new Error("Telegram receipt image exceeds the dimension limit")
+  }
+
+  const pixels = width * height
+  if (pixels > MAX_RECEIPT_PIXELS_PER_IMAGE) {
+    throw new Error("Telegram receipt image exceeds the pixel limit")
+  }
+  if (totalPixels + pixels > MAX_RECEIPT_PIXELS_TOTAL) {
+    throw new Error("Telegram receipt images exceed the pixel limit")
+  }
+
+  await image.raw().toBuffer()
+  return pixels
+}
+
+export async function validateTelegramIncomeReceipt(
+  imageData: Buffer,
+  mimeType: string
+): Promise<void> {
+  if (mimeType === "image/png") {
+    // Sharp can decode the default frame of an APNG as if it were a static PNG.
+    // Walk the PNG chunks and reject the animation control chunk.
+    for (let offset = 8; offset + 12 <= imageData.length;) {
+      const chunkType = imageData.toString("ascii", offset + 4, offset + 8)
+      if (chunkType === "acTL") throw new Error("Animated Telegram receipt")
+      if (chunkType === "IEND") break
+      offset += imageData.readUInt32BE(offset) + 12
+    }
+  }
+
+  // Gloria Assistance accepts at most 8192 pixels per side.
+  await validateTelegramReceiptImage(imageData, mimeType, 0, 8192)
+}
+
 export class TelegramReceiptStorage {
   constructor(
     private readonly bot: TelegramAttachmentDownloader = new TelegramChatBotService(),
@@ -51,12 +112,11 @@ export class TelegramReceiptStorage {
         throw new Error("Telegram attachments too large")
       }
 
-      const dimensions = await this.validateImage(
+      totalPixels += await validateTelegramReceiptImage(
         imageData,
         downloaded.mimeType,
         totalPixels
       )
-      totalPixels += dimensions.pixels
 
       const image =
         downloaded.mimeType === "image/jpeg"
@@ -81,43 +141,6 @@ export class TelegramReceiptStorage {
           pdfBytes.byteOffset + pdfBytes.byteLength
         ),
     })
-  }
-
-  private async validateImage(
-    imageData: Buffer,
-    mimeType: string,
-    totalPixels: number
-  ): Promise<{ width: number; height: number; pixels: number }> {
-    const expectedFormat = mimeType === "image/jpeg" ? "jpeg" : "png"
-    const image = sharp(imageData, {
-      failOn: "warning",
-      limitInputPixels: MAX_RECEIPT_PIXELS_PER_IMAGE,
-    })
-    const metadata = await image.metadata()
-    const { format, width, height } = metadata
-
-    if (format !== expectedFormat) {
-      throw new Error("Telegram attachment MIME does not match content")
-    }
-    if (
-      !Number.isSafeInteger(width) ||
-      !Number.isSafeInteger(height) ||
-      width <= 0 ||
-      height <= 0
-    ) {
-      throw new Error("Telegram receipt image dimensions are invalid")
-    }
-
-    const pixels = width * height
-    if (pixels > MAX_RECEIPT_PIXELS_PER_IMAGE) {
-      throw new Error("Telegram receipt image exceeds the pixel limit")
-    }
-    if (totalPixels + pixels > MAX_RECEIPT_PIXELS_TOTAL) {
-      throw new Error("Telegram receipt images exceed the pixel limit")
-    }
-
-    await image.raw().toBuffer()
-    return { width, height, pixels }
   }
 
   private validateAttachments(attachments: TelegramAttachment[]): void {

@@ -12,7 +12,7 @@ export interface TelegramLanguage {
    */
   resolve(
     subject: TelegramLanguageSubject
-  ): Promise<{ lang: string; country: string } | undefined>
+  ): Promise<{ lang: string; country: string; timezone: string } | undefined>
 }
 
 export class TelegramLanguageService implements TelegramLanguage {
@@ -23,11 +23,13 @@ export class TelegramLanguageService implements TelegramLanguage {
 
   async resolve(
     subject: TelegramLanguageSubject
-  ): Promise<{ lang: string; country: string } | undefined> {
+  ): Promise<{ lang: string; country: string; timezone: string } | undefined> {
     const church = await this.churches.one({ churchId: subject.churchId })
     if (!church) return undefined
 
-    const { country, lang: churchLang } = church.toPrimitives()
+    const country = church.getCountry()
+    const churchLang = church.getLang()
+    const timezone = church.getTimezone()
 
     if (subject.memberId) {
       const member = await this.members.one({
@@ -39,10 +41,11 @@ export class TelegramLanguageService implements TelegramLanguage {
         return {
           lang,
           country,
+          timezone,
         }
     }
 
-    if (churchLang) return { lang: churchLang, country }
+    if (churchLang) return { lang: churchLang, country, timezone }
 
     return undefined
   }

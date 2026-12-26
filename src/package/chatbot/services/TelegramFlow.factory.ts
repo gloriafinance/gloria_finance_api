@@ -125,6 +125,9 @@ export function buildTelegramExpenseRegistration(): TelegramExpenseRegistration 
 export async function dispatchTelegramAssistance(
   session: TelegramSession
 ): Promise<void> {
+  if (session.action === "INCOME") {
+    throw new Error("Telegram INCOME dispatch is unavailable")
+  }
   const queue = QueueRegistry.getInstance().getQueue(TELEGRAM_ASSISTANCE_JOB)
   if (!queue) {
     logger.error("telegram.assistance.queue_unavailable", {
