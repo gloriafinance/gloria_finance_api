@@ -1,3 +1,5 @@
+import Redis from "ioredis"
+import { readRedisConnectionOptions } from "@/Shared/helpers/ReadRedisConnectionOptions.helper"
 import { isActionAvailable, isComplete } from "../types/TelegramFlow.definition"
 import {
   TelegramIncomeRegistration,
@@ -28,6 +30,7 @@ import { TelegramLanguageService } from "./TelegramLanguage.service"
 import { FinancialTools } from "./chatbot/FinancialTools"
 import { TelegramFlowService } from "./TelegramFlow.service"
 import { TelegramPendingOperationService } from "./TelegramPendingOperation.service"
+import type { TelegramAssistanceCache } from "./TelegramAssistanceState"
 import type {
   TelegramAssistanceJobData,
   TelegramSession,
@@ -49,6 +52,7 @@ import {
   TelegramExpenseRegistration,
   type TelegramExpenseRegistrationDependencies,
 } from "./TelegramExpenseRegistration"
+import { validateGloriaAssistanceResponse } from "./GloriaAssistance.client"
 
 export const TELEGRAM_ASSISTANCE_JOB = "TelegramAssistanceJob"
 const TELEGRAM_ASSISTANCE_REGISTRATION_JOB_PREFIX =
@@ -201,23 +205,34 @@ export async function dispatchTelegramRegistration(
   lang: string,
   available = isActionAvailable
 ): Promise<void> {
-  if (
-    operation.operationType === "INCOME" &&
-    (!available("INCOME") ||
-      operation.status !== "RESOLVED" ||
-      !operation.selectedFinancialConcept ||
-      "costCenterId" in operation ||
-      !operation.options.some(
+  if (operation.operationType === "INCOME") {
+    let validContinuation =
+      available("INCOME") &&
+      operation.status === "RESOLVED" &&
+      Boolean(operation.selectedFinancialConcept) &&
+      !("costCenterId" in operation) &&
+      operation.options.some(
         (option) => option.id === operation.selectedFinancialConcept?.id
-      ) ||
-      operation.requestId !== operation.assistanceResponse.requestId ||
-      operation.assistanceResponse.status !== "VALID" ||
-      !["UNDEFINED", "ERROR"].includes(
-        operation.assistanceResponse.financialConcept.status
-      ) ||
-      operation.expiresAt <= Date.now())
-  )
-    throw new Error("Invalid or unavailable income continuation")
+      ) &&
+      operation.requestId === operation.assistanceResponse.requestId
+    if (validContinuation) {
+      try {
+        const response = validateGloriaAssistanceResponse(
+          operation.assistanceResponse,
+          "INCOME",
+          operation.options.map((option) => option.id),
+          operation.incomeMode
+        )
+        validContinuation =
+          response.status === "VALID" &&
+          ["UNDEFINED", "ERROR"].includes(response.financialConcept.status)
+      } catch {
+        validContinuation = false
+      }
+    }
+    if (!validContinuation)
+      throw new Error("Invalid or unavailable income continuation")
+  }
   const queue = QueueRegistry.getInstance().getQueue(TELEGRAM_ASSISTANCE_JOB)
   if (!queue) {
     throw new Error("Telegram Assistance queue unavailable")
@@ -351,6 +366,15 @@ export function isTelegramExpenseRegistrationJob(jobId: string): boolean {
 }
 
 let telegramFlow: TelegramFlowService | undefined
+let telegramAssistanceCache: TelegramAssistanceCache | undefined
+
+function getTelegramAssistanceCache(): TelegramAssistanceCache {
+  telegramAssistanceCache ??= new Redis({
+    ...readRedisConnectionOptions(),
+    maxRetriesPerRequest: 1,
+  })
+  return telegramAssistanceCache
+}
 
 export function getTelegramFlow(): TelegramFlowService {
   telegramFlow ??= new TelegramFlowService(
@@ -361,7 +385,9 @@ export function getTelegramFlow(): TelegramFlowService {
     new TelegramChatBotService(),
     dispatchTelegramAssistance,
     TelegramPendingOperationService.getInstance(),
-    dispatchTelegramRegistration
+    dispatchTelegramRegistration,
+    isActionAvailable,
+    getTelegramAssistanceCache()
   )
   return telegramFlow
 }

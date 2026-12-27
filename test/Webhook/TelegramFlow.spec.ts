@@ -658,7 +658,8 @@ function incomeAccount(type: AccountType) {
     type === AccountType.CASH ? "Banco Central" : "Caixa",
     true,
     type,
-    "R$"
+    "R$",
+    type === AccountType.BANK ? { bankId: "bank-1" } : undefined
   )
 }
 
@@ -776,9 +777,7 @@ describe("Telegram INCOME conversation", () => {
     expect(currentStep(f.session!)).toBe("INCOME_DATE_CHOICE")
     expect(f.session?.data.receivedDate).toBeUndefined()
     expect(f.dispatched).toHaveLength(0)
-    expect(f.messages.at(-1)).toBe(
-      telegramFlowText("es").incomeTimezoneInvalid
-    )
+    expect(f.messages.at(-1)).toBe(telegramFlowText("es").incomeTimezoneInvalid)
   })
 
   it("rejects a manual date without advancing when the church timezone is invalid", async () => {
@@ -795,9 +794,7 @@ describe("Telegram INCOME conversation", () => {
     expect(currentStep(f.session!)).toBe("INCOME_DATE")
     expect(f.session?.data.receivedDate).toBeUndefined()
     expect(f.dispatched).toHaveLength(0)
-    expect(f.messages.at(-1)).toBe(
-      telegramFlowText("en").incomeTimezoneInvalid
-    )
+    expect(f.messages.at(-1)).toBe(telegramFlowText("en").incomeTimezoneInvalid)
   })
 
   it.each([

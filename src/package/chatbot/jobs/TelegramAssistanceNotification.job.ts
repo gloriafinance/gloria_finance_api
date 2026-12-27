@@ -283,7 +283,8 @@ export class TelegramAssistanceNotificationJob
     }
 
     this.assertOperationIdentity(candidate, notification)
-    if (candidate.expiresAt <= Date.now()) return undefined
+    if (candidate.status !== "PENDING" || candidate.expiresAt <= Date.now())
+      return undefined
 
     const created = await store.create(candidate)
     if (created) return candidate

@@ -1,5 +1,12 @@
-import { incomeModeForAccount } from "./chatbot/FinancialTools"
-import { parseIncomeAmount, isIncomeDate } from "../types/TelegramIncomeValues"
+import {
+  incomeModeForAccount,
+  incomeModeForAvailabilityAccount,
+} from "./chatbot/FinancialTools"
+import {
+  isIncomeDate,
+  isValidIncomeTimezone,
+  parseIncomeAmount,
+} from "../types/TelegramIncomeValues"
 import { createHash } from "node:crypto"
 import type { FinancialMonthValidator } from "@/ConsolidatedFinancial/applications"
 import {
@@ -119,7 +126,7 @@ export class TelegramIncomeRegistration {
     if (
       typeof day !== "string" ||
       !isIncomeDate(day) ||
-      !input.timezone ||
+      !isValidIncomeTimezone(input.timezone) ||
       day >
         new Intl.DateTimeFormat("sv-SE", {
           timeZone: input.timezone,
@@ -184,16 +191,27 @@ export class TelegramIncomeRegistration {
     ) {
       throw this.failure("catalog", "Financial concept is not an active INCOME")
     }
+    if (!availabilityAccount) {
+      throw this.failure("catalog", "Availability account is not eligible")
+    }
+    const availabilityType = availabilityAccount.getType()
+    const availabilitySource: unknown = availabilityAccount.getSource()
+    const availabilityBankId =
+      availabilitySource && typeof availabilitySource === "object"
+        ? (availabilitySource as { bankId?: unknown }).bankId
+        : undefined
     if (
-      !availabilityAccount ||
       availabilityAccount.getChurchId() !== input.churchId ||
       availabilityAccount.toPrimitives().active !== true ||
       availabilityAccount.getAvailabilityAccountId() !==
         input.availabilityAccountId ||
-      incomeModeForAccount(availabilityAccount.getType()) !==
+      incomeModeForAvailabilityAccount(availabilityAccount) !==
         input.incomeMode ||
-      (availabilityAccount.getType() === AccountType.BANK &&
-        !availabilityAccount.getSource()?.bankId?.trim())
+      (availabilityType === AccountType.BANK &&
+        !(
+          typeof availabilityBankId === "string" &&
+          availabilityBankId.trim().length > 0
+        ))
     ) {
       throw this.failure("catalog", "Availability account is not eligible")
     }

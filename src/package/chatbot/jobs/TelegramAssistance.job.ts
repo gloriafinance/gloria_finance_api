@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util"
 import { resolveTelegramMenuAction } from "../localization/TelegramLinkReply.localization"
+import { isValidIncomeTimezone } from "../types/TelegramIncomeValues"
 import { createHash } from "node:crypto"
 import { validateTelegramIncomeReceipt } from "../services/TelegramReceiptStorage"
 import {
@@ -213,6 +214,15 @@ export class TelegramAssistanceJob implements IJob {
               "technical"
             )
           )
+          if (session.action === "INCOME") {
+            this.logger.error("telegram.assistance.income_technical_failed", {
+              ...telegramLogContext(session),
+              error: error.message,
+              financialCommitMayExist: true,
+              statePreserved: true,
+            })
+            throw new UnrecoverableError(error.message)
+          }
           return
         }
         try {
@@ -365,12 +375,20 @@ export class TelegramAssistanceJob implements IJob {
         this.deps.language ?? buildTelegramLanguage()
       ).resolve(session)
       if (
-        !locale?.timezone ||
+        !locale ||
         locale.country !== session.country ||
         !toAssistanceCountry(locale.country) ||
         !toAssistanceLocale(session.lang, locale.country)
       ) {
         await this.notifyImmediate(session, text.unsupportedRegion)
+        return
+      }
+      if (!isValidIncomeTimezone(locale.timezone)) {
+        this.logger.warn("telegram.assistance.income_timezone_invalid", {
+          ...context,
+          timezone: locale.timezone,
+        })
+        await this.notifyImmediate(session, text.incomeTimezoneInvalid)
         return
       }
       incomeTimezone = locale.timezone
@@ -526,21 +544,21 @@ export class TelegramAssistanceJob implements IJob {
             existingBelongsToSession?.status === "RESOLVED")
         ) {
           if (!manualContinuation) return
-          if (
-            !existingBelongsToSession ||
-            existingBelongsToSession.expiresAt <= Date.now() ||
-            !state.pendingOperation ||
-            !this.isManualConceptSelectionRequired(result) ||
-            session.requestId !== result.requestId ||
-            existingBelongsToSession.requestId !== result.requestId ||
-            existingBelongsToSession.revision !== session.revision ||
-            !existingBelongsToSession.options.some(
-              (option) => option.id === session.data.financialConceptId
-            )
+          const evidence = this.validateResolvedIncomeSelection(
+            session,
+            result,
+            currentState,
+            existingBelongsToSession
           )
-            throw new TelegramAssistanceProcessingError(
-              "Invalid or expired income selection"
-            )
+          this.assertManualContinuation(session, evidence)
+          await this.registerResolvedOperation(
+            session,
+            key,
+            currentState,
+            incomeTimezone,
+            evidence
+          )
+          return
         }
         if (manualContinuation) {
           this.assertManualContinuation(session, existingBelongsToSession)
@@ -1029,6 +1047,81 @@ export class TelegramAssistanceJob implements IJob {
     await this.notifyStoredNotification(session, key, registeredState)
   }
 
+  private validateResolvedIncomeSelection(
+    session: TelegramAssistanceJobData,
+    result: GloriaAssistanceResponse,
+    state: TelegramAssistanceSuccessState,
+    existing: TelegramPendingOperation | undefined
+  ): TelegramPendingOperation {
+    const evidence = state.pendingOperation
+    if (
+      !evidence ||
+      evidence.operationType !== "INCOME" ||
+      evidence.status !== "RESOLVED" ||
+      !evidence.selectedFinancialConcept ||
+      !this.isManualConceptSelectionRequired(result)
+    ) {
+      throw new TelegramAssistanceProcessingError(
+        "Invalid or expired income selection"
+      )
+    }
+    const selectedId = evidence.selectedFinancialConcept.id
+    if (
+      evidence.sessionId !== session.sessionId ||
+      evidence.requestId !== result.requestId ||
+      evidence.requestId !== session.requestId ||
+      evidence.churchId !== session.churchId ||
+      evidence.userId !== session.userId ||
+      evidence.chatId !== session.chatId ||
+      evidence.telegramUserId !== session.telegramUserId ||
+      (evidence.memberId ?? undefined) !== (session.memberId ?? undefined) ||
+      evidence.country !== session.country ||
+      evidence.incomeMode !== session.data.incomeMode ||
+      evidence.revision !== session.revision ||
+      evidence.selectedFinancialConcept.id !==
+        session.data.financialConceptId ||
+      !evidence.options.some((option) => option.id === selectedId) ||
+      !state.financialConcepts.some(
+        (concept) => concept.financialConceptId === selectedId
+      ) ||
+      !isDeepStrictEqual(
+        evidence.options.map((option) => option.id),
+        state.financialConcepts.map((concept) => concept.financialConceptId)
+      )
+    ) {
+      throw new TelegramAssistanceProcessingError(
+        "Invalid or expired income selection"
+      )
+    }
+    if (existing) {
+      if (
+        existing.sessionId !== evidence.sessionId ||
+        existing.requestId !== evidence.requestId ||
+        existing.operationType !== "INCOME" ||
+        existing.churchId !== evidence.churchId ||
+        existing.userId !== evidence.userId ||
+        existing.chatId !== evidence.chatId ||
+        existing.telegramUserId !== evidence.telegramUserId ||
+        (existing.memberId ?? undefined) !== (evidence.memberId ?? undefined) ||
+        existing.status !== "RESOLVED" ||
+        existing.country !== evidence.country ||
+        existing.incomeMode !== evidence.incomeMode ||
+        existing.revision !== evidence.revision ||
+        existing.selectedFinancialConcept?.id !== selectedId ||
+        incomeSessionKey(existing) !== incomeSessionKey(evidence) ||
+        !isDeepStrictEqual(
+          existing.assistanceResponse,
+          evidence.assistanceResponse
+        )
+      ) {
+        throw new TelegramAssistanceProcessingError(
+          "Invalid or expired income selection"
+        )
+      }
+    }
+    return evidence
+  }
+
   private assertManualContinuation(
     session: TelegramAssistanceJobData,
     pending: TelegramPendingOperation | undefined
@@ -1049,7 +1142,9 @@ export class TelegramAssistanceJob implements IJob {
       pending.userId !== session.userId ||
       pending.chatId !== session.chatId ||
       pending.telegramUserId !== session.telegramUserId ||
-      pending.selectedFinancialConcept?.id !== selectedId
+      (pending.memberId ?? undefined) !== (session.memberId ?? undefined) ||
+      pending.selectedFinancialConcept?.id !== selectedId ||
+      !pending.options.some((option) => option.id === selectedId)
     ) {
       throw new TelegramAssistanceProcessingError(
         `Manual ${this.operationLabel(session.action)} continuation identity is invalid`

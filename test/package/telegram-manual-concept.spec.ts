@@ -1,10 +1,13 @@
 import { describe, expect, it, jest } from "bun:test"
+import { createHash } from "node:crypto"
 import type Redis from "ioredis"
 import { TelegramAssistanceJob } from "@/package/chatbot/jobs/TelegramAssistance.job"
 import {
   TelegramFlowService,
   type TelegramFlowBot,
 } from "@/package/chatbot/services/TelegramFlow.service"
+import type { TelegramAssistanceCache } from "@/package/chatbot/services/TelegramAssistanceState"
+import { telegramAssistanceStateKey } from "@/package/chatbot/services/TelegramAssistanceState"
 import type { TelegramSessionStore } from "@/package/chatbot/services/TelegramSession.service"
 import {
   TelegramPendingOperationService,
@@ -20,6 +23,7 @@ import type {
   TelegramSession,
 } from "@/package/chatbot/types/TelegramFlow.type"
 import type { GloriaAssistanceResponse } from "@/package/chatbot/services/GloriaAssistance.client"
+import { telegramFlowText } from "@/package/chatbot/localization/TelegramFlow.localization"
 
 class FakeRedis {
   readonly values = new Map<string, string>()
@@ -45,6 +49,15 @@ class FakeRedis {
   }
 
   async eval(script: string, _numKeys: number, ...args: string[]) {
+    // REPLACE_STATE_CAS_LUA: compare-and-set with TTL
+    if (script.includes("redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])")) {
+      const [key, expected, next, ttl] = args
+      if (this.values.get(key!) !== expected) return 0
+      this.values.set(key!, next!)
+      if (ttl) this.ttls.set(key!, Number(ttl))
+      return 1
+    }
+
     // MUTATE script: checks lock ownership AND key existence before writing
     if (script.includes("KEYS[2]")) {
       const [lock, target, token, value, ttl] = args
@@ -85,6 +98,66 @@ const actor: TelegramActor = {
 const pendingKey = (sessionId: string) =>
   `telegram:pending_operation:${sessionId}`
 const pendingLockKey = (sessionId: string) => `${pendingKey(sessionId)}:lock`
+
+const incomeSessionKeyOf = (
+  pending: Extract<TelegramPendingOperation, { operationType: "INCOME" }>
+) =>
+  createHash("sha256")
+    .update(
+      JSON.stringify([
+        pending.incomeMode,
+        pending.incomeMode === "CASH" ? pending.receivedAmount : undefined,
+        pending.incomeMode === "CASH" ? pending.receivedDate : undefined,
+        pending.availabilityAccountId,
+        pending.description,
+        pending.attachments.map((a) => [
+          a.fileId,
+          a.messageId,
+          a.mimeType,
+          a.fileSize,
+        ]),
+      ])
+    )
+    .digest("hex")
+
+const buildIncomeAssistanceState = (
+  pending: Extract<TelegramPendingOperation, { operationType: "INCOME" }>,
+  overrides: Record<string, unknown> = {}
+) => ({
+  version: 4,
+  kind: "SUCCESS",
+  result: pending.assistanceResponse,
+  incomeSessionKey: incomeSessionKeyOf(pending),
+  financialConcepts: pending.options.map((option) => ({
+    financialConceptId: option.id,
+    name: option.label,
+  })),
+  pendingOperation: pending,
+  ...overrides,
+  notification: {
+    status: "PENDING",
+    updatedAt: 0,
+    churchId: pending.churchId,
+    userId: pending.userId,
+    chatId: pending.chatId,
+    telegramUserId: pending.telegramUserId,
+    ...(pending.memberId ? { memberId: pending.memberId } : {}),
+    action: "INCOME",
+    sessionId: pending.sessionId,
+    correlationId: pending.sessionId,
+    deliveryId: pending.requestId,
+    lang: "es",
+    deliveryType: "MANUAL_CONCEPT_PROMPT",
+    message: "Selecciona un concepto",
+  },
+})
+
+const incomeStateKey = (sessionId: string) =>
+  telegramAssistanceStateKey({
+    churchId: actor.churchId,
+    userId: actor.userId,
+    sessionId,
+  })
 
 const createSession = (
   overrides: Partial<TelegramAssistanceJobData> = {}
@@ -223,6 +296,31 @@ const createInitialExpensePendingOperation = (
     expiresAt: Date.now() + 172800 * 1000,
     ...overrides,
   }) as TelegramPendingOperation
+
+function pendingIncome(
+  overrides: Partial<TelegramPendingOperation> = {}
+): TelegramPendingOperation {
+  const { costCenterId: _costCenterId, ...base } =
+    createInitialExpensePendingOperation()
+  return {
+    ...base,
+    memberId: actor.memberId,
+    operationType: "INCOME",
+    country: "BR",
+    incomeMode: "CASH",
+    receivedDate: "2026-01-10",
+    receivedAmount: "200.00",
+    attachments: [],
+    assistanceResponse: {
+      requestId: "session-1",
+      operationType: "INCOME",
+      status: "VALID",
+      issues: [],
+      financialConcept: { status: "UNDEFINED", financialConceptId: null },
+    },
+    ...overrides,
+  } as TelegramPendingOperation
+}
 
 describe("Telegram Manual Financial Concept Selection", () => {
   describe("TelegramPendingOperationService atomic locking, ownership, and expiry", () => {
@@ -398,6 +496,12 @@ describe("Telegram Manual Financial Concept Selection", () => {
           pendingKey(options.pendingOperation.sessionId),
           JSON.stringify(options.pendingOperation)
         )
+        if (options.pendingOperation.operationType === "INCOME") {
+          redis.values.set(
+            incomeStateKey(options.pendingOperation.sessionId),
+            JSON.stringify(buildIncomeAssistanceState(options.pendingOperation))
+          )
+        }
       }
       const messages: string[] = []
       const sentOptions: Array<{ text: string; keyboard: unknown }> = []
@@ -1050,6 +1154,7 @@ describe("Telegram Manual Financial Concept Selection", () => {
         allowed?: boolean
         activeConcepts?: TelegramOption[]
         pendingOperation?: TelegramPendingOperation
+        seedPending?: boolean
         onCatalogList?: () => Promise<void>
         dispatchPurchaseRegistration?: (
           operation: TelegramPendingOperation,
@@ -1077,10 +1182,18 @@ describe("Telegram Manual Financial Concept Selection", () => {
         redis as unknown as Redis
       )
       if (options.pendingOperation) {
-        redis.values.set(
-          pendingKey(options.pendingOperation.sessionId),
-          JSON.stringify(options.pendingOperation)
-        )
+        if (options.seedPending !== false) {
+          redis.values.set(
+            pendingKey(options.pendingOperation.sessionId),
+            JSON.stringify(options.pendingOperation)
+          )
+        }
+        if (options.pendingOperation.operationType === "INCOME") {
+          redis.values.set(
+            incomeStateKey(options.pendingOperation.sessionId),
+            JSON.stringify(buildIncomeAssistanceState(options.pendingOperation))
+          )
+        }
       }
 
       const activeSession: { value?: TelegramSession } = { value: undefined }
@@ -1160,7 +1273,8 @@ describe("Telegram Manual Financial Concept Selection", () => {
         async () => {},
         pendingStore,
         dispatchPurchaseRegistration,
-        options.actionAvailable
+        options.actionAvailable,
+        redis as unknown as TelegramAssistanceCache
       )
 
       let updateCount = 0
@@ -1184,6 +1298,8 @@ describe("Telegram Manual Financial Concept Selection", () => {
         service,
         redis,
         pendingStore,
+        assistanceStateKey: incomeStateKey,
+        buildIncomeAssistanceState,
         activeSession,
         messages,
         sentOptions,
@@ -1730,26 +1846,6 @@ describe("Telegram Manual Financial Concept Selection", () => {
       )
     })
 
-    function pendingIncome() {
-      const { costCenterId, ...base } = createInitialExpensePendingOperation()
-      return {
-        ...base,
-        operationType: "INCOME",
-        country: "BR",
-        incomeMode: "CASH",
-        receivedDate: "2026-01-10",
-        receivedAmount: "200.00",
-        attachments: [],
-        assistanceResponse: {
-          requestId: "session-1",
-          operationType: "INCOME",
-          status: "VALID",
-          issues: [],
-          financialConcept: { status: "UNDEFINED", financialConceptId: null },
-        },
-      } as TelegramPendingOperation
-    }
-
     it("INCOME verifies availability, expiry, permission and original active catalog", async () => {
       for (const scenario of [
         "disabled",
@@ -1774,15 +1870,166 @@ describe("Telegram Manual Financial Concept Selection", () => {
         expect(dispatch).not.toHaveBeenCalled()
         const current = await f.pendingStore.get("session-1")
         expect(current?.status).toBe("PENDING")
+        if (scenario === "expired")
+          expect(f.messages.at(-1)).toBe(telegramFlowText("es").expired)
         if (scenario === "deactivated")
           expect(current?.options).toEqual([{ id: "c-2", label: "Oferta" }])
       }
     })
+
+    it("INCOME recovers an expired RESOLVED selection and dispatches once", async () => {
+      const pending = pendingIncome({
+        status: "RESOLVED",
+        revision: 1,
+        selectedFinancialConcept: { id: "c-1", name: "Concept 1" },
+        expiresAt: Date.now() - 1,
+      })
+      const dispatch = jest.fn(async () => undefined)
+      const f = createFlowFixture({
+        pendingOperation: pending,
+        dispatchPurchaseRegistration: dispatch,
+        actionAvailable: () => true,
+      })
+
+      await f.sendCallback(pendingOperationCallbackData(pending, "0"))
+
+      expect(dispatch).toHaveBeenCalledTimes(1)
+      expect(dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: "RESOLVED",
+          selectedFinancialConcept: { id: "c-1", name: "Concept 1" },
+        }),
+        "es"
+      )
+      expect(f.bot.downloadFile).not.toHaveBeenCalled()
+      expect((await f.pendingStore.get("session-1"))?.status).toBe("RESOLVED")
+      const state = JSON.parse(
+        (await f.redis.get(incomeStateKey("session-1")))!
+      )
+      expect(state.pendingOperation).toMatchObject({
+        status: "RESOLVED",
+        selectedFinancialConcept: { id: "c-1", name: "Concept 1" },
+      })
+    })
+
+    it("INCOME recovers an expired RESOLVED selection from cached evidence when the pending key is gone", async () => {
+      const pending = pendingIncome({
+        status: "RESOLVED",
+        revision: 1,
+        selectedFinancialConcept: { id: "c-1", name: "Concept 1" },
+        expiresAt: Date.now() - 1,
+      })
+      const dispatch = jest.fn(async () => undefined)
+      const f = createFlowFixture({
+        pendingOperation: pending,
+        seedPending: false,
+        dispatchPurchaseRegistration: dispatch,
+        actionAvailable: () => true,
+      })
+
+      await f.sendCallback(pendingOperationCallbackData(pending, "0"))
+
+      expect(dispatch).toHaveBeenCalledTimes(1)
+      expect(dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: "RESOLVED",
+          selectedFinancialConcept: { id: "c-1", name: "Concept 1" },
+        }),
+        "es"
+      )
+      expect(await f.pendingStore.get("session-1")).toBeUndefined()
+      expect(f.bot.downloadFile).not.toHaveBeenCalled()
+      expect(f.messages.at(-1)).toContain(
+        "Concepto financiero seleccionado: Concept 1"
+      )
+    })
+
+    it("INCOME does not recover cached evidence without permission or action availability", async () => {
+      for (const scenario of ["revoked", "disabled"] as const) {
+        const pending = pendingIncome({
+          status: "RESOLVED",
+          revision: 1,
+          selectedFinancialConcept: { id: "c-1", name: "Concept 1" },
+        })
+        const dispatch = jest.fn(async () => undefined)
+        const f = createFlowFixture({
+          pendingOperation: pending,
+          seedPending: false,
+          dispatchPurchaseRegistration: dispatch,
+          allowed: scenario !== "revoked",
+          actionAvailable: () => scenario !== "disabled",
+        })
+
+        await f.sendCallback(pendingOperationCallbackData(pending, "0"))
+
+        expect(dispatch).not.toHaveBeenCalled()
+        expect(await f.pendingStore.get("session-1")).toBeUndefined()
+        expect(f.messages.at(-1)).toBe(
+          scenario === "revoked"
+            ? telegramFlowText("es").forbidden
+            : telegramFlowText("es").notAvailable
+        )
+      }
+    })
+
+    it.each([
+      [
+        "notification correlation mismatch",
+        (state: any) => {
+          state.notification.correlationId = "other-session"
+        },
+      ],
+      [
+        "selected concept outside the original catalog",
+        (state: any) => {
+          state.pendingOperation.selectedFinancialConcept = {
+            id: "c-999",
+            name: "Fantasma",
+          }
+        },
+      ],
+      [
+        "pending catalog mismatch",
+        (state: any) => {
+          state.financialConcepts = [
+            { financialConceptId: "c-2", name: "Concept 2" },
+          ]
+        },
+      ],
+    ])(
+      "INCOME rejects cached evidence with %s and never dispatches",
+      async (_label, tamper) => {
+        const pending = pendingIncome({
+          status: "RESOLVED",
+          revision: 1,
+          selectedFinancialConcept: { id: "c-1", name: "Concept 1" },
+        })
+        const dispatch = jest.fn(async () => undefined)
+        const f = createFlowFixture({
+          pendingOperation: pending,
+          seedPending: false,
+          dispatchPurchaseRegistration: dispatch,
+          actionAvailable: () => true,
+        })
+        const state = JSON.parse(
+          (await f.redis.get(incomeStateKey("session-1")))!
+        )
+        tamper(state)
+        await f.redis.set(incomeStateKey("session-1"), JSON.stringify(state))
+
+        await f.sendCallback(pendingOperationCallbackData(pending, "0"))
+
+        expect(dispatch).not.toHaveBeenCalled()
+        expect(f.messages.at(-1)).toBe(telegramFlowText("es").expired)
+        expect(await f.pendingStore.get("session-1")).toBeUndefined()
+      }
+    )
     it("INCOME ignores stale callbacks and cannot reactivate cancelled selections", async () => {
-      const op = pendingIncome()
-      op.revision = 1
+      const op = pendingIncome({ revision: 1 })
+      const dispatch = jest.fn(async () => undefined)
       const f = createFlowFixture({
         pendingOperation: op,
+        dispatchPurchaseRegistration: dispatch,
         actionAvailable: () => true,
       })
       await f.sendCallback("c:session-1:0:0")
@@ -1790,6 +2037,11 @@ describe("Telegram Manual Financial Concept Selection", () => {
       await f.sendCallback("c:session-1:1:cancel")
       await f.sendCallback("c:session-1:1:0")
       expect((await f.pendingStore.get("session-1"))?.status).toBe("CANCELLED")
+      expect(dispatch).not.toHaveBeenCalled()
+      const state = JSON.parse(
+        (await f.redis.get(incomeStateKey("session-1")))!
+      )
+      expect(state.pendingOperation.status).toBe("PENDING")
     })
     it.each(["EXPENSE", "INCOME"])(
       "%s recovers enqueue failure without reselecting",

@@ -42,7 +42,7 @@ function fixture(type = AccountType.BANK) {
     getChurchId: () => "church-1",
     getAvailabilityAccountId: () => "account-1",
     getType: () => type,
-    getSource: () => ({ bankId: "bank" }),
+    getSource: (): unknown => ({ bankId: "bank" }),
     getSymbol: () => "Bs",
     getAccountName: () => "Cash",
     toPrimitives: () => ({ active: true }),
@@ -158,6 +158,11 @@ describe("Telegram income", () => {
       (f.account.toPrimitives = () => ({ active: false })),
     "inactive concept": (f) => (f.concept.isDisable = () => true),
     "missing bank": (f) => (f.account.getSource = () => ({ bankId: "" })),
+    "whitespace bank": (f) => (f.account.getSource = () => ({ bankId: "   " })),
+    "non-string bank": (f) => (f.account.getSource = () => ({ bankId: 42 })),
+    "missing bank source": (f) => (f.account.getSource = () => undefined),
+    "invalid timezone": (f) => (f.input.timezone = "America/SaoPaulo"),
+    "blank timezone": (f) => (f.input.timezone = "   "),
     investment: (f) => (f.account.getType = () => AccountType.INVESTMENT),
     "wrong mode": (f) => (f.account.getType = () => AccountType.CASH),
     "wrong church": (f) => (f.user.getChurchId = () => "other"),
@@ -192,6 +197,28 @@ describe("Telegram income", () => {
     const f = fixture()
     mutations[key]!(f)
     await expect(f.service.execute(f.input)).rejects.toThrow()
+    expect(f.store).not.toHaveBeenCalled()
+    expect(f.execute).not.toHaveBeenCalled()
+  })
+  it("classifies an invalid timezone as a non-retryable document failure", async () => {
+    const f = fixture()
+    f.input.timezone = "America/SaoPaulo"
+
+    await expect(f.service.execute(f.input)).rejects.toMatchObject({
+      category: "document",
+      retryable: false,
+    })
+    expect(f.store).not.toHaveBeenCalled()
+    expect(f.execute).not.toHaveBeenCalled()
+  })
+  it("does not fall back to another timezone when the church timezone is blank", async () => {
+    const f = fixture()
+    f.input.timezone = "   "
+
+    await expect(f.service.execute(f.input)).rejects.toMatchObject({
+      category: "document",
+      retryable: false,
+    })
     expect(f.store).not.toHaveBeenCalled()
     expect(f.execute).not.toHaveBeenCalled()
   })

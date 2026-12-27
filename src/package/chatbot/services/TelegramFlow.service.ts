@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto"
+import { isDeepStrictEqual } from "node:util"
 import { Logger } from "@/Shared/adapter"
 import {
+  isValidIncomeTimezone,
   parseIncomeAmount,
   parseIncomeDate,
 } from "../types/TelegramIncomeValues"
@@ -45,6 +47,13 @@ import type {
   TelegramSessionTransaction,
 } from "./TelegramSession.service"
 import type { TelegramFinancialCatalogs } from "./chatbot/FinancialTools"
+import { validateGloriaAssistanceResponse } from "./GloriaAssistance.client"
+import {
+  parseTelegramAssistanceState,
+  persistTelegramResolvedSelection,
+  telegramAssistanceStateKey,
+  type TelegramAssistanceCache,
+} from "./TelegramAssistanceState"
 import {
   TelegramPendingOperationService,
   type TelegramPendingOperationStore,
@@ -92,7 +101,8 @@ export class TelegramFlowService {
       operation: TelegramPendingOperation,
       lang: string
     ) => Promise<void>,
-    actionAvailable: (action: TelegramAction) => boolean = isActionAvailable
+    actionAvailable: (action: TelegramAction) => boolean = isActionAvailable,
+    private readonly assistanceCache?: TelegramAssistanceCache
   ) {
     this.dispatchRegistration = dispatchRegistration
     this.actionAvailable = actionAvailable
@@ -699,6 +709,19 @@ export class TelegramFlowService {
     input?: string
   ): Promise<void> {
     let today: string
+    if (!isValidIncomeTimezone(timezone)) {
+      this.logger.warn("telegram.flow.income_timezone_invalid", {
+        ...telegramLogContext(session),
+        timezone,
+      })
+      await this.bot.sendTelegramMessage(
+        session.chatId,
+        text.incomeTimezoneInvalid
+      )
+      await this.renderer.render(session)
+      return
+    }
+
     try {
       today = new Intl.DateTimeFormat("sv-SE", {
         timeZone: timezone,
@@ -796,6 +819,48 @@ export class TelegramFlowService {
     try {
       await this.pendingOperations.run(sessionId, async (pending, save) => {
         if (!pending) {
+          const recovered = await this.recoverResolvedIncomeSelection(
+            actor,
+            sessionId,
+            event
+          )
+          if (recovered) {
+            if (!(await this.access.can(actor, recovered.operationType))) {
+              this.logger.warn(
+                "telegram.pending_operation.permission_revoked",
+                {
+                  sessionId,
+                  userId: actor.userId,
+                  action: recovered.operationType,
+                }
+              )
+              await this.bot.sendTelegramMessage(actor.chatId, text.forbidden)
+              return
+            }
+            if (!this.actionAvailable(recovered.operationType)) {
+              this.logger.warn(
+                "telegram.pending_operation.action_unavailable",
+                {
+                  sessionId,
+                  action: recovered.operationType,
+                }
+              )
+              await this.bot.sendTelegramMessage(
+                actor.chatId,
+                text.notAvailable
+              )
+              return
+            }
+            this.logger.info(
+              "telegram.pending_operation.recovered_from_assistance_state",
+              { sessionId, conceptId: recovered.selectedFinancialConcept?.id }
+            )
+            if (this.bot.editMessageReplyMarkup) {
+              shouldInvalidateButtons = true
+            }
+            operationToDispatch = recovered
+            return
+          }
           this.logger.info("telegram.pending_operation.not_found_or_expired", {
             sessionId,
             chatId: actor.chatId,
@@ -838,15 +903,6 @@ export class TelegramFlowService {
           return
         }
 
-        // 3. Verificar que la operación continúa vigente
-        if (pending.expiresAt && Date.now() > pending.expiresAt) {
-          this.logger.info("telegram.pending_operation.expired", {
-            sessionId,
-          })
-          await this.bot.sendTelegramMessage(actor.chatId, text.expired)
-          return
-        }
-
         // 4. Revalidar los permisos del usuario
         if (!(await this.access.can(actor, pending.operationType))) {
           this.logger.warn("telegram.pending_operation.permission_revoked", {
@@ -884,6 +940,7 @@ export class TelegramFlowService {
           this.logger.debug("telegram.pending_operation.already_resolved", {
             sessionId,
           })
+          await this.persistResolvedSelectionEvidence(pending)
           if (this.bot.editMessageReplyMarkup) {
             shouldInvalidateButtons = true
           }
@@ -901,6 +958,15 @@ export class TelegramFlowService {
               .catch(() => undefined)
           }
           await this.bot.sendTelegramMessage(actor.chatId, text.cancelled)
+          return
+        }
+
+        // 3. Verificar que la operación continúa vigente para nuevas selecciones
+        if (pending.expiresAt && Date.now() > pending.expiresAt) {
+          this.logger.info("telegram.pending_operation.expired", {
+            sessionId,
+          })
+          await this.bot.sendTelegramMessage(actor.chatId, text.expired)
           return
         }
 
@@ -1032,6 +1098,7 @@ export class TelegramFlowService {
         pending.status = "RESOLVED"
         pending.updatedAt = Date.now()
         await save(pending)
+        await this.persistResolvedSelectionEvidence(pending)
         operationToDispatch = pending
 
         this.logger.info("telegram.pending_operation.resolved", {
@@ -1064,6 +1131,118 @@ export class TelegramFlowService {
       })
       throw error
     }
+  }
+
+  private async persistResolvedSelectionEvidence(
+    pending: TelegramPendingOperation
+  ): Promise<void> {
+    if (pending.operationType !== "INCOME") return
+    if (!this.assistanceCache) {
+      throw new Error("Telegram Assistance cache is unavailable")
+    }
+    await persistTelegramResolvedSelection(
+      this.assistanceCache,
+      telegramAssistanceStateKey(pending),
+      pending
+    )
+  }
+
+  private async recoverResolvedIncomeSelection(
+    actor: TelegramActor,
+    sessionId: string,
+    event: TelegramEvent
+  ): Promise<TelegramPendingOperation | undefined> {
+    if (!this.assistanceCache) return undefined
+    let raw: string | null
+    try {
+      raw = await this.assistanceCache.get(
+        telegramAssistanceStateKey({
+          churchId: actor.churchId,
+          userId: actor.userId,
+          sessionId,
+        })
+      )
+    } catch (error) {
+      this.logger.warn("telegram.pending_operation.evidence_read_failed", {
+        sessionId,
+        error: logErrorMessage(error),
+      })
+      return undefined
+    }
+    if (!raw) return undefined
+
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      return undefined
+    }
+    const state = parseTelegramAssistanceState(parsed)
+    if (
+      !state ||
+      state.kind !== "SUCCESS" ||
+      state.notification.action !== "INCOME" ||
+      state.notification.deliveryType !== "MANUAL_CONCEPT_PROMPT" ||
+      state.notification.sessionId !== sessionId ||
+      state.notification.correlationId !== sessionId ||
+      state.notification.churchId !== actor.churchId ||
+      state.notification.userId !== actor.userId ||
+      state.notification.chatId !== actor.chatId ||
+      state.notification.telegramUserId !== actor.telegramUserId ||
+      (state.notification.memberId ?? undefined) !==
+        (actor.memberId ?? undefined)
+    ) {
+      return undefined
+    }
+    const pending = state.pendingOperation
+    if (
+      !pending ||
+      pending.operationType !== "INCOME" ||
+      pending.status !== "RESOLVED" ||
+      !pending.selectedFinancialConcept ||
+      pending.sessionId !== sessionId ||
+      pending.churchId !== actor.churchId ||
+      pending.userId !== actor.userId ||
+      pending.chatId !== actor.chatId ||
+      pending.telegramUserId !== actor.telegramUserId ||
+      (pending.memberId ?? undefined) !== (actor.memberId ?? undefined)
+    ) {
+      return undefined
+    }
+    const callback = classifyPendingConceptCallback(
+      pending,
+      event.callback?.data
+    )
+    if (callback.kind === "invalid") return undefined
+    let result
+    try {
+      result = validateGloriaAssistanceResponse(
+        pending.assistanceResponse,
+        "INCOME",
+        pending.options.map((option) => option.id),
+        pending.incomeMode
+      )
+    } catch {
+      return undefined
+    }
+    if (
+      result.status !== "VALID" ||
+      !["UNDEFINED", "ERROR"].includes(result.financialConcept.status) ||
+      !isDeepStrictEqual(
+        pending.options.map((option) => option.id),
+        state.financialConcepts.map((concept) => concept.financialConceptId)
+      ) ||
+      !pending.options.some(
+        (option) => option.id === pending.selectedFinancialConcept?.id
+      ) ||
+      !state.financialConcepts.some(
+        (concept) =>
+          concept.financialConceptId === pending.selectedFinancialConcept?.id
+      )
+    ) {
+      return undefined
+    }
+    return pending
   }
 
   private async deliverPendingKeyboard(
