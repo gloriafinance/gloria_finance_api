@@ -13,7 +13,7 @@ import type {
 
 import type { AssistanceIncomeMode } from "../AssistanceContract"
 
-function incomeModeForAccount(
+export function incomeModeForAccount(
   type: AccountType
 ): AssistanceIncomeMode | undefined {
   switch (type) {

@@ -25,20 +25,82 @@ selección manual usa la misma continuación antes de confirmar el movimiento.
 - Compra: centro de costo → cuenta de disponibilidad → descripción del propósito →
   fotos de la factura.
 - Gasto: centro de costo → cuenta de disponibilidad → descripción del propósito →
-  una foto del comprobante. La máquina de estados, la integración con Assistance, la
-  selección manual de concepto y el registro financiero ya soportan `EXPENSE`, pero
-  permanece **oculto del menú y deshabilitado en producción**
-  (`TELEGRAM_AVAILABLE_ACTIONS = ["PURCHASE"]`) hasta ERP EXPENSE 04. El worker y los
-  callbacks continúan validando `isActionAvailable()`; las pruebas inyectan una
-  disponibilidad controlada para habilitarlo sin cambiar la configuración productiva.
-- Ingreso: **oculto del menú** y deshabilitado; su definición usa cuenta → descripción →
-  fotos. Glória Assistance no lo admite como operación de extracción.
+  una foto del comprobante.
+- Ingreso en efectivo → cuenta → importe → hoy en la zona de la iglesia u otra fecha → motivo.
+- Ingreso bancario → cuenta BANK o WALLET → una foto JPEG/PNG del comprobante → motivo.
+
+`TELEGRAM_AVAILABLE_ACTIONS` solo habilita PURCHASE y EXPENSE. **INCOME sigue
+deshabilitado hasta ERP INCOME 04**. Productor, worker, callbacks y entrega
+diferida comprueban la disponibilidad. Las pruebas la inyectan sin alterar el menú.
 
 La descripción de la operación es texto libre del usuario: 3–160 caracteres, sin
 comandos ni etiquetas del menú. El bot la pide como «¿Para qué fue la compra?» y muestra
 ejemplos como «Compra de productos para organizar un culto especial» o «Compra realizada
 para una venta». Viaja a Glória Assistance y es la `description` de `RecordPurchase` o
-del registro financiero de gasto.
+del registro financiero de gasto o ingreso.
+
+## Registro INCOME
+
+El acuse de BullMQ indica que el ingreso está en proceso. Solo se comunica el éxito
+después del retorno de `CreateFinancialRecord.execute`, con fecha UTC, importe,
+símbolo de la cuenta, concepto y cuenta del registro confirmado. El worker vuelve
+a consultar la región y la zona de la iglesia y comprueba la modalidad contra la
+cuenta activa. Se exige vinculación Telegram vigente y `financial_records:create`
+según la política RBAC del ERP.
+
+El [contrato INCOME](https://github.com/gloriafinance/gloria-assistance/blob/main/docs/INCOME_CONTRACT.md)
+recibe motivo y catálogo original de 1 a 200 conceptos activos con IDs literales.
+El ERP no envía importe, fecha, moneda ni modalidad como campos adicionales.
+
+| Cuenta | Imágenes y respuesta | Datos contables | Efectos |
+| --- | --- | --- | --- |
+| CASH | `images: []`, propiedad `income` ausente | `receivedAmount` y `receivedDate` de sesión | RECONCILED, sin PDF |
+| BANK | Una imagen Base64 y propiedad `income` obligatoria | Solo `income.amount` e `income.date` | CLEARED, PDF original y DEPOSIT con `source.bankId` |
+| WALLET | Modalidad BANK | Mismos datos documentales | CLEARED, PDF original, sin movimiento bancario |
+
+La moneda procede de la cuenta, sin FX. Se exige un decimal positivo con centavos
+exactos y fecha real hasta el día local de la iglesia, persistida a medianoche UTC.
+Se valida el mes antes de subir el PDF y de nuevo en la transacción. El núcleo
+persiste el registro AUTO, incrementa saldo y maestro de disponibilidad y registra
+el movimiento cuando corresponde en una sola transacción, sin centro de costo.
+
+- VALID y MATCHED registra con el concepto devuelto. INVALID, INCOMPLETE y
+  REVIEW_REQUIRED finalizan sin registrar ni ofrecer selección.
+- VALID y UNDEFINED o ERROR ofrece el catálogo original. Los callbacks filtran por
+  vigencia y guardan RESOLVED bajo lock antes del job
+  `telegram-income-registration-<sessionId>`. Un callback repetido recupera el
+  despacho sin cambiar la selección. CANCELLED es terminal. Para registrar manualmente
+  se exige la operación resuelta vigente y el resultado en caché, sin repetir IA.
+- El job inicial conserva `telegram-assistance-registration-<sessionId>`. Redis v4
+  guarda resultado y catálogo antes de registrar, con una huella de modalidad,
+  valores manuales, cuenta, motivo y archivos. El estado pendiente conserva
+  los datos de continuación. La escritura condicional protege la primera respuesta
+  y CAS protege la confirmación y la entrega por `deliveryId`. Una notificación
+  fallida con REGISTERED solo reintenta entrega. La pérdida de Redis o una caída
+  antes de persistir la respuesta impiden garantizar una única llamada remota.
+- MongoDB determina el resultado financiero. El ID usa SHA-256 de iglesia, sesión
+  y operación INCOME, con referencia TELEGRAM_INCOME al mismo ID. Un reintento
+  autorizado recupera el registro equivalente realizado incluso tras cierre o baja
+  del catálogo. Un VOID o datos incompatibles generan conflicto. El PDF está fuera
+  de MongoDB. Solo se limpia el archivo propio descartado con seguridad. Un commit
+  incierto puede dejar un archivo sin referencia y requiere verificación.
+
+### Condición pendiente para ERP INCOME 04
+
+**Bloquear la habilitación en cuentas con abonos automáticos hasta decidir qué
+canal registra cada ingreso.** Asaas busca la disponibilidad por `source.bankId`
+del evento, sin filtrar el tipo en esa consulta. Hay que identificar en cada
+iglesia las BANK o WALLET asociadas a esas integraciones. Un PIX registrado por
+webhook con identidad del proveedor y `bankingExternalReference` puede volver a
+registrarse por Telegram. Assistance no proporciona un identificador bancario
+inequívoco. La identidad por sesión tampoco cubre dos sesiones distintas.
+
+La conciliación automática busca candidatos PENDING o CLEARED por iglesia, cuenta,
+dirección, importe y fecha ±1 día. También existe vinculación manual. Pasar de
+CLEARED a RECONCILED conserva los efectos ya aplicados. Ninguna de estas vías
+impide crear dos registros por canales distintos. Antes de activar se deben excluir
+las cuentas afectadas o definir una vinculación inequívoca. No se deduplica por
+importe, fecha ni concepto.
 
 ## Idioma y región
 
@@ -60,7 +122,7 @@ refieren a la sesión, la revisión y el índice de la opción, no a identificad
 financieros arbitrarios enviados por el usuario. Los catálogos están acotados por
 iglesia y activos; las cuentas de inversión se excluyen porque no pueden financiar una
 compra o gasto. El usuario debe tener el permiso de la acción (`purchases:manage` para
-`PURCHASE`, `financial_records:create` para `EXPENSE`) o ser superusuario. La
+`PURCHASE`, `financial_records:create` para `EXPENSE` e `INCOME`) o ser superusuario. La
 autorización se vuelve a comprobar al procesar el despacho y al entregar notificaciones
 diferidas usando el servicio RBAC existente, incluida su política de caché actual.
 
@@ -109,15 +171,13 @@ Cuerpo JSON:
 }
 ```
 
-- `operationType` es la acción de la sesión; el cliente y el worker admiten `PURCHASE` y
-  `EXPENSE`, aunque en producción solo `PURCHASE` está habilitado por
-  `isActionAvailable()` hasta ERP EXPENSE 04. `INCOME` no es una operación de Assistance.
+- `operationType` coincide con la acción de la sesión (PURCHASE, EXPENSE o INCOME).
 - `provider`, `model` y `reasoningEffort` salen de las variables de entorno.
 - `lang` es `pt-BR`, `es-VE`, `es` o `en`; `country` es `BR` o `VE`.
 - `description` es el propósito escrito por el usuario (3–160 caracteres).
 - `financialConcepts` son los conceptos activos de la iglesia, cargados por el job
   inmediatamente antes de llamar a Assistance: `PURCHASE` usa conceptos PURCHASE y
-  `EXPENSE` usa conceptos OUTGO. El máximo acordado es 200; una lista vacía se rechaza
+  `EXPENSE` usa conceptos OUTGO. `INCOME` usa conceptos INCOME. El máximo acordado es 200; una lista vacía se rechaza
   con un mensaje al usuario y sin llamar al servicio.
   Cada concepto puede incluir `description` (máx. 500); el job la envía cuando existe.
 - `images[i]` es Base64 estándar con padding, **sin** prefijo `data:`; `PURCHASE` envía
@@ -168,8 +228,8 @@ El job valida y almacena la respuesta durante 48 horas en
 `telegram:assistance:state:v4:<encoded churchId>:<encoded userId>:<sessionId>` antes
 de iniciar cualquier registro. La coordinación es común y discrimina explícitamente por
 `session.action` y `response.operationType`: `PURCHASE` delega en
-`TelegramPurchaseRegistration` y `EXPENSE` en `TelegramExpenseRegistration`; cada
-servicio conserva su contrato y responsabilidades. Ambos reutilizan el contexto original,
+`TelegramPurchaseRegistration`, EXPENSE en `TelegramExpenseRegistration` e INCOME en
+`TelegramIncomeRegistration`. Los tres reutilizan el contexto original,
 revalidan usuario, permiso, iglesia, catálogos, datos documentales y mes financiero UTC,
 y solo confirman el resultado cuando el caso de uso transaccional termina correctamente.
 
@@ -201,7 +261,7 @@ estable: `telegram-purchase-registration-<sessionId>` para compras y
 coincidir con `session.action` y con la respuesta cacheada; transporta solo el contexto
 y el concepto seleccionado para revalidar identidad, iglesia, usuario, sesión, operación
 y concepto. La extracción validada permanece en el estado cacheado en Redis, por lo que
-la continuación puede ejecutarse aunque expire la operación pendiente. Si falta la caché
+en PURCHASE y EXPENSE la continuación puede ejecutarse aunque expire la operación pendiente. Si falta la caché
 o está corrupta/expirada, falla explícitamente y no llama a Assistance. No existe una
 segunda copia duradera de la extracción ni una nueva llamada a Assistance.
 
@@ -292,7 +352,7 @@ Cada actualización y cada job emiten logs estructurados con `requestId`, `servi
   el cuerpo de la respuesta de Assistance.
 - Para seguir una compra: filtrar por `jsonPayload.sessionId="<uuid>"`; el job usa el
   mismo `sessionId` como `jobId`.
-- El mensaje final al usuario incluye el `status` real de la extracción (`VALID`,
+- Para resultados documentales de compra el mensaje incluye el `status` real de la extracción (`VALID`,
   `INVALID`, `INCOMPLETE`, `REVIEW_REQUIRED`), el total y los ítems cuando `purchase`
   existe, y hasta tres incidencias. El log `gloria_assistance.request_body` permite
   comparar los campos enviados con una prueba manual.
@@ -308,6 +368,8 @@ jsonPayload.sessionId="<uuid>"
 
 ```bash
 bun test test/Webhook/TelegramFlow.spec.ts test/Webhook/Telegram.controller.spec.ts test/package
+# Exportar MONGO_TEST_URI (replica set) y REDIS_TEST_URL de instancias aisladas.
+bun test test/Financial/integration/financialTransactionConsistency.integration.spec.ts test/package/telegram-assistance-state.integration.spec.ts
 bun run typecheck
 ```
 

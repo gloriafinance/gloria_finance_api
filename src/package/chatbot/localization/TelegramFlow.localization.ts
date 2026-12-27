@@ -26,7 +26,19 @@ const catalogs = {
     incomeCashAttachment:
       "Para recebimentos em dinheiro, envie apenas os dados solicitados.",
     incomeComplete:
-      "Dados do recebimento coletados. Nenhum lançamento foi registrado.",
+      "Recebemos os dados. O registro da receita está em processamento.",
+    incomePrompt: "Selecione o conceito financeiro da receita.",
+    incomeRegistered: "✅ Receita registrada",
+    incomeFailure: {
+      document:
+        "Dados ou comprovante inválidos. Não foi possível registrar a receita.",
+      authorization: "Você não tem autorização para registrar a receita.",
+      catalog: "Conta ou conceito de receita indisponível.",
+      period: "Período financeiro fechado ou indisponível.",
+      conflict: "A receita conflita com um registro existente.",
+      technical:
+        "Não foi possível confirmar a receita. Consulte o Glória Finance.",
+    },
     welcome: "Selecione a operação desejada.",
     help: "Selecione uma operação no menu. Para compras, escreva para que foi a compra e envie as fotos. Para despesas, descreva a finalidade e envie uma imagem do comprovante. Depois, pressione Finalizar.",
     forbidden: "Você não tem permissão para realizar esta operação.",
@@ -172,7 +184,18 @@ const catalogs = {
     incomeCashAttachment:
       "Para ingresos en efectivo, envía solo los datos solicitados.",
     incomeComplete:
-      "Datos del ingreso recopilados. Aún no se ha registrado ningún movimiento.",
+      "Recibimos los datos. El registro del ingreso está en proceso.",
+    incomePrompt: "Selecciona el concepto financiero del ingreso.",
+    incomeRegistered: "✅ Ingreso registrado",
+    incomeFailure: {
+      document:
+        "Datos o comprobante inválidos. No se pudo registrar el ingreso.",
+      authorization: "No tienes autorización para registrar el ingreso.",
+      catalog: "Cuenta o concepto de ingreso no disponible.",
+      period: "Período financiero cerrado o no disponible.",
+      conflict: "El ingreso entra en conflicto con un registro existente.",
+      technical: "No se pudo confirmar el ingreso. Consulta Glória Finance.",
+    },
     welcome: "Selecciona la operación deseada.",
     help: "Selecciona una operación en el menú. Para compras, escribe para qué fue la compra y envía las fotos. Para gastos, describe su finalidad y envía una imagen del comprobante. Después, presiona Finalizar.",
     forbidden: "No tienes permiso para realizar esta operación.",
@@ -315,8 +338,17 @@ const catalogs = {
       "The church time zone configuration is invalid. Please contact support.",
     incomeDescriptionInvalid: "Enter a reason between 3 and 160 characters.",
     incomeCashAttachment: "For cash receipts, send only the requested details.",
-    incomeComplete:
-      "Income details collected. No transaction has been recorded.",
+    incomeComplete: "Income details received. Processing is pending.",
+    incomePrompt: "Select the financial concept for this income.",
+    incomeRegistered: "✅ Income recorded",
+    incomeFailure: {
+      document: "Invalid details or receipt. Income could not be recorded.",
+      authorization: "You are not authorized to record income.",
+      catalog: "Income account or concept unavailable.",
+      period: "Financial period closed or unavailable.",
+      conflict: "Income conflicts with an existing record.",
+      technical: "Income could not be confirmed. Check Glória Finance.",
+    },
     welcome: "Select an operation.",
     help: "Select an operation from the menu. For purchases, write what the purchase was for and send the photos. For expenses, describe its purpose and send one receipt image. Then press Finish.",
     forbidden: "You are not authorized to perform this operation.",
@@ -456,19 +488,21 @@ export function telegramAssistanceFailureMessage(
 ): string {
   const text = telegramFlowText(lang)
   const message =
-    action === "EXPENSE"
-      ? {
-          document: text.failureDocumentExpense,
-          unavailable: text.failureUnavailableExpense,
-          timeout: text.failureTimeoutExpense,
-          internal: text.failureInternalExpense,
-        }[category]
-      : {
-          document: text.failureDocument,
-          unavailable: text.failureUnavailable,
-          timeout: text.failureTimeout,
-          internal: text.failureInternal,
-        }[category]
+    action === "INCOME"
+      ? text.incomeFailure[category === "document" ? "document" : "technical"]
+      : action === "EXPENSE"
+        ? {
+            document: text.failureDocumentExpense,
+            unavailable: text.failureUnavailableExpense,
+            timeout: text.failureTimeoutExpense,
+            internal: text.failureInternalExpense,
+          }[category]
+        : {
+            document: text.failureDocument,
+            unavailable: text.failureUnavailable,
+            timeout: text.failureTimeout,
+            internal: text.failureInternal,
+          }[category]
   return `${message}\n\n${text.reference} ${sessionId}`
 }
 export function stepPrompt(
@@ -602,8 +636,10 @@ function formatDocumentDate(dateStr?: string | null): string | undefined {
 
 export function telegramManualConceptSelectionMessage(
   lang: string,
-  result: GloriaAssistancePurchaseResponse | GloriaAssistanceExpenseResponse
+  result: import("../services/GloriaAssistance.client").GloriaAssistanceResponse
 ): string {
+  if (result.operationType === "INCOME")
+    return telegramFlowText(lang).incomePrompt
   const text = telegramFlowText(lang)
   const lines: string[] = []
 
@@ -741,4 +777,28 @@ export function telegramExpenseRegistrationFailureMessage(
     conflict: text.expenseRegistrationConflict,
     technical: text.expenseRegistrationTechnical,
   }[category]
+}
+
+export function telegramIncomeRegistered(
+  lang: string,
+  record: import("@/Financial/domain").FinanceRecord
+) {
+  const text = telegramFlowText(lang)
+  const account = record.getAvailabilityAccount()
+  return [
+    text.incomeRegistered,
+    "",
+    text.registeredExpenseDate +
+      " " +
+      record.getDate().toISOString().slice(0, 10),
+    text.registeredExpenseAmount +
+      " " +
+      account.symbol +
+      " " +
+      record.getAmount().toFixed(2),
+    text.registeredExpenseConcept +
+      " " +
+      record.getFinancialConcept().getName(),
+    text.registeredExpenseAccount + " " + account.accountName,
+  ].join("\n")
 }

@@ -826,6 +826,7 @@ export class TelegramFlowService {
         }
 
         if (
+          pending.sessionId !== sessionId ||
           !pending.assistanceResponse ||
           pending.assistanceResponse.operationType !== pending.operationType
         ) {

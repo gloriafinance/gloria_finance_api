@@ -1730,44 +1730,111 @@ describe("Telegram Manual Financial Concept Selection", () => {
       )
     })
 
-    it("27b2. EXPENSE selection recovers an enqueue failure on repeated callback without reselecting", async () => {
-      const pending = createInitialExpensePendingOperation()
-      const dispatchPurchaseRegistration = jest
-        .fn<
-          (operation: TelegramPendingOperation, lang: string) => Promise<void>
-        >()
-        .mockRejectedValueOnce(new Error("queue unavailable"))
-        .mockResolvedValueOnce(undefined)
-      const f = createFlowFixture({
-        pendingOperation: pending,
-        dispatchPurchaseRegistration,
-        actionAvailable: enableExpense,
-      })
-      const callback = pendingOperationCallbackData(pending, "0")
+    function pendingIncome() {
+      const { costCenterId, ...base } = createInitialExpensePendingOperation()
+      return {
+        ...base,
+        operationType: "INCOME",
+        country: "BR",
+        incomeMode: "CASH",
+        receivedDate: "2026-01-10",
+        receivedAmount: "200.00",
+        attachments: [],
+        assistanceResponse: {
+          requestId: "session-1",
+          operationType: "INCOME",
+          status: "VALID",
+          issues: [],
+          financialConcept: { status: "UNDEFINED", financialConceptId: null },
+        },
+      } as TelegramPendingOperation
+    }
 
-      await expect(f.sendCallback(callback)).rejects.toThrow(
-        "queue unavailable"
-      )
-      const resolved = (await f.pendingStore.get("session-1"))!
-      expect(resolved.status).toBe("RESOLVED")
-      expect(resolved.selectedFinancialConcept).toEqual({
-        id: "c-1",
-        name: "Concept 1",
-      })
-
-      await f.sendCallback(pendingOperationCallbackData(pending, "1"))
-
-      const afterRecovery = (await f.pendingStore.get("session-1"))!
-      expect(afterRecovery.status).toBe("RESOLVED")
-      expect(afterRecovery.selectedFinancialConcept).toEqual({
-        id: "c-1",
-        name: "Concept 1",
-      })
-      expect(dispatchPurchaseRegistration).toHaveBeenCalledTimes(2)
-      expect(f.messages.at(-1)).toContain(
-        "Concepto financiero seleccionado: Concept 1"
-      )
+    it("INCOME verifies availability, expiry, permission and original active catalog", async () => {
+      for (const scenario of [
+        "disabled",
+        "expired",
+        "revoked",
+        "deactivated",
+      ]) {
+        const pending = pendingIncome()
+        if (scenario === "expired") pending.expiresAt = Date.now() - 1
+        const dispatch = jest.fn(async () => undefined)
+        const f = createFlowFixture({
+          pendingOperation: pending,
+          allowed: scenario !== "revoked",
+          actionAvailable: () => scenario !== "disabled",
+          dispatchPurchaseRegistration: dispatch,
+          activeConcepts: [
+            { id: "new", label: "Nuevo" },
+            { id: "c-2", label: "Oferta" },
+          ],
+        })
+        await f.sendCallback(pendingOperationCallbackData(pending, "0"))
+        expect(dispatch).not.toHaveBeenCalled()
+        const current = await f.pendingStore.get("session-1")
+        expect(current?.status).toBe("PENDING")
+        if (scenario === "deactivated")
+          expect(current?.options).toEqual([{ id: "c-2", label: "Oferta" }])
+      }
     })
+    it("INCOME ignores stale callbacks and cannot reactivate cancelled selections", async () => {
+      const op = pendingIncome()
+      op.revision = 1
+      const f = createFlowFixture({
+        pendingOperation: op,
+        actionAvailable: () => true,
+      })
+      await f.sendCallback("c:session-1:0:0")
+      expect((await f.pendingStore.get("session-1"))?.status).toBe("PENDING")
+      await f.sendCallback("c:session-1:1:cancel")
+      await f.sendCallback("c:session-1:1:0")
+      expect((await f.pendingStore.get("session-1"))?.status).toBe("CANCELLED")
+    })
+    it.each(["EXPENSE", "INCOME"])(
+      "%s recovers enqueue failure without reselecting",
+      async (action) => {
+        const pending =
+          action === "INCOME"
+            ? pendingIncome()
+            : createInitialExpensePendingOperation()
+        const dispatchPurchaseRegistration = jest
+          .fn<
+            (operation: TelegramPendingOperation, lang: string) => Promise<void>
+          >()
+          .mockRejectedValueOnce(new Error("queue unavailable"))
+          .mockResolvedValueOnce(undefined)
+        const f = createFlowFixture({
+          pendingOperation: pending,
+          dispatchPurchaseRegistration,
+          actionAvailable: () => true,
+        })
+        const callback = pendingOperationCallbackData(pending, "0")
+
+        await expect(f.sendCallback(callback)).rejects.toThrow(
+          "queue unavailable"
+        )
+        const resolved = (await f.pendingStore.get("session-1"))!
+        expect(resolved.status).toBe("RESOLVED")
+        expect(resolved.selectedFinancialConcept).toEqual({
+          id: "c-1",
+          name: "Concept 1",
+        })
+
+        await f.sendCallback(pendingOperationCallbackData(pending, "1"))
+
+        const afterRecovery = (await f.pendingStore.get("session-1"))!
+        expect(afterRecovery.status).toBe("RESOLVED")
+        expect(afterRecovery.selectedFinancialConcept).toEqual({
+          id: "c-1",
+          name: "Concept 1",
+        })
+        expect(dispatchPurchaseRegistration).toHaveBeenCalledTimes(2)
+        expect(f.messages.at(-1)).toContain(
+          "Concepto financiero seleccionado: Concept 1"
+        )
+      }
+    )
 
     it("27c. EXPENSE manual selection maps the shown concept after reordering and hides newly added concepts", async () => {
       const persistedOptions = [

@@ -1,3 +1,5 @@
+import { TelegramIncomeRegistrationError } from "@/package/chatbot/services/TelegramIncomeRegistration"
+import { JPEG_RECEIPT_BASE64 } from "../fixtures/telegram-receipts"
 import { describe, expect, it, jest } from "bun:test"
 import { UnrecoverableError } from "bullmq"
 import type Redis from "ioredis"
@@ -144,6 +146,7 @@ const defaultConcepts = [{ id: "concept-1", label: "Compra operativa" }]
 
 function fixture(
   options: {
+    incomeMode?: "BANK" | "CASH"
     allowed?: boolean
     catalogIds?: Partial<Record<CatalogStep, string>>
     cached?: string | null
@@ -164,7 +167,7 @@ function fixture(
   }
   const downloadFile = jest.fn(async (file: TelegramAttachment) => ({
     mimeType: file.mimeType,
-    data: "BASE64",
+    data: options.incomeMode ? JPEG_RECEIPT_BASE64 : "BASE64",
   }))
   const generate = jest.fn(async () => assistanceResult)
   let cachedValue = options.cached ?? null
@@ -233,7 +236,25 @@ function fixture(
     })),
   }
 
+  const incomeRegistration = {
+    execute: jest.fn(async () => ({
+      financialRecord: {
+        getDate: () => new Date("2026-01-12"),
+        getAmount: () => 200,
+        getAvailabilityAccount: () => ({ accountName: "Caja", symbol: "Bs" }),
+        getFinancialConcept: () => ({ getName: () => "Oferta" }),
+      },
+    })),
+  }
   const deps = {
+    incomeRegistration,
+    language: {
+      resolve: async () => ({
+        lang: "es",
+        country: "BR",
+        timezone: "America/Sao_Paulo",
+      }),
+    },
     bot: {
       sendTelegramMessage,
       sendOptions,
@@ -246,7 +267,9 @@ function fixture(
           if (step === "FINANCIAL_CONCEPT") {
             return options.concepts ?? defaultConcepts
           }
-          return [{ id: ids[step], label: step }]
+          return [
+            { id: ids[step], label: step, incomeMode: options.incomeMode },
+          ]
         }
       ),
     },
@@ -272,6 +295,7 @@ function fixture(
   }
 
   return {
+    incomeRegistration,
     job: new TelegramAssistanceJob(
       deps as unknown as Partial<TelegramAssistanceDependencies>
     ),
@@ -1325,34 +1349,221 @@ describe("TelegramAssistanceJob", () => {
     expect(f.messages.at(-1)).toBe(telegramFlowText("es").rejected)
   })
 
-  it.each([false, true])(
-    "blocks a complete INCOME job before Assistance even with availability override %s",
-    async (overrideAvailability) => {
-      const f = fixture(
-        overrideAvailability ? { actionAvailable: () => true } : {}
-      )
+  function income(
+    incomeMode: "CASH" | "BANK",
+    status: "MATCHED" | "UNDEFINED" | "ERROR" = "MATCHED"
+  ) {
+    const cash = incomeMode === "CASH"
+    const data = session({
+      action: "INCOME",
+      data: {
+        incomeMode,
+        availabilityAccountId: "account-1",
+        description: "Oferta semanal",
+        attachments: cash ? [] : session().data.attachments,
+        ...(cash
+          ? { receivedAmount: "200.00", receivedDate: "2026-01-12" }
+          : {}),
+      },
+    })
+    const f = fixture({ incomeMode, actionAvailable: () => true })
+    const response: GloriaAssistanceResponse = {
+      requestId: "ai-1",
+      operationType: "INCOME",
+      status: "VALID",
+      issues: [],
+      financialConcept: {
+        status,
+        financialConceptId: status === "MATCHED" ? "concept-1" : null,
+      },
+      ...(cash ? {} : { income: { date: "2026-01-12", amount: "200.000" } }),
+    }
+    f.generate.mockResolvedValue(response)
+    return { ...f, data }
+  }
+  it("keeps INCOME disabled in production", async () => {
+    const f = fixture()
+    await f.job.handle(income("BANK").data)
+    expect(f.messages.at(-1)).toBe(telegramFlowText("es").notAvailable)
+    expect(f.generate).not.toHaveBeenCalled()
+  })
 
-      await f.job.handle(
-        session({
-          action: "INCOME",
-          stepIndex: 2,
-          data: {
-            incomeMode: "BANK",
-            availabilityAccountId: "account-1",
-            description: "Ofrenda del domingo",
-            attachments: [
-              { fileId: "file-1", mimeType: "image/jpeg", messageId: 5 },
-            ],
-          },
-        })
-      )
-
-      expect(f.downloadFile).not.toHaveBeenCalled()
+  it.each([
+    "telegram-assistance-session-1",
+    "telegram-assistance-registration-other",
+    "telegram-income-registration-other",
+    "telegram-expense-registration-session-1",
+  ])("rejects historical or mismatched INCOME job %s", async (jobId) => {
+    const f = income("CASH")
+    await expect(f.job.handle({ ...f.data, jobId })).rejects.toThrow()
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(f.incomeRegistration.execute).not.toHaveBeenCalled()
+  })
+  it("rejects a changed account mode before downloading", async () => {
+    const f = fixture({ incomeMode: "CASH", actionAvailable: () => true })
+    await f.job.handle(income("BANK").data)
+    expect(f.generate).not.toHaveBeenCalled()
+    expect(f.downloadFile).not.toHaveBeenCalled()
+    expect(f.messages.at(-1)).toBe(telegramFlowText("es").incomeFailure.catalog)
+  })
+  it.each([0, 201])(
+    "rejects INCOME catalog with %i entries before extraction",
+    async (count) => {
+      const f = fixture({
+        incomeMode: "BANK",
+        actionAvailable: () => true,
+        concepts: Array.from({ length: count }, (_, i) => ({
+          id: String(i),
+          label: "Oferta",
+        })),
+      })
+      await f.job.handle(income("BANK").data)
       expect(f.generate).not.toHaveBeenCalled()
-      expect(f.messages.at(-1)).toBe(telegramFlowText("es").notAvailable)
+      expect(f.downloadFile).not.toHaveBeenCalled()
     }
   )
-
+  it("retries a transient INCOME failure using the original response", async () => {
+    const f = income("BANK")
+    f.incomeRegistration.execute.mockRejectedValueOnce(
+      new TelegramIncomeRegistrationError("technical", true, "timeout")
+    )
+    await expect(f.job.handle(f.data)).rejects.toThrow("timeout")
+    await f.job.handle(f.data)
+    expect(f.generate).toHaveBeenCalledTimes(1)
+    expect(f.downloadFile).toHaveBeenCalledTimes(1)
+    expect(f.incomeRegistration.execute).toHaveBeenCalledTimes(2)
+  })
+  it("stores terminal INCOME failure without a false confirmation", async () => {
+    const f = income("CASH")
+    f.incomeRegistration.execute.mockRejectedValueOnce(
+      new TelegramIncomeRegistrationError("period", false, "closed")
+    )
+    await f.job.handle(f.data)
+    await f.job.handle(f.data)
+    expect(f.incomeRegistration.execute).toHaveBeenCalledTimes(1)
+    expect(f.messages).toEqual([telegramFlowText("es").incomeFailure.period])
+  })
+  for (const mode of ["CASH", "BANK"] as const) {
+    it(
+      "registers matched " +
+        mode +
+        " and retries notification without repeating effects",
+      async () => {
+        const f = income(mode)
+        f.notify.mockRejectedValueOnce(new Error("delivery unavailable"))
+        await expect(f.job.handle(f.data)).rejects.toThrow()
+        await f.job.handle(f.data)
+        expect(f.generate).toHaveBeenCalledTimes(1)
+        expect(f.downloadFile).toHaveBeenCalledTimes(mode === "CASH" ? 0 : 1)
+        const request = f.generate.mock.calls[0]![0]
+        expect(request.images).toEqual(
+          mode === "CASH" ? [] : [JPEG_RECEIPT_BASE64]
+        )
+        expect(Object.keys(request).sort()).toEqual([
+          "correlationId",
+          "country",
+          "description",
+          "financialConcepts",
+          "images",
+          "lang",
+          "operationType",
+          "requestId",
+        ])
+        expect(f.incomeRegistration.execute).toHaveBeenCalledTimes(1)
+        expect(f.messages.at(-1)).toContain("Bs 200.00")
+      }
+    )
+    for (const classification of ["UNDEFINED", "ERROR"] as const)
+      it(
+        "resumes " +
+          mode +
+          " " +
+          classification +
+          " only from a resolved selection",
+        async () => {
+          const f = income(mode, classification)
+          await f.job.handle(f.data)
+          const state = JSON.parse((await f.cache.get())!)
+          expect(state.pendingOperation).toMatchObject(f.data.data)
+          expect(state.pendingOperation).not.toHaveProperty("costCenterId")
+          expect(f.incomeRegistration.execute).not.toHaveBeenCalled()
+          const op = {
+            ...state.pendingOperation,
+            status: "RESOLVED",
+            selectedFinancialConcept: { id: "concept-1", name: "Oferta" },
+          }
+          f.getPendingOperation.mockResolvedValue(op)
+          const continuation = {
+            ...f.data,
+            revision: op.revision,
+            requestId: op.requestId,
+            jobId: "telegram-income-registration-session-1",
+            data: { ...f.data.data, financialConceptId: "concept-1" },
+          }
+          await f.job.handle(continuation)
+          await f.job.handle(continuation)
+          expect(f.incomeRegistration.execute).toHaveBeenCalledTimes(1)
+          expect(f.incomeRegistration.execute).toHaveBeenCalledWith(
+            expect.objectContaining({
+              selectedFinancialConceptId: "concept-1",
+              incomeMode: mode,
+            })
+          )
+          for (const bad of [
+            null,
+            "{}",
+            JSON.stringify({ ...state, result: assistanceResult }),
+            JSON.stringify({
+              ...state,
+              result: { ...state.result, income: null },
+            }),
+          ]) {
+            f.cache.get.mockResolvedValueOnce(bad)
+            await expect(f.job.handle(continuation)).rejects.toThrow()
+          }
+          expect(f.generate).toHaveBeenCalledTimes(1)
+          expect(f.incomeRegistration.execute).toHaveBeenCalledTimes(1)
+        }
+      )
+  }
+  it.each(["INVALID", "INCOMPLETE", "REVIEW_REQUIRED"])(
+    "does not offer manual recovery for %s BANK evidence",
+    async (status) => {
+      const f = income("BANK")
+      const result = {
+        operationType: "INCOME",
+        requestId: "ai",
+        status,
+        income:
+          status === "REVIEW_REQUIRED"
+            ? { date: "2026-01-01", amount: "200.00" }
+            : null,
+        financialConcept: { status: "NOT_EVALUATED", financialConceptId: null },
+        issues: [{ field: "", message: "Invalid", code: "INVALID" }],
+      }
+      f.generate.mockResolvedValue(result)
+      await f.job.handle(f.data)
+      await f.job.handle(f.data)
+      expect(f.generate).toHaveBeenCalledTimes(1)
+      expect(f.incomeRegistration.execute).not.toHaveBeenCalled()
+      const state = JSON.parse((await f.cache.get())!)
+      expect(state.result).toEqual(result)
+      expect(state).not.toHaveProperty("pendingOperation")
+      expect(f.messages.at(-1)).toBe(
+        telegramFlowText("es").incomeFailure.document
+      )
+    }
+  )
+  it("uses the cached income response after Redis fails following commit", async () => {
+    const f = income("CASH")
+    f.cache.eval.mockRejectedValueOnce(new Error("redis"))
+    await expect(f.job.handle(f.data)).rejects.toThrow()
+    expect(f.messages).toHaveLength(0)
+    await f.job.handle(f.data)
+    expect(f.generate).toHaveBeenCalledTimes(1)
+    expect(f.incomeRegistration.execute).toHaveBeenCalledTimes(2)
+    expect(f.messages.at(-1)).toContain("Ingreso registrado")
+  })
   it("rejects a church outside the supported regions", async () => {
     const f = fixture()
 

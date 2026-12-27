@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util"
+import { isIncomeDate, parseIncomeAmount } from "../types/TelegramIncomeValues"
 import type Redis from "ioredis"
 import type {
   GloriaAssistanceFinancialConcept,
@@ -36,7 +38,7 @@ export type TelegramAssistanceFailureCategory =
 
 export type TelegramPurchaseRegistrationStatus = "REGISTERED" | "FAILED"
 
-export type TelegramPurchaseRegistrationState = {
+export type TelegramRegistrationState = {
   status: TelegramPurchaseRegistrationStatus
   category?:
     | "document"
@@ -52,9 +54,10 @@ export type TelegramAssistanceSuccessState = {
   version: 4
   kind: "SUCCESS"
   result: GloriaAssistanceResponse
+  incomeSessionKey?: string
   financialConcepts: GloriaAssistanceFinancialConcept[]
   pendingOperation?: TelegramPendingOperation
-  registration?: TelegramPurchaseRegistrationState
+  registration?: TelegramRegistrationState
   notification: TelegramNotification
 }
 
@@ -182,7 +185,28 @@ function parseSuccessState(
   const pendingOperation = isPendingOperation(value.pendingOperation)
     ? value.pendingOperation
     : undefined
-  const registration = isPurchaseRegistrationState(value.registration)
+  if (notification.action === "INCOME") {
+    if (
+      !isNonEmptyString(value.incomeSessionKey) ||
+      !isRecord(value.result) ||
+      value.result.operationType !== "INCOME" ||
+      !financialConcepts.length ||
+      new Set(financialConcepts.map((c) => c.financialConceptId)).size !==
+        financialConcepts.length
+    )
+      return undefined
+    if (
+      pendingOperation &&
+      (!isDeepStrictEqual(pendingOperation.assistanceResponse, value.result) ||
+        pendingOperation.requestId !== value.result.requestId ||
+        !isDeepStrictEqual(
+          pendingOperation.options.map((o) => o.id),
+          financialConcepts.map((c) => c.financialConceptId)
+        ))
+    )
+      return undefined
+  }
+  const registration = isRegistrationState(value.registration)
     ? value.registration
     : undefined
   if (value.registration !== undefined && !registration) return undefined
@@ -217,6 +241,9 @@ function parseSuccessState(
     kind: "SUCCESS",
     result: value.result,
     financialConcepts,
+    ...(isNonEmptyString(value.incomeSessionKey)
+      ? { incomeSessionKey: value.incomeSessionKey }
+      : {}),
     ...(pendingOperation !== undefined ? { pendingOperation } : {}),
     ...(registration !== undefined ? { registration } : {}),
     notification,
@@ -380,9 +407,9 @@ function isFailureCategory(
   )
 }
 
-function isPurchaseRegistrationState(
+function isRegistrationState(
   value: unknown
-): value is TelegramPurchaseRegistrationState {
+): value is TelegramRegistrationState {
   if (!isRecord(value)) return false
   const category = value.category
   return (
@@ -428,13 +455,31 @@ function isPendingOperation(value: unknown): value is TelegramPendingOperation {
   return (
     isNonEmptyString(value.sessionId) &&
     isNonEmptyString(value.requestId) &&
-    (operationType === "PURCHASE" || operationType === "EXPENSE") &&
+    (operationType === "INCOME"
+      ? !("costCenterId" in value) &&
+        isNonEmptyString(value.country) &&
+        Array.isArray(attachments) &&
+        isRecord(assistanceResponse) &&
+        (value.incomeMode === "CASH"
+          ? attachments.length === 0 &&
+            !("income" in assistanceResponse) &&
+            isNonEmptyString(value.receivedAmount) &&
+            parseIncomeAmount(value.receivedAmount, "en") ===
+              value.receivedAmount &&
+            isNonEmptyString(value.receivedDate) &&
+            isIncomeDate(value.receivedDate)
+          : value.incomeMode === "BANK" &&
+            attachments.length === 1 &&
+            "income" in assistanceResponse &&
+            !("receivedDate" in value) &&
+            !("receivedAmount" in value))
+      : (operationType === "PURCHASE" || operationType === "EXPENSE") &&
+        isNonEmptyString(value.costCenterId)) &&
     isNonEmptyString(value.churchId) &&
     isNonEmptyString(value.userId) &&
     isNonEmptyString(value.chatId) &&
     isNonEmptyString(value.telegramUserId) &&
     (value.memberId === undefined || isNonEmptyString(value.memberId)) &&
-    isNonEmptyString(value.costCenterId) &&
     isNonEmptyString(value.availabilityAccountId) &&
     isNonEmptyString(value.description) &&
     isRecord(assistanceResponse) &&
