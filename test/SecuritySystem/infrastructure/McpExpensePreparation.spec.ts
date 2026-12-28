@@ -157,11 +157,14 @@ describe("MCP expense adapter", () => {
       },
       { transaction: undefined }
     )
-    expect(f.conceptOne).toHaveBeenCalledWith({
-      churchId: reference.churchId,
-      financialConceptId: request.financialConceptId,
-      active: true,
-    })
+    expect(f.conceptOne).toHaveBeenCalledWith(
+      {
+        churchId: reference.churchId,
+        financialConceptId: request.financialConceptId,
+        active: true,
+      },
+      { transaction: undefined }
+    )
     expect(f.centerOne).toHaveBeenCalledWith(
       request.costCenterId,
       reference.churchId,

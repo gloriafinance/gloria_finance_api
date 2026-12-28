@@ -3623,6 +3623,9 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
           arguments: {},
         })
         expect(options.isError).not.toBe(true)
+        expect(options.structuredContent?.concepts).toEqual([
+          {financialConceptId:"outgo",name:"Same synthetic concept"},
+        ])
         expect(options.structuredContent?.costCenters).toEqual([
           { costCenterId: "expense-center", name: "Administration" },
         ])

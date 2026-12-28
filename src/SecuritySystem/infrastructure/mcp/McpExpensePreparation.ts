@@ -213,9 +213,8 @@ export class McpExpensePreparation {
           draft,
           tx
         )
-        // The selected labels and type are the contents the human confirmed.
+        // Compare the selected labels shown to the person.
         if (
-          account.getType() !== draft.accountType ||
           account.getAccountName() !== draft.accountName ||
           concept.getName() !== draft.financialConceptName ||
           center.getCostCenterName() !== draft.costCenterName

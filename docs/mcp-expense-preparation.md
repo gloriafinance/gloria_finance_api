@@ -24,7 +24,7 @@ Un cliente anterior no recibe nuevos permisos por activar el flag.
 La página first-party muestra el contenido sin ejecutar pagos. El usuario
 autentica y confirma expresamente un gasto YA pagado. La autorización fresh
 y el CAS siguen el patrón del ingreso; reconsulta cuenta, concepto y centro
-de costo activos y compara las etiquetas, tipo y símbolo mostrados. El CAS
+de costo activos y compara las etiquetas y el símbolo mostrados. El CAS
 y el core `CreateFinancialRecord` se ejecutan en una sola transacción, con
 OUTGO/MANUAL/CLEARED, actor y tenant derivados del servidor. El core
 descuenta saldo, actualiza los dos maestros y para BANK registra el retiro

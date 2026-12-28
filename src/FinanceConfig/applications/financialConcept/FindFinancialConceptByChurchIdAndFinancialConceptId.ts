@@ -25,9 +25,9 @@ export class FindFinancialConceptByChurchIdAndFinancialConceptId {
       financialConceptId,
       active: true,
     }
-    const financialConcept = transaction
-      ? await this.financialConceptRepository.one(filter, { transaction })
-      : await this.financialConceptRepository.one(filter)
+    const financialConcept = await this.financialConceptRepository.one(filter, {
+      transaction,
+    })
 
     if (!financialConcept) {
       this.logger.error(`Financial concept not found`)
