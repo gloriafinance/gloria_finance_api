@@ -1385,6 +1385,17 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
             { symbol: "US$", income: 30, expenses: 5, net: 25 },
           ]),
         })
+        expect(
+          (summary.structuredContent as { resultByCurrency: unknown[] })
+            .resultByCurrency
+        ).toHaveLength(2)
+        expect(
+          (
+            summary.structuredContent as {
+              accountPeriodNetByCurrency: unknown[]
+            }
+          ).accountPeriodNetByCurrency
+        ).toHaveLength(2)
         const sourceReport = await incomeStatement.execute({
           ...period,
           churchId,

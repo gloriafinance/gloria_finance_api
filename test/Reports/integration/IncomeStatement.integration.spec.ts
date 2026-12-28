@@ -330,10 +330,14 @@ suite("Income statement on isolated MongoDB replica set", () => {
       },
     ])
     const report = await useCase.execute(period)
-    expect(report.summary).toEqual(expected.summary)
-    expect(report.cashFlowSnapshot.availabilityAccounts.totals).toEqual(
-      expected.cashFlowSnapshot.availabilityAccounts.totals
-    )
+    // Mongo aggregation group order is not contractual. Compare exact keyed
+    // values and cardinality without imposing a new source sort.
+    expect(report.summary).toHaveLength(expected.summary.length)
+    expect(report.summary).toEqual(expect.arrayContaining(expected.summary))
+    const actualTotals = report.cashFlowSnapshot.availabilityAccounts.totals
+    const expectedTotals = expected.cashFlowSnapshot.availabilityAccounts.totals
+    expect(actualTotals).toHaveLength(expectedTotals.length)
+    expect(actualTotals).toEqual(expect.arrayContaining(expectedTotals))
 
     for (const collectionName of [
       "availability_accounts_master",

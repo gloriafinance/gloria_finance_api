@@ -77,7 +77,12 @@ PENDING y VOID se mantienen en el listado, no indican realización. Orden
 date DESC, sin garantía de desempate entre fechas iguales ni snapshot
 across pages. El conteo y nextPag provienen de la fuente estándar; si
 nextPag supera 1000, consultar rango menor en vez de inferir fin o inventar
-página. Las lecturas de count y página no son una transacción snapshot.
+página. Las lecturas de count y página no son una transacción snapshot. Count es
+exacto al tenant escalar y filtro fuente, no una auditoría de campos no
+leídos de otras páginas: una fila malformada de ese tenant puede contar
+aunque esté fuera de la página. Si una fila inválida llega a la página
+solicitada, falla la respuesta íntegra; no se agrega scan de validación
+global ni se ocultan filas.
 
 ## Corrección de aislamiento en la fuente (evidencia real)
 
