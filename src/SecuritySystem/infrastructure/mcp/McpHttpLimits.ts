@@ -4,12 +4,22 @@ export const MCP_BODY_TIMEOUT_MS = 5000
 export const MCP_REQUEST_TIMEOUT_MS = 30000
 
 export type McpEndpoint =
-  "mcp" | "authorize" | "login" | "consent" | "token" | "metadata" | "blocked"
+  | "mcp"
+  | "authorize"
+  | "login"
+  | "consent"
+  | "login-page"
+  | "consent-page"
+  | "token"
+  | "metadata"
+  | "blocked"
 const LIMITS: Record<McpEndpoint, number> = {
   mcp: 120,
   authorize: 20,
   login: 10,
   consent: 20,
+  "login-page": 30,
+  "consent-page": 30,
   token: 30,
   metadata: 60,
   blocked: 20,

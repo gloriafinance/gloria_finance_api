@@ -1,10 +1,9 @@
 import { z } from "zod"
-import { verifyOAuthQueryParams } from "@better-auth/oauth-provider"
 import {
   sameScopes,
   type McpAuthorizationRequest,
 } from "../../domain/McpAuthorizationAttempt"
-import { authorizationRequest, attemptId, oauthError } from "./McpOAuthRequest"
+import { signedAuthorization, oauthError } from "./McpOAuthRequest"
 import { isMcpRedirectUri } from "./McpOAuthConfig"
 
 const sdkRedirectBody = z.strictObject({
@@ -71,37 +70,16 @@ export async function interactionRedirect(
   const target = await sdkRedirect(response)
   const page = new URL(target)
   page.search = ""
-  if (
-    ![config.loginPage, config.consentPage].includes(page.href) ||
-    !(await verifyOAuthQueryParams(target.search.slice(1), config.secret))
-  ) {
+  if (![config.loginPage, config.consentPage].includes(page.href))
     throw oauthError("invalid_grant")
-  }
-  const params = target.searchParams
-  // SDK 1.7.32 signs these metadata fields alongside our initial parameters.
-  // No response code, token, error, or unknown parameter is an interaction.
-  const fields = new Set([
-    "response_type",
-    "client_id",
-    "redirect_uri",
-    "resource",
-    "scope",
-    "state",
-    "code_challenge",
-    "code_challenge_method",
-    "prompt",
-    "gloria_attempt",
-    "exp",
-    "sig",
-    "ba_iat",
-    "ba_pl",
-    "ba_param",
-  ])
-  if ([...params.keys()].some((key) => !fields.has(key)))
-    throw oauthError("invalid_grant")
-  const actual = authorizationRequest(params, expected.resource)
+  const signed = await signedAuthorization(
+    target.search.slice(1),
+    config.secret,
+    expected.resource
+  )
+  const actual = signed.request
   if (
-    attemptId(params) !== id ||
+    signed.id !== id ||
     actual.clientId !== expected.clientId ||
     actual.redirectUri !== expected.redirectUri ||
     actual.codeChallenge !== expected.codeChallenge ||

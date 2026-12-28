@@ -1,0 +1,241 @@
+import { MCP_READ_TOOL_POLICIES } from "./McpReadToolPolicy"
+
+type Language = "pt-BR" | "es" | "en"
+type ScopeCopy = { label: string; detail: string }
+type InteractionCopy = {
+  secure: string
+  loginTitle: string
+  loginIntro: string
+  client: string
+  email: string
+  password: string
+  signIn: string
+  loginNote: string
+  consentTitle: string
+  consentIntro: string
+  church: string
+  permissions: string
+  choose: string
+  permit: string
+  deny: string
+  readOnly: string
+  working: string
+  invalidCredentials: string
+  restart: string
+  errorTitle: string
+  noScript: string
+  scopes: Record<string, ScopeCopy>
+}
+
+const scope = MCP_READ_TOOL_POLICIES
+const copies: Record<Language, InteractionCopy> = {
+  "pt-BR": {
+    secure: "Conexão segura",
+    loginTitle: "Entre na sua conta Gloria Finance",
+    loginIntro:
+      "Confirme sua identidade antes de decidir quais dados compartilhar.",
+    client: "Aplicativo solicitante",
+    email: "E-mail",
+    password: "Senha",
+    signIn: "Entrar",
+    loginNote:
+      "Entrar não concede acesso. Você escolherá as permissões depois. Para cancelar antes de entrar, feche esta página.",
+    consentTitle: "Autorizar acesso de leitura",
+    consentIntro:
+      "Escolha o que o aplicativo poderá consultar em nome da sua igreja.",
+    church: "Igreja",
+    permissions: "Permissões solicitadas",
+    choose: "Selecione pelo menos uma permissão de leitura.",
+    permit: "Autorizar selecionadas",
+    deny: "Negar acesso",
+    readOnly:
+      "Nenhuma destas permissões permite criar ou alterar registros. O acesso também depende das suas permissões atuais na igreja.",
+    working: "Aguarde…",
+    invalidCredentials: "E-mail ou senha inválidos. Tente novamente.",
+    restart:
+      "Não foi possível continuar. Volte ao aplicativo solicitante e inicie uma nova conexão.",
+    errorTitle: "Conexão indisponível",
+    noScript:
+      "Esta página necessita de JavaScript para continuar com segurança.",
+    scopes: {
+      [scope.churchContext.scope]: {
+        label: "Contexto da igreja",
+        detail: "Consultar o nome, idioma e fuso horário efetivos da igreja.",
+      },
+      [scope.balances.scope]: {
+        label: "Saldos das contas",
+        detail: "Consultar saldos acumulados de contas ativas, por moeda.",
+      },
+      [scope.summary.scope]: {
+        label: "Resumo financeiro mensal",
+        detail: "Consultar receitas, despesas e resultado por moeda.",
+      },
+      [scope.records.scope]: {
+        label: "Registros financeiros",
+        detail: "Consultar lançamentos por período, sem modificar registros.",
+      },
+      [scope.agenda.scope]: {
+        label: "Agenda pública",
+        detail:
+          "Consultar eventos públicos publicados, próximos ou em andamento.",
+      },
+      [scope.cashflow.scope]: {
+        label: "Fluxo de caixa realizado",
+        detail:
+          "Consultar entradas, saídas e saldo do fluxo histórico por moeda.",
+      },
+      offline_access: {
+        label: "Manter a conexão",
+        detail:
+          "Permitir renovar o acesso concedido sem entrar novamente, até revogar a conexão. Não adiciona outras permissões.",
+      },
+    },
+  },
+  es: {
+    secure: "Conexión segura",
+    loginTitle: "Ingresa a tu cuenta de Gloria Finance",
+    loginIntro: "Confirma tu identidad antes de decidir qué datos compartir.",
+    client: "Aplicación solicitante",
+    email: "Correo electrónico",
+    password: "Contraseña",
+    signIn: "Ingresar",
+    loginNote:
+      "Ingresar no concede acceso. Después elegirás los permisos. Para cancelar antes de ingresar, cierra esta página.",
+    consentTitle: "Autorizar acceso de lectura",
+    consentIntro:
+      "Elige qué datos podrá consultar la aplicación en nombre de tu iglesia.",
+    church: "Iglesia",
+    permissions: "Permisos solicitados",
+    choose: "Selecciona al menos un permiso de lectura.",
+    permit: "Autorizar seleccionados",
+    deny: "Denegar acceso",
+    readOnly:
+      "Ninguno de estos permisos permite crear ni cambiar registros. El acceso también depende de tus permisos actuales en la iglesia.",
+    working: "Espera un momento…",
+    invalidCredentials: "Correo o contraseña no válidos. Intenta de nuevo.",
+    restart:
+      "No se pudo continuar. Vuelve a la aplicación solicitante e inicia una nueva conexión.",
+    errorTitle: "Conexión no disponible",
+    noScript: "Esta página necesita JavaScript para continuar de forma segura.",
+    scopes: {
+      [scope.churchContext.scope]: {
+        label: "Contexto de la iglesia",
+        detail:
+          "Consultar el nombre, idioma y zona horaria efectivos de la iglesia.",
+      },
+      [scope.balances.scope]: {
+        label: "Saldos de las cuentas",
+        detail: "Consultar saldos acumulados de cuentas activas, por moneda.",
+      },
+      [scope.summary.scope]: {
+        label: "Resumen financiero mensual",
+        detail: "Consultar ingresos, gastos y resultado por moneda.",
+      },
+      [scope.records.scope]: {
+        label: "Registros financieros",
+        detail: "Consultar registros por período, sin modificarlos.",
+      },
+      [scope.agenda.scope]: {
+        label: "Agenda pública",
+        detail: "Consultar eventos públicos publicados, próximos o en curso.",
+      },
+      [scope.cashflow.scope]: {
+        label: "Flujo de caja realizado",
+        detail:
+          "Consultar entradas, salidas y saldo del flujo histórico por moneda.",
+      },
+      offline_access: {
+        label: "Mantener la conexión",
+        detail:
+          "Permitir renovar el acceso concedido sin ingresar nuevamente, hasta revocar la conexión. No añade otros permisos.",
+      },
+    },
+  },
+  en: {
+    secure: "Secure connection",
+    loginTitle: "Sign in to your Gloria Finance account",
+    loginIntro: "Confirm your identity before deciding which data to share.",
+    client: "Requesting application",
+    email: "Email",
+    password: "Password",
+    signIn: "Sign in",
+    loginNote:
+      "Signing in does not grant access. You will choose permissions next. To cancel before signing in, close this page.",
+    consentTitle: "Authorize read access",
+    consentIntro:
+      "Choose what the application may read on behalf of your church.",
+    church: "Church",
+    permissions: "Requested permissions",
+    choose: "Select at least one read permission.",
+    permit: "Authorize selected",
+    deny: "Deny access",
+    readOnly:
+      "None of these permissions allow creating or changing records. Access also depends on your current permissions in the church.",
+    working: "Please wait…",
+    invalidCredentials: "Invalid email or password. Please try again.",
+    restart:
+      "Could not continue. Return to the requesting application and start a new connection.",
+    errorTitle: "Connection unavailable",
+    noScript: "This page requires JavaScript to continue securely.",
+    scopes: {
+      [scope.churchContext.scope]: {
+        label: "Church context",
+        detail:
+          "Read the church's display name, effective language and time zone.",
+      },
+      [scope.balances.scope]: {
+        label: "Account balances",
+        detail: "Read accumulated balances of active accounts, by currency.",
+      },
+      [scope.summary.scope]: {
+        label: "Monthly financial summary",
+        detail: "Read income, expenses and result by currency.",
+      },
+      [scope.records.scope]: {
+        label: "Financial records",
+        detail: "Read financial records for a period, without modifying them.",
+      },
+      [scope.agenda.scope]: {
+        label: "Public schedule",
+        detail:
+          "Read published public events that are upcoming or in progress.",
+      },
+      [scope.cashflow.scope]: {
+        label: "Realized cash flow",
+        detail:
+          "Read historical cash inflows, outflows and flow balance by currency.",
+      },
+      offline_access: {
+        label: "Keep the connection",
+        detail:
+          "Allow renewing granted access without signing in again, until the connection is revoked. This adds no other permissions.",
+      },
+    },
+  },
+}
+
+export function interactionCopy(acceptLanguage: string | null): {
+  language: Language
+  copy: InteractionCopy
+} {
+  const preferred = (acceptLanguage ?? "")
+    .split(",")
+    .map((value) => {
+      const [tag, weight] = value.trim().split(";")
+      const quality =
+        weight === undefined
+          ? 1
+          : /^q=(?:0(?:\.\d{1,3})?|1(?:\.0{1,3})?)$/.test(weight.trim())
+            ? Number(weight.trim().slice(2))
+            : 0
+      return { tag: tag?.toLowerCase().split("-")[0], quality }
+    })
+    .filter((item) => item.quality > 0)
+    .sort((a, b) => b.quality - a.quality)
+  const selected = preferred.find((item) =>
+    ["pt", "es", "en"].includes(item.tag ?? "")
+  )?.tag
+  const language: Language =
+    selected === "es" || selected === "en" ? selected : "pt-BR"
+  return { language, copy: copies[language] }
+}

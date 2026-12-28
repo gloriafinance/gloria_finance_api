@@ -1,16 +1,14 @@
 import { randomUUID } from "node:crypto"
 import { AsyncLocalStorage } from "node:async_hooks"
-import {
-  oauthProvider,
-  verifyOAuthQueryParams,
-  type OAuthOptions,
-} from "@better-auth/oauth-provider"
+import { oauthProvider, type OAuthOptions } from "@better-auth/oauth-provider"
 import { betterAuth } from "better-auth"
 import { APIError } from "better-auth/api"
 import type {
   AuthenticateMcpUser,
   McpLoginRequest,
 } from "../../applications/mcp/AuthenticateMcpUser"
+import type { FindChurchById } from "@/Church/applications/church/FindChurchById"
+import { ChurchStatus } from "@/Church/domain/enums/ChurchStatus.enum"
 import type { ResolveMcpIdentity } from "../../applications/mcp/ResolveMcpIdentity"
 import { McpOAuthStorage } from "./McpOAuthStorage"
 import type { McpMongoTopology } from "../persistence/McpMongoPolicy"
@@ -37,8 +35,7 @@ import type {
 import { mcpGrantHooks, type McpTokenFlow } from "./McpOAuthGrantHooks"
 import {
   ATTEMPT_PARAMETER,
-  attemptId,
-  authorizationRequest,
+  signedAuthorization,
   initialAuthorization,
   readJson,
   loginBody,
@@ -55,6 +52,28 @@ type Dependencies = {
   authentication: AuthenticateMcpUser
   identity: ResolveMcpIdentity
   lifecycle: McpAuthorizationLifecycle
+  findChurch: FindChurchById
+}
+
+export type McpInteractionPreview =
+  | { kind: "login"; clientName: string }
+  | {
+      kind: "consent"
+      clientName: string
+      churchName: string
+      scopes: string[]
+    }
+
+function displayName(value: unknown): string {
+  // Bound the display contract; no coercion or truncation.
+  if (
+    typeof value !== "string" ||
+    !value ||
+    value.trim() !== value ||
+    value.length > 150
+  )
+    throw oauthError("invalid_request")
+  return value
 }
 
 function createProvider(
@@ -157,19 +176,22 @@ export class McpOAuthProvider {
   #config: McpOAuthConfig
   #lifecycle: McpAuthorizationLifecycle
   #tokenFlow: AsyncLocalStorage<McpTokenFlow>
+  #findChurch: FindChurchById
 
   private constructor(
     auth: ReturnType<typeof createProvider>,
     storage: McpOAuthStorage,
     config: McpOAuthConfig,
     lifecycle: McpAuthorizationLifecycle,
-    tokenFlow: AsyncLocalStorage<McpTokenFlow>
+    tokenFlow: AsyncLocalStorage<McpTokenFlow>,
+    findChurch: FindChurchById
   ) {
     this.#auth = auth
     this.#storage = storage
     this.#config = config
     this.#lifecycle = lifecycle
     this.#tokenFlow = tokenFlow
+    this.#findChurch = findChurch
   }
 
   static async open(
@@ -213,7 +235,8 @@ export class McpOAuthProvider {
         storage,
         config,
         dependencies.lifecycle,
-        tokenFlow
+        tokenFlow,
+        dependencies.findChurch
       )
     } catch {
       await storage.close()
@@ -347,6 +370,7 @@ export class McpOAuthProvider {
     const context = await this.#auth.$context
     const client = await context.adapter.findOne<{
       clientId: string
+      name?: string
       disabled?: boolean
       referenceId?: string
       scopes?: string[]
@@ -394,17 +418,7 @@ export class McpOAuthProvider {
       url.searchParams,
       this.#config.resource
     )
-    const client = await this.client(parameters.clientId, "host")
-    if (
-      !isMcpRedirectUri(parameters.redirectUri) ||
-      !client.redirectUris?.includes(parameters.redirectUri)
-    )
-      throw oauthError("invalid_request")
-    if (
-      !client.scopes ||
-      !parameters.scopes.every((scope) => client.scopes!.includes(scope))
-    )
-      throw oauthError("invalid_scope")
+    await this.hostRequest(parameters)
     const id = await this.#lifecycle.start(parameters)
     url.searchParams.set(ATTEMPT_PARAMETER, id)
     // Always obtain a new explicit provider consent for a new generation.
@@ -424,18 +438,73 @@ export class McpOAuthProvider {
     return this.noCode(response, id, parameters)
   }
 
+  private async hostRequest(request: McpAuthorizationRequest) {
+    const client = await this.client(request.clientId, "host")
+    if (
+      !isMcpRedirectUri(request.redirectUri) ||
+      !client.redirectUris?.includes(request.redirectUri)
+    )
+      throw oauthError("invalid_request")
+    if (
+      !client.scopes ||
+      !request.scopes.every(
+        (scope) =>
+          client.scopes!.includes(scope) && this.#config.scopes.includes(scope)
+      )
+    )
+      throw oauthError("invalid_scope")
+    return client
+  }
+
   private async signedQuery(query: string) {
-    if (!(await verifyOAuthQueryParams(query, this.#config.secret)))
+    const signed = await signedAuthorization(
+      query,
+      this.#config.secret,
+      this.#config.resource
+    )
+    return { ...signed, client: await this.hostRequest(signed.request) }
+  }
+
+  /** Validate read-only page preview; do not bind, claim, refresh or cancel. */
+  async preview(
+    kind: "login" | "consent",
+    query: string,
+    headers: Headers
+  ): Promise<McpInteractionPreview> {
+    const signed = await this.signedQuery(query)
+    const clientName = displayName(signed.client.name)
+    if (kind === "login") {
+      if (signed.sessionMarker !== null) throw oauthError("invalid_grant")
+      await this.#lifecycle.pendingLogin(signed.id, signed.request)
+      return { kind, clientName }
+    }
+    const session = await this.#auth.api.gloriaPreviewSession({ headers })
+    if (!session || signed.sessionMarker !== session.sessionId)
+      throw oauthError("invalid_grant", "UNAUTHORIZED")
+    const reference = await this.#lifecycle.pendingConsent(
+      signed.id,
+      signed.request,
+      session.userId,
+      session.sessionId
+    )
+    const church = await this.#findChurch.execute(reference.churchId)
+    if (
+      church.getChurchId() !== reference.churchId ||
+      church.getStatus() !== ChurchStatus.ACTIVE
+    )
       throw oauthError("invalid_grant")
-    const params = new URLSearchParams(query)
-    const request = authorizationRequest(params, this.#config.resource)
-    await this.client(request.clientId, "host")
-    return { id: attemptId(params), request }
+    return {
+      kind,
+      clientName,
+      churchName: displayName(church.getName()),
+      scopes: signed.request.scopes,
+    }
   }
 
   private async oauthLogin(request: Request): Promise<Response> {
     const body = await readJson(request, loginBody)
     const signed = await this.signedQuery(body.oauth_query)
+    if (signed.sessionMarker !== null) throw oauthError("invalid_grant")
     await this.#lifecycle.pendingLogin(signed.id, signed.request)
     const response = await this.#auth.handler(request)
     return this.noCode(response, signed.id, signed.request)
@@ -469,8 +538,16 @@ export class McpOAuthProvider {
     const body = await readJson(request, consentBody)
     const signed = await this.signedQuery(body.oauth_query)
     const session = await this.session(request.headers)
-    const scopes =
-      body.scope === undefined ? signed.request.scopes : parseScopes(body.scope)
+    if (signed.sessionMarker !== session.sessionId)
+      throw oauthError("invalid_grant", "UNAUTHORIZED")
+    const scopes = parseScopes(body.scope)
+    if (
+      !scopes.every((scope) => signed.request.scopes.includes(scope)) ||
+      (body.accept
+        ? !scopes.some((scope) => scope !== "offline_access")
+        : !sameScopes(scopes, signed.request.scopes))
+    )
+      throw oauthError("invalid_scope")
     let reference: McpAttemptBinding
     // Claim only after provider signature, client, session and exact binding.
     reference = await this.#lifecycle.claim(

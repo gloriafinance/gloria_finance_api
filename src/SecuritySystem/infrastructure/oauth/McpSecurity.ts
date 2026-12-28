@@ -1,3 +1,4 @@
+import { FindChurchById } from "@/Church/applications/church/FindChurchById"
 import { ChurchMongoRepository } from "@/Church/infrastructure/persistence/ChurchMongoRepository"
 import { CacheProviderService } from "@/Shared/infrastructure/services/CacheProvider.service"
 import { MakeLogin } from "../../applications/MakeLogin"
@@ -43,20 +44,22 @@ export class McpSecurity {
   static async open(config: McpOAuthConfig): Promise<McpSecurity> {
     const policy = await McpMongoPolicy.open()
     const users = UserMongoRepository.getInstance()
-    const identity = new ResolveMcpIdentity(
-      users,
-      ChurchMongoRepository.getInstance()
-    )
+    const churches = ChurchMongoRepository.getInstance()
+    const grants = McpGrantMongoRepository.getInstance()
+    const attempts = McpAuthorizationAttemptMongoRepository.getInstance()
+    // Preview must not trigger Criteria's lazy DDL after a cold start with
+    // previously persisted attempts. Use the existing repository indexes.
+    await users.initializeIndexes()
+    await churches.initializeIndexes()
+    await grants.initializeIndexes()
+    await attempts.initializeIndexes()
+    await policy.assertCurrent()
+    const identity = new ResolveMcpIdentity(users, churches)
     const authentication = new AuthenticateMcpUser(
       new MakeLogin(users, new PasswordAdapter()),
       identity
     )
-    const grants = McpGrantMongoRepository.getInstance()
-    const lifecycle = new McpAuthorizationLifecycle(
-      McpAuthorizationAttemptMongoRepository.getInstance(),
-      grants,
-      identity
-    )
+    const lifecycle = new McpAuthorizationLifecycle(attempts, grants, identity)
     const authorization = new AuthorizationService(
       UserAssignmentMongoRepository.getInstance(),
       RolePermissionMongoRepository.getInstance(),
@@ -65,7 +68,12 @@ export class McpSecurity {
     )
     const provider = await McpOAuthProvider.open(
       config,
-      { authentication, identity, lifecycle },
+      {
+        authentication,
+        identity,
+        lifecycle,
+        findChurch: new FindChurchById(churches),
+      },
       policy.topology
     )
     try {
@@ -98,6 +106,9 @@ export class McpSecurity {
   }
   metadata() {
     return this.current(() => this.#provider.metadata())
+  }
+  preview(kind: "login" | "consent", query: string, headers: Headers) {
+    return this.current(() => this.#provider.preview(kind, query, headers))
   }
   handle(request: Request) {
     return this.current(() => this.#provider.handle(request))

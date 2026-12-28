@@ -11,6 +11,38 @@ export function gloriaLoginPlugin(authentication: AuthenticateMcpUser) {
   return {
     id: "gloria-login",
     endpoints: {
+      // Internal API only: McpOAuthProvider.handle never routes here.
+      // SDK getSession(disableRefresh) still deletes expired DB sessions.
+      // Reuse the SDK's signed cookie and read-only adapter lookup instead;
+      // never refresh, delete, set cookies or expose the session token.
+      gloriaPreviewSession: createAuthEndpoint(
+        "/gloria/session-preview",
+        { method: "GET", requireHeaders: true },
+        async (ctx) => {
+          const token = await ctx.getSignedCookie(
+            ctx.context.authCookies.sessionToken.name,
+            ctx.context.secret
+          )
+          if (typeof token !== "string" || !token)
+            throw new APIError("UNAUTHORIZED", { error: "invalid_grant" })
+          const current = await ctx.context.internalAdapter.findSession(token)
+          if (
+            !current ||
+            current.session.token !== token ||
+            current.session.userId !== current.user.id ||
+            !current.session.id ||
+            !current.user.id ||
+            !(current.session.expiresAt instanceof Date) ||
+            !Number.isFinite(current.session.expiresAt.getTime()) ||
+            current.session.expiresAt.getTime() <= Date.now()
+          )
+            throw new APIError("UNAUTHORIZED", { error: "invalid_grant" })
+          return ctx.json({
+            userId: current.user.id,
+            sessionId: current.session.id,
+          })
+        }
+      ),
       gloriaLogin: createAuthEndpoint(
         "/gloria/login",
         {
