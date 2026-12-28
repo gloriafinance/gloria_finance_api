@@ -95,7 +95,7 @@ export class BankController {
           accountName: request.connectionName,
           accountType: AccountType.BANK,
           symbol: req.auth.symbolFormatMoney,
-          source: bank,
+          source: bank.getBankId(),
         })
       )
 

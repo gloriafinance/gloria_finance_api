@@ -1,0 +1,72 @@
+# P1 · Availability BANK source tenant isolation
+
+Draft isolated main candidate based on `324154a91a18732a9cb14407b30ab21972e46a7d`.
+No MCP integration, migration, data repair, workflow or deployment.
+
+## Reproduction
+
+With real JWT/RBAC `financial_configuration:availability_accounts` on
+`POST /api/v1/finance/configuration/availability-account`, synthetic
+actor A and known unlinked bank B ID: 201 persisted A's availability
+account linked to B. No permission: 403. A also had
+`financial_records:create`. A's second POST to the already-corrected
+manual financial record endpoint using the newly created **own** account
+returned 201: A's record, A account balance 100 → 125.25, and **B's bank
+movement** of 25.25. The valid A→A control also passed.
+
+This was reproduced exclusively on Bun 1.5.0 and local MongoDB 7.0.26
+replica set with synthetic banks made by Bank.create (real URNs).
+No real movement, provider request, storage upload or external message.
+
+## Correction
+
+The controller keeps the authenticated tenant and the existing string bank
+ID request. Instead of the unscoped FinBankByBankId lookup, the existing
+CreateAvailabilityAccount use case resolves BANK source once via
+`IBankRepository.one({ churchId, bankId })`. The same use case is called
+by the existing Asaas connection subscriber; its in-process event now
+passes the persisted bank's ID, not a Bank object. No public contract
+change or alternative path. Bank snapshot and global duplicate check are
+preserved; no change to CASH/WALLET/INVESTMENT, balances, or active rules.
+
+Criteria 2.3.0 inherited one() hydrates the Church root instead of its
+embedded Bank. The narrow override is the same implementation reviewed
+in integration #208: exact scalar root, one matching embedded scalar ID,
+explicit embedded owner if present, and URN-derived owner agree; ambiguous
+roots/banks fail closed. Legacy missing embedded owner is accepted only
+from the proven exact root, not an alternate owner. No new finder; the
+existing unscoped legacy findById consumers remain unchanged.
+
+Existing duplicate precheck is preserved, not a new concurrency uniqueness
+guarantee. No change to persistence schema. Sanitized raw validation and
+creation-event logs in the touched path.
+
+## Validation
+
+```sh
+# Existing isolated replica set on local loopback, disposable DB only.
+export MONGO_TEST_URI='mongodb://127.0.0.1:38219/gloria_bank_synthetic?replicaSet=gloria-bank-p1&serverSelectionTimeoutMS=15000'
+export CACHE_DRIVER=memory NODE_ENV=test BUCKET_FILES=synthetic-test-bucket
+AVAILABILITY_BANK_HTTP_TEST=1 bun test --config=test/fixtures/bunfig.manual-record-http.toml test/FinanceConfig/integration/availabilityBankTenant.integration.spec.ts
+MANUAL_RECORD_HTTP_TEST=1 bun test --config=test/fixtures/bunfig.manual-record-http.toml test/Financial/integration/manualFinancialRecord.integration.spec.ts
+bun test test/Financial/integration/financialTransactionConsistency.integration.spec.ts
+```
+
+Real JWT/RBAC, controller, subscriber and repositories, external adapters
+stubbed. Rejection before writes, malformed/ambiguous root/embedded IDs,
+foreign URN without embedded owner, valid legacy and own banks, duplicate,
+provider own/foreign, normal manual deposit and alternate account types.
+
+## Residual P1 / release gate
+
+**This only closes the creation origin.** An existing corrupted own BANK
+availability account referencing another church's bank can still trigger
+a foreign movement: main's shared RegisterBankMovement uses unscoped
+findById. The minimum common-effect backport from #208 is a separate
+hotfix; no claim that historical links are safe or that data was repaired.
+Other banking mutations/reads are outside scope.
+
+Main push auto deploys API and runs migrations. Retain DRAFT NO MERGE;
+no production release without explicit operator approval and the relevant
+preflight. No mandatory paired web release, since existing BANK string
+source and valid non-BANK contract are preserved.
