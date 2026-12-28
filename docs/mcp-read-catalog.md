@@ -121,9 +121,8 @@ Los tests de política usan los roles seed reales (ADMIN, PASTOR, TREASURER,
 CONTADOR y MEMBER) y demuestran permiso OR exacto, scope ausente, revocación,
 inmutabilidad y ausencia de bypass. La suite de frontera usa Mongo local
 replica set, proveedor real Better Auth con preregistro y consentimiento
-PKCE, dos iglesias sintéticas y clientes SDK reales de ambas eras. Los
-callbacks test-only de políticas de saldos/agenda no exponen datos ni
-registran herramientas reales adicionales. Verifica contrato estricto,
+PKCE, dos iglesias sintéticas y clientes SDK reales de ambas eras. Las herramientas reales posteriores se agregan en DEV-04.2/04.3; los
+callbacks sintéticos restantes son exclusivamente fixtures de pruebas. Verifica contrato estricto,
 proyección sin datos privados, defaults efectivos y rechazo de valores
 inválidos, mismatched/inactive church posterior a autorización, cambio
 real de instancia Mongo durante lectura, audit outcome y regresiones de
@@ -135,3 +134,9 @@ apunta exclusivamente a replica set desechable.
 Las tres lecturas financieras de DEV-04.2 se desarrollan exclusivamente en
 integración; sus contratos y gates de aislamiento/output están en
 [DEV-04.2](mcp-financial-read-tools.md). No se montan endpoints todavía.
+
+DEV-04.3 completa el catálogo con agenda pública próxima/en curso y
+flujo de caja histórico por símbolo obligatorio; ver
+[los contratos y corrección de aislamiento de Schedule](mcp-agenda-cash-flow-tools.md).
+Las seis lecturas se componen explícitamente, sin bootstrap ni endpoint
+productivo.
