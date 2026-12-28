@@ -526,21 +526,25 @@ export class McpOAuthProvider {
     }
   }
 
+  /** Internal read-only signed session lookup; no OAuth token or cookie is returned. */
+  async authenticatedUser(headers: Headers): Promise<string | null> {
+    try {
+      const session = await this.#auth.api.gloriaPreviewSession({ headers })
+      return session?.userId ?? null
+    } catch (error) {
+      if (error instanceof APIError && error.statusCode === 401) return null
+      throw error
+    }
+  }
+
   /** Standalone management preview; the signed session is read-only. */
   async connections(
     headers: Headers,
     after: string | null
   ): Promise<McpConnectionsPreview> {
-    let session
-    try {
-      session = await this.#auth.api.gloriaPreviewSession({ headers })
-    } catch (error) {
-      if (error instanceof APIError && error.statusCode === 401)
-        return { kind: "login" }
-      throw error
-    }
-    if (!session) return { kind: "login" }
-    const page = await this.#listConnections.execute(session.userId, after)
+    const userId = await this.authenticatedUser(headers)
+    if (!userId) return { kind: "login" }
+    const page = await this.#listConnections.execute(userId, after)
     const clientIds = [...new Set(page.grants.map((grant) => grant.clientId))]
     const context = await this.#auth.$context
     const rows = clientIds.length

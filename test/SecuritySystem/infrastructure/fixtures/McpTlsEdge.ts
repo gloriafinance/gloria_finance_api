@@ -32,7 +32,8 @@ export class McpTlsEdge {
     private readonly port: number,
     readonly ca: string,
     private readonly loginPath: string,
-    private readonly consentPath: string
+    private readonly consentPath: string,
+    private readonly income: boolean
   ) {
     this.origin = "https://127.0.0.1:" + port
     this.tls = {
@@ -49,7 +50,8 @@ export class McpTlsEdge {
   static async prepare(
     loginPath: string,
     consentPath: string,
-    port?: number
+    port?: number,
+    income = false
   ): Promise<McpTlsEdge> {
     // Only the two known fixture page layouts, no config path interpolation.
     if (
@@ -142,7 +144,8 @@ export class McpTlsEdge {
         selected,
         await readFile(join(dir, "ca.pem"), "utf8"),
         loginPath,
-        consentPath
+        consentPath,
+        income
       )
     } catch (error) {
       await rm(dir, { recursive: true, force: true })
@@ -168,6 +171,9 @@ export class McpTlsEdge {
       "@UPSTREAM_PORT@": String(upstreamPort),
       "@LOGIN_PATH@": this.loginPath,
       "@CONSENT_PATH@": this.consentPath,
+      "@INCOME_ROUTES@": this.income
+        ? "~^/income-confirmation(?:[?]|$) income_page;\n        ~^/income-confirmation/confirm(?:[?]|$) income_confirm;\n        ~^/income-confirmation/cancel(?:[?]|$) income_cancel;"
+        : "",
     }
     const config = Object.entries(replacements).reduce(
       (text, [key, value]) => text.replaceAll(key, value),

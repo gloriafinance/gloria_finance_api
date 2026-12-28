@@ -132,6 +132,7 @@ suite("MCP grant persistence on an isolated MongoDB replica set", () => {
     const user = User.fromPrimitives({
       userId: binding.userId,
       churchId: binding.churchId,
+      name: "Synthetic actor",
       isActive: true,
       isSuperUser: false,
     })
@@ -150,6 +151,7 @@ suite("MCP grant persistence on an isolated MongoDB replica set", () => {
     expect(await identity.execute(binding.userId)).toEqual({
       userId: binding.userId,
       churchId: binding.churchId,
+      name: "Synthetic actor",
     })
     await db
       .collection(User.collectionName())

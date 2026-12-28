@@ -78,7 +78,7 @@ function fixture() {
 
 describe("MCP income preparation", () => {
   it("composes an explicitly opted-in catalog without altering the read-only scopes", () => {
-    const tools = createGloriaMcpIncomeCatalog()
+    const tools = createGloriaMcpIncomeCatalog(new URL("https://gloria.example.test/income-confirmation"))
     expect(tools.map((tool) => tool.name)).toEqual([
       "list_income_options",
       "prepare_income",

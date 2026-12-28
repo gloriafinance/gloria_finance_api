@@ -6,6 +6,7 @@ import { McpAuthorizationError } from "../../domain/exceptions/McpAuthorizationE
 export type McpIdentity = {
   userId: string
   churchId: string
+  name: string
 }
 
 export class ResolveMcpIdentity {
@@ -32,6 +33,6 @@ export class ResolveMcpIdentity {
     ) {
       throw new McpAuthorizationError("MCP_IDENTITY_NOT_ALLOWED")
     }
-    return { userId, churchId }
+    return { userId, churchId, name: user.getName() }
   }
 }

@@ -13,6 +13,9 @@ export type McpEndpoint =
   | "connections-page"
   | "connections-login"
   | "connections-disconnect"
+  | "income-page"
+  | "income-confirm"
+  | "income-cancel"
   | "token"
   | "metadata"
   | "blocked"
@@ -26,6 +29,9 @@ const LIMITS: Record<McpEndpoint, number> = {
   "connections-page": 30,
   "connections-login": 10,
   "connections-disconnect": 20,
+  "income-page": 30,
+  "income-confirm": 20,
+  "income-cancel": 20,
   token: 30,
   metadata: 60,
   blocked: 20,

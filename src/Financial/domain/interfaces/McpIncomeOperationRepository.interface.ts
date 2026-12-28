@@ -1,4 +1,7 @@
-import type { IRepository } from "@abejarano/ts-mongodb-criteria"
+import type {
+  IRepository,
+  MongoTransaction,
+} from "@abejarano/ts-mongodb-criteria"
 import type { McpIncomeOperation } from "../McpIncomeOperation"
 
 export interface IMcpIncomeOperationRepository extends Pick<
@@ -6,4 +9,13 @@ export interface IMcpIncomeOperationRepository extends Pick<
   "one"
 > {
   create(operation: McpIncomeOperation): Promise<void>
+  confirmPending(
+    operation: McpIncomeOperation,
+    confirmedAt: Date,
+    transaction: MongoTransaction
+  ): Promise<boolean>
+  cancelPending(
+    operation: McpIncomeOperation,
+    cancelledAt: Date
+  ): Promise<boolean>
 }
