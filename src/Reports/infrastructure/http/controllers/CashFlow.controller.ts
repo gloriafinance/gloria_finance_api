@@ -22,12 +22,9 @@ import {
   mapCashFlowBucketDetailsToResponse,
   mapCashFlowReportToResponse,
 } from "@/Reports/infrastructure/http/mappers/CashFlowResponse.mapper.ts"
-import type {
-  CashFlowBucketDetailsFilters,
-  CashFlowExportRequest,
-  CashFlowFilters,
-} from "@/Reports/domain"
+import type { CashFlowExportRequest } from "@/Reports/domain"
 import {
+  type CashFlowQuery,
   CashFlowBucketDetailsValidator,
   CashFlowExportQueryValidator,
   CashFlowQueryValidator,
@@ -47,12 +44,13 @@ export class CashFlowController {
     CashFlowQueryValidator,
   ])
   async report(
-    @Query() query: CashFlowFilters,
+    @Query() query: CashFlowQuery,
     @Req() req: AuthenticatedRequest,
     @Res() res: ServerResponse
   ) {
     try {
-      const filters = this.withChurch(query, req.auth.churchId)
+      const filters = this.withChurch(query, req.auth?.churchId, res)
+      if (!filters) return
       const data = await new CashFlow(
         CashFlowMongoRepository.getInstance()
       ).execute(filters)
@@ -74,12 +72,13 @@ export class CashFlowController {
     CashFlowBucketDetailsValidator,
   ])
   async details(
-    @Query() query: CashFlowBucketDetailsFilters,
+    @Query() query: CashFlowQuery,
     @Req() req: AuthenticatedRequest,
     @Res() res: ServerResponse
   ) {
     try {
-      const filters = this.withChurch(query, req.auth.churchId)
+      const filters = this.withChurch(query, req.auth?.churchId, res)
+      if (!filters) return
       const data = await new CashFlowBucketDetails(
         CashFlowMongoRepository.getInstance()
       ).execute(filters)
@@ -97,11 +96,13 @@ export class CashFlowController {
     CashFlowExportQueryValidator,
   ])
   async export(
-    @Query() query: Omit<CashFlowExportRequest, "lang">,
+    @Query() query: CashFlowQuery & Pick<CashFlowExportRequest, "format">,
     @Req() req: AuthenticatedRequest,
     @Res() res: ServerResponse
   ) {
     try {
+      const filters = this.withChurch(query, req.auth?.churchId, res)
+      if (!filters) return
       const file = await new GenerateCashFlowReportExport(
         ChurchMongoRepository.getInstance(),
         AvailabilityAccountMongoRepository.getInstance(),
@@ -112,7 +113,7 @@ export class CashFlowController {
         ),
         new XLSExportAdapter()
       ).execute({
-        ...this.withChurch(query, req.auth.churchId),
+        ...filters,
         format: query.format,
         lang: req.auth.lang,
       })
@@ -129,10 +130,20 @@ export class CashFlowController {
     }
   }
 
-  private withChurch<T extends CashFlowFilters | CashFlowBucketDetailsFilters>(
+  private withChurch<T extends CashFlowQuery>(
     query: T,
-    churchId: string
-  ): T {
+    churchId: string | undefined,
+    res: ServerResponse
+  ): (T & { churchId: string }) | undefined {
+    if (
+      typeof churchId !== "string" ||
+      !churchId ||
+      churchId.trim() !== churchId ||
+      (query.churchId !== undefined && query.churchId !== churchId)
+    ) {
+      res.status(HttpStatus.FORBIDDEN).send({ message: "Forbidden" })
+      return undefined
+    }
     return {
       ...query,
       churchId,
