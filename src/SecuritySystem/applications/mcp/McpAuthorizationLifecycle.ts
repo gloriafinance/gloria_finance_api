@@ -92,7 +92,19 @@ export class McpAuthorizationLifecycle {
     // Confirm the persisted generation before releasing its consent URL.
     // The repository's first lookup also initializes its indexes here,
     // rather than during the read-only consent page preview.
-    await this.pendingConsent(attemptId, request, userId, sessionId)
+    try {
+      await this.pendingConsent(attemptId, request, userId, sessionId)
+    } catch (error) {
+      // The SDK may turn this error into a 4xx response. Revoke the exact
+      // bound generation here, without allowing a consent URL to escape.
+      try {
+        await this.cancel(attemptId)
+      } catch {
+        // No URL is delivered; existing expired-attempt cleanup can recover
+        // a pending generation when persistence becomes available again.
+      }
+      throw error
+    }
   }
 
   async claim(

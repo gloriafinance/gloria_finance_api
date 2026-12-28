@@ -23,7 +23,11 @@ Better Auth 1.7.32, sin otra autenticación ni almacenamiento de contraseñas.
   devuelve únicamente IDs para la validación interna. No usa `getSession`
   porque incluso `disableRefresh` puede borrar una sesión expirada; preview
   no refresca, crea ni elimina cookies o sesiones. El bind confirma el
-  grant PENDING persistido antes de entregar URL de consentimiento.
+  grant PENDING persistido antes de entregar URL de consentimiento. Si falla
+  la comprobación post-bind, intenta cancelar exclusivamente ese intento y
+  grant. Si también falla la cancelación, no entrega URL/código ni afirma
+  revocación: el PENDING puede permanecer hasta la limpieza de expiración
+  ya existente.
   En `McpSecurity.open`, una vez validado el cliente/política Mongo y antes
   de aceptar traffic, se inicializan explícitamente los índices existentes
   de usuarios, iglesias, grants e intentos mediante `ensureIndexesOnce` de

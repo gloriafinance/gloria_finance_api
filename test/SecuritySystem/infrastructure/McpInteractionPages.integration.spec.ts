@@ -25,6 +25,8 @@ import { McpAuthorizationAttempt } from "@/SecuritySystem/domain/McpAuthorizatio
 import { PasswordAdapter } from "@/SecuritySystem/infrastructure/adapters/Password.adapter"
 import { McpSecurity } from "@/SecuritySystem/infrastructure/oauth/McpSecurity"
 import { UserMongoRepository } from "@/SecuritySystem/infrastructure/persistence/UserMongoRepository"
+import { McpGrantMongoRepository } from "@/SecuritySystem/infrastructure/persistence/McpGrantMongoRepository"
+import { McpAuthorizationError } from "@/SecuritySystem/domain/exceptions/McpAuthorizationError"
 import {
   McpHttpBoundary,
   type McpHttpBoundaryConfig,
@@ -739,6 +741,43 @@ suite("Real same-origin OAuth interaction pages", () => {
       await f.readOnlyPreview(async () =>
         expect((await f.get(consentUrl, cookie)).status).toBe(400)
       )
+      // A post-bind verification failure is sanitized by the SDK. Neither
+      // the successful cancel nor a failed cancel can deliver a URL.
+      for (const cancelFails of [false, true]) {
+        const newFlow = f.begin()
+        const newLogin = await target(
+          await f.localFetch(newFlow.url, {
+            headers: { accept: "text/html" },
+          })
+        )
+        const rejectRead = async () => {
+          throw new McpAuthorizationError("MCP_INVALID_GRANT")
+        }
+        const read = spyOn(
+          McpGrantMongoRepository.getInstance(),
+          "one"
+        ).mockImplementationOnce(rejectRead)
+        if (cancelFails) read.mockImplementationOnce(rejectRead)
+        try {
+          const response = await f.post("/gloria/login", {
+            email,
+            password,
+            oauth_query: newLogin.search.slice(1),
+          })
+          expect(response.status).toBe(400)
+          expect(response.headers.get("location")).toBeNull()
+          expect(await response.json()).toEqual({ error: "invalid_request" })
+        } finally {
+          read.mockRestore()
+        }
+        const failed = await attempts.findOne({
+          attemptId: newLogin.searchParams.get("gloria_attempt"),
+        })
+        expect(failed?.status).toBe(cancelFails ? "BOUND" : "CANCELLED")
+        expect(
+          (await grants.findOne({ grantId: failed?.binding.grantId }))?.status
+        ).toBe(cancelFails ? "PENDING" : "REVOKED")
+      }
     } finally {
       await f.close()
     }
