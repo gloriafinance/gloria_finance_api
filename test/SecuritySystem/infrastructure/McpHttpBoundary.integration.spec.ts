@@ -4091,8 +4091,11 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
             if (!settled) fail(new Error("Raw TLS closed without response"))
           })
         })
+      expect(await rawPost("/connections/login", ["Origin:"], loginBody)).toBe(
+        403
+      )
+      await noLogin()
       for (const originHeaders of [
-        ["Origin:"],
         ["Origin: " + publicOrigin, "Origin: https://untrusted.example"],
         ["Origin: https://untrusted.example", "Origin: " + publicOrigin],
         ["Origin: " + publicOrigin, "Origin: " + publicOrigin],
