@@ -79,9 +79,18 @@ import { RolePermissionMongoRepository } from "@/SecuritySystem/infrastructure/p
 import { UserMongoRepository } from "@/SecuritySystem/infrastructure/persistence/UserMongoRepository"
 import { CacheProviderService } from "@/Shared/infrastructure/services/CacheProvider.service"
 
+import { request as httpsRequest } from "node:https"
+import { connect as tlsConnect } from "node:tls"
+import { McpTlsEdge, testTlsEdge } from "./fixtures/McpTlsEdge"
+
 const testUri = process.env.MONGO_TEST_URI
 const suite = testUri ? describe : describe.skip
-const publicOrigin = "https://gloria.example.test",
+const edgePort = testTlsEdge
+  ? Number(process.env.MCP_EDGE_PORT ?? "38443")
+  : undefined
+const publicOrigin = testTlsEdge
+    ? "https://127.0.0.1:" + edgePort
+    : "https://gloria.example.test",
   issuer = publicOrigin + "/oauth",
   resource = publicOrigin + "/mcp"
 const browserOrigin = "https://host.example.test",
@@ -136,6 +145,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     fetchFinancialRecords: FetchingFinanceRecord,
     upcoming: ListUpcomingScheduleEvents,
     cashFlow: CashFlow
+  let tlsEdge: McpTlsEdge | undefined
   let boundary: McpHttpBoundary | undefined,
     adapterServer: { close(): void } | undefined,
     local: URL,
@@ -247,6 +257,8 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
   // Explicitly select the product composition or fault-injection fixture.
   // Both reuse the same real local OAuth, Mongo and Bun listener setup.
   async function startBoundary(mode: "catalog" | "fixture") {
+    if (testTlsEdge)
+      tlsEdge = await McpTlsEdge.prepare("/login", "/consent", edgePort)
     const enabledScopes =
       mode === "catalog" ? [...MCP_READ_OAUTH_SCOPES] : scopes
     const oauth = {
@@ -314,6 +326,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     app.post("/mcp/other", (req, res) => res.json(req.body))
     adapterServer = adapter.listen(app, port, () => {})
     local = new URL(`http://127.0.0.1:${port}`)
+    await tlsEdge?.start(port)
   }
 
   function fixtureTools(): readonly McpToolRegistration[] {
@@ -430,6 +443,8 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
   }
   afterEach(async () => {
     release()
+    await tlsEdge?.close()
+    tlsEdge = undefined
     await boundary?.close()
     adapterServer?.close()
     await book?.close()
@@ -454,6 +469,10 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     if (target.origin !== publicOrigin)
       throw new Error("Unexpected synthetic origin")
     const headers = new Headers(init?.headers)
+    if (tlsEdge) {
+      headers.set("x-request-id", "client-supplied-id")
+      return tlsEdge.fetch(target, { ...init, headers })
+    }
     headers.set("host", target.host)
     headers.set("x-forwarded-proto", "https")
     headers.set("x-request-id", "client-supplied-id")
@@ -3682,55 +3701,548 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     ).toBe(503)
   }, 15000)
 
+  const edgeIt = testTlsEdge ? it : it.skip
+  edgeIt(
+    "enforces a real TLS edge path/header trust boundary, peer-shared login limits, sizes and sanitized logs",
+    async () => {
+      await startBoundary("fixture")
+      if (!tlsEdge) throw new Error("Missing Nginx TLS fixture")
+      const metadata = "/.well-known/oauth-protected-resource/mcp"
+      const marker = "synthetic-sensitive-" + randomUUID()
+      // Bun fetch normalizes double slash before transmission. Node HTTPS
+      // with an explicit raw path proves the edge sees and rejects aliases.
+      const rawEdge = (
+        path: string,
+        options: {
+          method?: string
+          headers?: Record<string, string>
+          body?: string
+          localAddress?: string
+        } = {}
+      ) =>
+        new Promise<{ status: number; body: string }>((resolve, reject) => {
+          const req = httpsRequest(
+            {
+              hostname: "127.0.0.1",
+              port: Number(new URL(publicOrigin).port),
+              path,
+              ca: tlsEdge!.ca,
+              agent: false,
+              method: options.method ?? "GET",
+              headers: options.headers,
+              localAddress: options.localAddress,
+            },
+            (res) => {
+              let body = ""
+              res.setEncoding("utf8")
+              res.on("data", (chunk) => {
+                body += chunk
+              })
+              res.on("end", () => resolve({ status: res.statusCode!, body }))
+            }
+          )
+          req.on("error", reject)
+          req.end(options.body)
+        })
+
+      // No TLS exceptions: without the local CA a native client rejects.
+      await expect(fetch(publicOrigin + metadata)).rejects.toThrow()
+      expect((await request(metadata)).status).toBe(200)
+      expect(
+        (await request(metadata, { headers: { Host: "evil.example" } })).status
+      ).toBe(421)
+      expect(
+        (
+          await request(metadata, {
+            headers: {
+              "X-Forwarded-Proto": "http",
+              "X-Forwarded-For": "198.51.100.1",
+              "X-Forwarded-Host": "evil.example",
+              Forwarded: "for=evil;proto=http",
+              "X-Real-IP": "198.51.100.2",
+            },
+          })
+        ).status
+      ).toBe(200)
+      expect(
+        (
+          await request(metadata, {
+            headers: { Origin: "https://evil.example" },
+          })
+        ).status
+      ).toBe(403)
+      for (const path of [
+        "/mcp/other",
+        "/m%63p",
+        "//mcp",
+        "/oauth/admin",
+        "/oauth/gloria/session-preview",
+        "/unexpected?secret=" + marker,
+      ])
+        expect((await rawEdge(path)).status).toBe(404)
+      // Direct plain HTTP cannot enter without the edge's XFP. A process on
+      // the trusted loopback itself could forge XFP; isolation is a deployment gate.
+      const direct = new URL(metadata, local)
+      const host = new URL(publicOrigin).host
+      expect((await fetch(direct, { headers: { Host: host } })).status).toBe(
+        400
+      )
+      expect(
+        (
+          await fetch(direct, {
+            headers: { Host: host, "X-Forwarded-Proto": "https" },
+          })
+        ).status
+      ).toBe(200)
+      const insecure = await fetch(
+        publicOrigin.replace("https:", "http:") + metadata
+      ).catch(() => null)
+      expect(insecure === null || insecure.status !== 200).toBe(true)
+      // The genuine upstream fallback accepts this synthetic POST, but the
+      // edge exact allowlist must never forward it.
+      const fallbackBody = JSON.stringify({ synthetic: true })
+      expect(
+        (
+          await request("/mcp/other", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: fallbackBody,
+          })
+        ).status
+      ).toBe(404)
+      expect(
+        (
+          await fetch(new URL("/mcp/other", local), {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Host: host,
+              "X-Forwarded-Proto": "https",
+            },
+            body: fallbackBody,
+          })
+        ).status
+      ).toBe(200)
+      for (const [path, size, type] of [
+        ["/mcp", 64 * 1024 + 1, "application/json"],
+        [
+          "/oauth/oauth2/token",
+          16 * 1024 + 1,
+          "application/x-www-form-urlencoded",
+        ],
+      ] as const) {
+        const response = await request(path, {
+          method: "POST",
+          headers: { "Content-Type": type, Authorization: "Bearer " + marker },
+          body: marker + "x".repeat(size),
+        })
+        expect(response.status).toBe(413)
+        expect(await response.json()).toEqual({
+          error: "edge_payload_too_large",
+        })
+      }
+      // Also pass sensitive synthetic values to the actual upstream at
+      // valid sizes; access/error logs must not retain them.
+      expect((await request(metadata + "?secret=" + marker)).status).toBe(400)
+      expect(
+        (
+          await request("/mcp", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "application/json, text/event-stream",
+              Authorization: "Bearer " + marker,
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "tools/list",
+            }),
+          })
+        ).status
+      ).toBe(401)
+      const invalidRefresh = await request("/oauth/oauth2/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          client_id: clientId,
+          refresh_token: marker,
+          resource,
+        }),
+      })
+      expect([400, 401]).toContain(invalidRefresh.status)
+      // Real incomplete TLS uploads/headers. The client timer is longer
+      // than the 5s edge/backend limit and fails the test if neither closes.
+      const incomplete = (wire: string) =>
+        new Promise<{ elapsed: number; reply: string }>((resolve, reject) => {
+          const started = Date.now()
+          let reply = "",
+            connected = false,
+            settled = false
+          const socket = tlsConnect(
+            {
+              host: "127.0.0.1",
+              port: Number(new URL(publicOrigin).port),
+              ca: tlsEdge!.ca,
+            },
+            () => {
+              connected = true
+              socket.write(wire)
+            }
+          )
+          const finish = () => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            socket.destroy()
+            if (!connected) {
+              reject(new Error("TLS handshake failed"))
+              return
+            }
+            resolve({ elapsed: Date.now() - started, reply })
+          }
+          const timer = setTimeout(() => {
+            settled = true
+            socket.destroy()
+            reject(
+              new Error("Incomplete request was not bounded by edge/backend")
+            )
+          }, 8000)
+          socket.on("data", (chunk) => {
+            reply += chunk.toString()
+          })
+          socket.on("end", finish)
+          socket.on("close", finish)
+          socket.on("error", finish)
+        })
+      const timed = await Promise.all([
+        incomplete(
+          "POST /mcp?secret=" + marker + " HTTP/1.1\r\nHost: " + host + "\r\n"
+        ),
+        incomplete(
+          "POST /mcp HTTP/1.1\r\nHost: " +
+            host +
+            "\r\nContent-Type: application/json\r\nContent-Length: " +
+            (marker.length + 20) +
+            "\r\nConnection: close\r\n\r\n" +
+            marker
+        ),
+      ])
+      for (const result of timed) {
+        expect(result.elapsed).toBeGreaterThanOrEqual(4000)
+        expect(result.elapsed).toBeLessThan(8000)
+        expect(
+          result.reply === "" || result.reply.startsWith("HTTP/1.1 408")
+        ).toBe(true)
+      }
+      expect(executions).toBe(0)
+      const counts = { forwarded: 0, limited: 0 }
+      for (let i = 0; i < 12; i++) {
+        const path = i % 2 === 0 ? "/oauth/gloria/login" : "/connections/login"
+        const response = await rawEdge(path, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": "2",
+            Origin: publicOrigin,
+            "X-Forwarded-For": "198.51.100." + i,
+          },
+          body: "{}",
+        })
+        if (response.status === 429) {
+          expect(JSON.parse(response.body)).toEqual({
+            error: "edge_rate_limited",
+          })
+          counts.limited++
+        } else {
+          expect(response.status).toBe(400)
+          counts.forwarded++
+        }
+      }
+      expect(counts).toEqual({ forwarded: 10, limited: 2 })
+      // A second real loopback source address has a distinct edge bucket; Bun
+      // shares proxy peer budget and may return its separate backend 429.
+      const secondPeer = await rawEdge("/connections/login", {
+        method: "POST",
+        localAddress: "127.0.0.2",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": "2",
+          Origin: publicOrigin,
+        },
+        body: "{}",
+      })
+      expect([400, 429]).toContain(secondPeer.status)
+      expect(secondPeer.body).not.toContain("edge_rate_limited")
+      expect((await request(metadata)).status).toBe(200)
+      const logs = await tlsEdge.logs()
+      expect(logs.access + logs.error).not.toContain(marker)
+      expect(logs.access + logs.error).not.toContain("198.51.100.")
+      const loginLines = logs.access
+        .trim()
+        .split("\n")
+        .filter(
+          (line) =>
+            line.startsWith("login ") || line.startsWith("connections_login ")
+        )
+      expect(loginLines.length).toBe(13)
+      // Two actual Nginx workers share the same login memory zone.
+      expect(new Set(loginLines.map((line) => line.split(" ")[4])).size).toBe(2)
+      expect(
+        loginLines.filter((line) => line.split(" ")[5] === "REJECTED").length
+      ).toBe(2)
+      expect(loginLines.at(-1)!.split(" ")[5]).toBe("PASSED")
+    },
+    20000
+  )
+
+  edgeIt(
+    "preserves Content-Encoding and rejects ambiguous raw credentials and Origin through trusted TLS",
+    async () => {
+      await startBoundary("fixture")
+      if (!tlsEdge) throw new Error("Missing Nginx TLS fixture")
+      const loginBody = JSON.stringify({ email, password })
+      const original = await erp
+        .collection(User.collectionName())
+        .findOne({ userId })
+      const sessions = await auth
+        .collection("session")
+        .countDocuments({ userId })
+      const requestLogin = (contentEncoding: string) =>
+        request("/connections/login", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Encoding": contentEncoding,
+            Origin: publicOrigin,
+          },
+          body: loginBody,
+        })
+      // Valid credentials and plain JSON intentionally mislabeled as gzip:
+      // the proxy must not silently reinterpret this as unencoded login.
+      const rejected = await requestLogin("gzip")
+      expect(rejected.status).toBe(415)
+      expect(await rejected.json()).toEqual({ error: "unsupported_media_type" })
+      const noLogin = async () => {
+        expect(
+          await auth.collection("session").countDocuments({ userId })
+        ).toBe(sessions)
+        expect(
+          (await erp.collection(User.collectionName()).findOne({ userId }))
+            ?.lastLogin
+        ).toEqual(original?.lastLogin)
+      }
+      await noLogin()
+      const rawPost = (path: string, headers: string[], body: string) =>
+        new Promise<number>((resolve, reject) => {
+          let reply = "",
+            settled = false
+          const socket = tlsConnect(
+            {
+              host: "127.0.0.1",
+              port: Number(new URL(publicOrigin).port),
+              ca: tlsEdge!.ca,
+            },
+            () => {
+              socket.write(
+                [
+                  "POST " + path + " HTTP/1.1",
+                  "Host: " + new URL(publicOrigin).host,
+                  "Content-Type: application/json",
+                  "Content-Length: " + Buffer.byteLength(body),
+                  "Connection: close",
+                  ...headers,
+                  "",
+                  "",
+                ].join("\r\n") + body
+              )
+            }
+          )
+          const fail = (error: Error) => {
+            if (!settled) {
+              settled = true
+              clearTimeout(timer)
+              socket.destroy()
+              reject(error)
+            }
+          }
+          const timer = setTimeout(
+            () => fail(new Error("Raw TLS request deadline")),
+            5000
+          )
+          socket.on("data", (chunk) => {
+            reply += chunk.toString()
+          })
+          socket.on("error", fail)
+          socket.on("end", () => {
+            if (settled) return
+            const match = /^HTTP\/1\.1 (\d{3})/.exec(reply)
+            if (!match) {
+              fail(new Error("Missing raw TLS response status"))
+              return
+            }
+            settled = true
+            clearTimeout(timer)
+            socket.destroy()
+            resolve(Number(match[1]))
+          })
+          socket.on("close", () => {
+            if (!settled) fail(new Error("Raw TLS closed without response"))
+          })
+        })
+      expect(await rawPost("/connections/login", ["Origin:"], loginBody)).toBe(
+        403
+      )
+      await noLogin()
+      for (const originHeaders of [
+        ["Origin: " + publicOrigin, "Origin: https://untrusted.example"],
+        ["Origin: https://untrusted.example", "Origin: " + publicOrigin],
+        ["Origin: " + publicOrigin, "Origin: " + publicOrigin],
+      ]) {
+        const status = await rawPost(
+          "/connections/login",
+          originHeaders,
+          loginBody
+        )
+        expect([400, 403]).toContain(status)
+        await noLogin()
+      }
+      expect(
+        await rawPost(
+          "/connections/login",
+          [
+            "Origin: " + publicOrigin,
+            "Content-Encoding: identity",
+            "Content-Encoding: gzip",
+          ],
+          loginBody
+        )
+      ).toBe(415)
+      await noLogin()
+      const accepted = await requestLogin("identity")
+      expect(accepted.status).toBe(204)
+      expect(accepted.headers.getSetCookie().length).toBe(1)
+      expect(await auth.collection("session").countDocuments({ userId })).toBe(
+        sessions + 1
+      )
+      const tokens = await issue()
+      const bearer = "Bearer " + tokens.access_token
+      expect((await mcp(bearer, "tools/list")).status).toBe(200)
+      const body = JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+        params: {
+          _meta: {
+            [PROTOCOL_VERSION_META_KEY]: modern,
+            [CLIENT_CAPABILITIES_META_KEY]: {},
+          },
+        },
+      })
+      for (const authHeaders of [
+        ["Authorization: " + bearer, "Authorization: Bearer synthetic-invalid"],
+        ["Authorization: Bearer synthetic-invalid", "Authorization: " + bearer],
+        ["Authorization: " + bearer, "Authorization: " + bearer],
+      ]) {
+        const status = await rawPost(
+          "/mcp",
+          [
+            "Accept: application/json, text/event-stream",
+            "MCP-Protocol-Version: " + modern,
+            "MCP-Method: tools/list",
+            ...authHeaders,
+          ],
+          body
+        )
+        expect([400, 401]).toContain(status)
+      }
+      const logs = await tlsEdge.logs()
+      expect(logs.access + logs.error).not.toContain(tokens.access_token)
+      expect(logs.access + logs.error).not.toContain(password)
+    },
+    15000
+  )
+
   it("preserves streaming progress and aborts pending tool without buffering the response", async () => {
     await startBoundary("fixture")
     const tokens = await issue()
     hold = new Promise<void>((resolve) => {
       release = resolve
     })
-    const controller = new AbortController()
-    const pending = request("/mcp", {
-      method: "POST",
-      headers: {
-        authorization: "Bearer " + tokens.access_token,
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-        "mcp-protocol-version": modern,
-        "mcp-method": "tools/call",
-        "mcp-name": toolName,
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: {
-          name: toolName,
-          arguments: {},
-          _meta: {
-            [PROTOCOL_VERSION_META_KEY]: modern,
-            [CLIENT_CAPABILITIES_META_KEY]: {},
-            progressToken: "synthetic-progress",
+    const controllers = Array.from(
+      { length: testTlsEdge ? 8 : 1 },
+      () => new AbortController()
+    )
+    const streams = await Promise.all(
+      controllers.map(async (controller, index) => {
+        const response = await request("/mcp", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + tokens.access_token,
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            "mcp-protocol-version": modern,
+            "mcp-method": "tools/call",
+            "mcp-name": toolName,
           },
-        },
-      }),
-      signal: controller.signal,
-    })
-    const response = await pending
-    expect(response.headers.get("content-type")).toContain("text/event-stream")
-    const reader = response.body!.getReader()
-    let text = ""
-    while (!text.includes("notifications/progress")) {
-      const first = await reader.read()
-      if (first.done) throw new Error("Missing SSE progress")
-      text += new TextDecoder().decode(first.value)
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: index + 1,
+            method: "tools/call",
+            params: {
+              name: toolName,
+              arguments: {},
+              _meta: {
+                [PROTOCOL_VERSION_META_KEY]: modern,
+                [CLIENT_CAPABILITIES_META_KEY]: {},
+                progressToken: "synthetic-progress-" + index,
+              },
+            },
+          }),
+          signal: controller.signal,
+        })
+        expect(response.headers.get("content-type")).toContain(
+          "text/event-stream"
+        )
+        const reader = response.body!.getReader()
+        let text = ""
+        while (!text.includes("notifications/progress")) {
+          const item = await reader.read()
+          if (item.done) throw new Error("Missing SSE progress")
+          text += new TextDecoder().decode(item.value)
+        }
+        expect(text).toContain("synthetic-progress-" + index)
+        expect(text).not.toContain("church-synthetic-boundary")
+        return reader
+      })
+    )
+    expect(executions).toBe(controllers.length)
+    if (tlsEdge) {
+      const metadata = "/.well-known/oauth-protected-resource/mcp"
+      const crowded = await request(metadata)
+      expect(crowded.status).toBe(429)
+      expect(await crowded.json()).toEqual({ error: "edge_rate_limited" })
+      controllers[0]!.abort()
+      await streams[0]!.cancel().catch(() => {})
+      await Bun.sleep(200)
+      expect((await request(metadata)).status).toBe(200)
+      expect(
+        (await tlsEdge.logs()).access.split("\n").some((line) => {
+          const [route, method, status, , , , connection] = line.split(" ")
+          return (
+            route === "metadata" &&
+            method === "get" &&
+            status === "429" &&
+            connection === "REJECTED"
+          )
+        })
+      ).toBe(true)
     }
-    expect(text).toContain("synthetic-progress")
-    expect(text).not.toContain("church-synthetic-boundary")
-    expect(executions).toBe(1)
-    controller.abort()
-    await reader.cancel().catch(() => {})
+    for (const controller of controllers) controller.abort()
+    await Promise.all(streams.map((reader) => reader.cancel().catch(() => {})))
     await Bun.sleep(100)
     release()
     expect(abortObserved).toBe(true)
-  }, 15000)
+  }, 30000)
 })

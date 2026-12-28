@@ -15,6 +15,7 @@ import {
   type FetchLike,
 } from "@modelcontextprotocol/client"
 import puppeteer, { type Browser } from "puppeteer"
+import { McpTlsEdge, testTlsEdge } from "./fixtures/McpTlsEdge"
 import { Church } from "@/Church/domain/Church"
 import { ChurchStatus } from "@/Church/domain/enums/ChurchStatus.enum"
 import { User } from "@/SecuritySystem/domain/User"
@@ -76,10 +77,12 @@ async function fixture() {
   const erp = control.db()
   const auth = control.db(erp.databaseName + "_mcp_oauth")
   let book: McpSecurity | undefined, boundary: McpHttpBoundary | undefined
+  let edge: McpTlsEdge | undefined
   let server: ReturnType<typeof Bun.serve> | undefined,
     callback: ReturnType<typeof Bun.serve> | undefined
   const monitored = new Set<MongoClient>()
   async function close() {
+    await edge?.close()
     await boundary?.close()
     await book?.close()
     await server?.stop(true)
@@ -93,34 +96,41 @@ async function fixture() {
     await rm(temp, { recursive: true, force: true })
   }
   try {
-    const key = join(temp, "key.pem"),
-      cert = join(temp, "cert.pem")
-    execFileSync(
-      "openssl",
-      [
-        "req",
-        "-x509",
-        "-newkey",
-        "rsa:2048",
-        "-nodes",
-        "-days",
-        "1",
-        "-subj",
-        "/CN=gloria-mcp-synthetic-local",
-        "-addext",
-        "subjectAltName=IP:127.0.0.1,DNS:host.localhost",
-        "-keyout",
-        key,
-        "-out",
-        cert,
-      ],
-      { stdio: "ignore" }
-    )
-    const tls = { key: Bun.file(key), cert: Bun.file(cert) }
+    if (testTlsEdge)
+      edge = await McpTlsEdge.prepare(pagePaths.login, pagePaths.consent)
+    if (!edge) {
+      const key = join(temp, "key.pem"),
+        cert = join(temp, "cert.pem")
+      execFileSync(
+        "openssl",
+        [
+          "req",
+          "-x509",
+          "-newkey",
+          "rsa:2048",
+          "-nodes",
+          "-days",
+          "1",
+          "-subj",
+          "/CN=gloria-mcp-synthetic-local",
+          "-addext",
+          "subjectAltName=IP:127.0.0.1,DNS:host.localhost",
+          "-keyout",
+          key,
+          "-out",
+          cert,
+        ],
+        { stdio: "ignore" }
+      )
+    }
+    const tls = edge?.tls ?? {
+      key: Bun.file(join(temp, "key.pem")),
+      cert: Bun.file(join(temp, "cert.pem")),
+    }
     server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      tls,
+      ...(edge ? {} : { tls }),
       fetch: (request, native) =>
         boundary!.fetch(
           request,
@@ -145,7 +155,7 @@ async function fixture() {
         )
       },
     })
-    const origin = "https://127.0.0.1:" + server.port
+    const origin = edge?.origin ?? "https://127.0.0.1:" + server.port
     // SDK 1.7.32 web clients require a non-loopback hostname for HTTPS
     // callbacks. The reserved .localhost suffix resolves only to loopback;
     // the browser maps it explicitly to 127.0.0.1 without external DNS.
@@ -271,6 +281,7 @@ async function fixture() {
         config,
         createGloriaMcpReadCatalog()
       )
+      await edge?.start(server.port)
     } finally {
       spy.mockRestore()
     }
@@ -280,6 +291,7 @@ async function fixture() {
     const localFetch: FetchLike = async (input, init) => {
       const target = new URL(input)
       if (target.origin !== origin) throw new Error("Unexpected fixture origin")
+      if (edge) return edge.fetch(target, init)
       return fetch(target, {
         ...init,
         redirect: "manual",
@@ -464,6 +476,7 @@ async function fixture() {
     }
     return {
       restartBoundary,
+      edge,
       managementPost,
       origin,
       callbackOrigin,
@@ -1336,7 +1349,8 @@ suite("Real same-origin OAuth interaction pages", () => {
         browser = await puppeteer.launch({
           headless: "shell",
           pipe: true,
-          acceptInsecureCerts: true,
+          acceptInsecureCerts: !testTlsEdge,
+          ...(f.edge ? { env: f.edge.browserEnv } : {}),
           args: [
             "--no-sandbox",
             "--disable-setuid-sandbox",
@@ -1348,6 +1362,14 @@ suite("Real same-origin OAuth interaction pages", () => {
             "--host-resolver-rules=MAP host.localhost 127.0.0.1",
           ],
         })
+        if (f.edge) {
+          await expect(
+            fetch(f.origin + "/edge-startup-probe")
+          ).rejects.toThrow()
+          expect(
+            (await f.localFetch(f.origin + "/edge-startup-probe")).status
+          ).toBe(404)
+        }
         const page = await browser.newPage()
         await page.setExtraHTTPHeaders({ "Accept-Language": "es" })
         await page.setRequestInterception(true)
