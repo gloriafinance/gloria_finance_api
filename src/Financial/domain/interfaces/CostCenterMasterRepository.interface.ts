@@ -1,7 +1,13 @@
 import { CostCenterMaster } from "@/Financial/domain"
-import type { MongoTransaction } from "@abejarano/ts-mongodb-criteria"
+import type {
+  IRepository,
+  MongoTransaction,
+} from "@abejarano/ts-mongodb-criteria"
 
-export interface ICostCenterMasterRepository {
+export interface ICostCenterMasterRepository extends Pick<
+  IRepository<CostCenterMaster>,
+  "many"
+> {
   incrementTotal(
     params: {
       churchId: string
@@ -38,10 +44,4 @@ export interface ICostCenterMasterRepository {
     year: number
     month?: number
   }): Promise<void>
-
-  fetchCostCenters(filter: {
-    churchId: string
-    year: number
-    month?: number
-  }): Promise<CostCenterMaster[]>
 }

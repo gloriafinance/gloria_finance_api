@@ -75,45 +75,14 @@ db["financial_records"].createIndex(
   { background: true, name: "idx_full_record_scan" }
 )
 
-db["cost_centers_master"].createSearchIndex({
-  name: "costCentersMasterIndex",
-  definition: {
-    "mappings": {
-        "dynamic": false,
-        "fields": {
-          "churchId": {
-            "type": "string"
-          },
-          "month": {
-            "type": "number"
-          },
-          "year": {
-            "type": "number"
-          }
-        }
-      }
-  }
-})
-
-db["availability_accounts_master"].createSearchIndex({
-  name: "availabilityAccountMasterIndex",
-  definition: {
-    "mappings": {
-        "dynamic": false,
-        "fields": {
-          "churchId": {
-            "type": "string"
-          },
-          "month": {
-            "type": "number"
-          },
-          "year": {
-            "type": "number"
-          }
-        }
-      }
-  }
-})
+db["cost_centers_master"].createIndex(
+  { churchId: 1, year: 1, month: 1 },
+  { name: "idx_church_year_month" }
+)
+db["availability_accounts_master"].createIndex(
+  { churchId: 1, year: 1, month: 1 },
+  { name: "idx_church_year_month" }
+)
 
 db["schedule_events"].createIndex({ churchId: 1, isActive: 1 })
 db["schedule_events"].createIndex({ churchId: 1, type: 1 })

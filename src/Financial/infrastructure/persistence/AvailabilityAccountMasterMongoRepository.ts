@@ -125,35 +125,7 @@ export class AvailabilityAccountMasterMongoRepository
     month: number,
     year: number
   ): Promise<AvailabilityAccountMaster[] | undefined> {
-    const collection = await this.collection()
-
-    const documents = await collection
-      .aggregate([
-        {
-          $search: {
-            index: "availabilityAccountMasterIndex",
-            compound: {
-              must: [
-                { text: { query: churchId, path: "churchId" } },
-                { equals: { value: month, path: "month" } },
-                { equals: { value: year, path: "year" } },
-              ],
-            },
-          },
-        },
-      ])
-      .toArray()
-
-    if (!documents) {
-      return undefined
-    }
-
-    return documents.map((document) =>
-      AvailabilityAccountMaster.fromPrimitives({
-        ...document,
-        id: document._id,
-      })
-    )
+    return this.many({ churchId, month, year })
   }
 
   /**
@@ -307,44 +279,6 @@ export class AvailabilityAccountMasterMongoRepository
     })
   }
 
-  async fetchAvailableAccounts(filter: {
-    churchId: string
-    year: number
-    month?: number
-  }): Promise<AvailabilityAccountMaster[]> {
-    this.logger.info(
-      `Fetch available accounts params: ${JSON.stringify(filter)}`
-    )
-
-    const { churchId, year, month } = filter
-
-    const collection = await this.collection()
-
-    const mustConditions = [
-      { text: { query: churchId, path: "churchId" } },
-      { equals: { value: Number(year), path: "year" } },
-    ]
-
-    if (month !== undefined) {
-      mustConditions.push({ equals: { value: Number(month), path: "month" } })
-    }
-
-    const result = await collection
-      .aggregate([
-        {
-          $search: {
-            index: "availabilityAccountMasterIndex",
-            compound: {
-              must: mustConditions,
-            },
-          },
-        },
-      ])
-      .toArray()
-
-    return result.map((r) => AvailabilityAccountMaster.fromPrimitives(r))
-  }
-
   protected async ensureIndexes(collection: Collection): Promise<void> {
     await collection.createIndex(
       { availabilityAccountMasterId: 1 },
@@ -356,24 +290,9 @@ export class AvailabilityAccountMasterMongoRepository
         },
       }
     )
-    await collection.createSearchIndex({
-      name: "availabilityAccountMasterIndex",
-      definition: {
-        mappings: {
-          dynamic: false,
-          fields: {
-            churchId: {
-              type: "string",
-            },
-            month: {
-              type: "number",
-            },
-            year: {
-              type: "number",
-            },
-          },
-        },
-      },
-    })
+    await collection.createIndex(
+      { churchId: 1, year: 1, month: 1 },
+      { name: "idx_church_year_month" }
+    )
   }
 }
