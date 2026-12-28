@@ -10,18 +10,37 @@ import {
 
 import { controllersModule, SocketIOService } from "./bootstrap"
 import { FactoryService } from "./bootstrap/FactoryService"
+import {
+  McpRuntimeService,
+  readMcpRuntimeConfig,
+} from "./SecuritySystem/infrastructure/mcp/McpRuntime"
 import { StartQueueService } from "@/Shared/infrastructure"
 import { Queues } from "./queues"
 import { RateLimitModule } from "@/Shared/infrastructure/modules/RateLimitModule"
 import { MongoDBService } from "@/bootstrap/MongoDB.service.ts"
 import { ChurchBankingWebhookBunAdapter } from "@/Webhook/infrastructure/http/ChurchBankingWebhookBun.adapter.ts"
 
-const socketIOService = SocketIOService.getInstance()
+const mcpConfig = readMcpRuntimeConfig()
+const mongoService = new MongoDBService()
 
+const socketIOService = SocketIOService.getInstance()
+const socketOptions = socketIOService.getBunWebSocketAdapterOptions()
+let mcpRuntime: McpRuntimeService | undefined
+if (mcpConfig) {
+  try {
+    await mongoService.initialize()
+    mcpRuntime = await McpRuntimeService.open(mcpConfig, socketOptions)
+  } catch {
+    await mongoService.stop()
+    throw new Error(
+      "MCP runtime initialization failed; check the ERP MongoDB policy and OAuth configuration"
+    )
+  }
+}
+
+const adapterOptions = mcpRuntime?.getAdapterOptions() ?? socketOptions
 const server = new BunKitServer(Number(process.env.APP_PORT || 8080), {
-  adapter: new ChurchBankingWebhookBunAdapter(
-    socketIOService.getBunWebSocketAdapterOptions()
-  ),
+  adapter: new ChurchBankingWebhookBunAdapter(adapterOptions),
   hostname: process.env.NODE_ENV === "production" ? "127.0.0.1" : "0.0.0.0",
 })
 
@@ -60,7 +79,11 @@ server.addModules([
   controllersModule(),
 ])
 
-server.addServices([new FactoryService(), new MongoDBService()])
+server.addServices([
+  new FactoryService(),
+  mongoService,
+  ...(mcpRuntime ? [mcpRuntime] : []),
+])
 
 server.getApp().set?.("trustProxy", ["127.0.0.1/8"])
 StartQueueService({
