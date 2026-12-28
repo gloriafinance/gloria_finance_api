@@ -63,8 +63,10 @@ ni el almacenamiento OAuth en este ticket.
 }
 ```
 
-  Nombre no vacío y exacto, lenguaje con tag válido según Intl y timezone
-  reconocido por Intl, sin reparar/coercionar valores en el mapper. El
+  Nombre no vacío y exacto, máximo 150 caracteres según el validador
+  Church existente; lenguaje con tag válido según Intl y timezone reconocido
+  por Intl, máximo 80 caracteres según el mismo validador. No se trunca ni
+  repara/coerciona el dato inválido. El
   lenguaje y timezone representan **configuración efectiva del dominio**,
   potencialmente un default histórico de hidratación; no son evidencia de
   localización, país o moneda. Se omite country (Church.fromPrimitives

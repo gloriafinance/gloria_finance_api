@@ -663,6 +663,10 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         expect(
           Object.keys(tool.outputSchema!.properties as object).sort()
         ).toEqual(["effectiveLanguage", "effectiveTimezone", "name"])
+        expect(tool.outputSchema!.properties).toMatchObject({
+          name: { maxLength: 150 },
+          effectiveTimezone: { maxLength: 80 },
+        })
         const result = await sdk.callTool({ name: contextTool, arguments: {} })
         const expected = {
           name: churchData.name,
@@ -731,8 +735,10 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         const beforeInvalid = read.mock.calls.length
         for (const [field, value] of [
           ["name", ""],
+          ["name", "x".repeat(151)],
           ["lang", "not_a_language"],
           ["timezone", "Not/A_Timezone"],
+          ["timezone", "x".repeat(81)],
         ] as const) {
           await erp
             .collection(Church.collectionName())
@@ -750,7 +756,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
             .collection(Church.collectionName())
             .updateOne({ churchId }, { $set: { [field]: churchData[field] } })
         }
-        expect(read).toHaveBeenCalledTimes(beforeInvalid + 3)
+        expect(read).toHaveBeenCalledTimes(beforeInvalid + 5)
         // Inject a deterministic change between fresh authorization and the
         // actual read: the tool must not trust a stale/mismatched aggregate.
         for (const church of [

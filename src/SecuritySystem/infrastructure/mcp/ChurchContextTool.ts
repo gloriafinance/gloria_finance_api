@@ -11,7 +11,7 @@ const exactText = z
   .min(1)
   .refine((value) => value.trim() === value)
 const churchContextOutput = z.strictObject({
-  name: exactText.describe("Display name of the authorized church"),
+  name: exactText.max(150).describe("Display name of the authorized church"),
   effectiveLanguage: exactText
     .refine((value) => {
       try {
@@ -22,6 +22,7 @@ const churchContextOutput = z.strictObject({
     })
     .describe("Effective ERP language tag; may be a domain default"),
   effectiveTimezone: exactText
+    .max(80)
     .refine((value) => {
       try {
         new Intl.DateTimeFormat("en", { timeZone: value })
