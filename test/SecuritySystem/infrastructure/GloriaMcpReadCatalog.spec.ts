@@ -107,6 +107,24 @@ describe("Gloria read catalogue composition", () => {
           createGloriaMcpReadCatalog()
         )
       ).rejects.toThrow("Invalid MCP boundary config")
+      // Interaction pages are exact same-origin paths, never aliases of
+      // the resource, issuer, metadata or one another; reject before IO.
+      for (const loginPage of [
+        config.oauth.consentPage,
+        "https://gloria.example.test/",
+        "https://gloria.example.test/mcp",
+        "https://gloria.example.test/mcp/login",
+        "https://gloria.example.test/oauth/gloria/login",
+        "https://gloria.example.test/.well-known/oauth-login",
+        "https://untrusted.example.test/login",
+      ]) {
+        await expect(
+          McpHttpBoundary.open(
+            { ...config, oauth: { ...config.oauth, loginPage } },
+            createGloriaMcpReadCatalog()
+          )
+        ).rejects.toThrow("Invalid MCP boundary origin/path policy")
+      }
       expect(security).not.toHaveBeenCalled()
       expect(connection).not.toHaveBeenCalled()
     } finally {

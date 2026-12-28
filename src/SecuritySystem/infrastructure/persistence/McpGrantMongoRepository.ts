@@ -26,7 +26,7 @@ export class McpGrantMongoRepository
     super(McpGrant)
   }
 
-  static getInstance(): IMcpGrantRepository {
+  static getInstance(): McpGrantMongoRepository {
     if (!this.instance) {
       this.instance = new McpGrantMongoRepository()
     }
@@ -99,6 +99,11 @@ export class McpGrantMongoRepository
         throw new McpAuthorizationError("MCP_GRANT_INVALID_STATE")
       }
     }
+  }
+
+  /** Provision the existing indexes before accepting MCP interactions. */
+  async initializeIndexes(): Promise<void> {
+    await this.ensureIndexesOnce()
   }
 
   protected async ensureIndexes(collection: Collection): Promise<void> {

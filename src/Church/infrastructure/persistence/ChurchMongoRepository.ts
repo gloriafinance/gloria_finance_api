@@ -107,6 +107,11 @@ export class ChurchMongoRepository
     )
   }
 
+  /** Provision the existing indexes before accepting MCP interactions. */
+  async initializeIndexes(): Promise<void> {
+    await this.ensureIndexesOnce()
+  }
+
   protected async ensureIndexes(collection: Collection): Promise<void> {
     await collection.createIndex(
       { wabaId: 1 },

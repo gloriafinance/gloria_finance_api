@@ -239,7 +239,12 @@ function decorate(
   headers.set("Referrer-Policy", "no-referrer")
   headers.set("X-Frame-Options", "DENY")
   if (!page || !headers.has("Content-Security-Policy"))
-    headers.set("Content-Security-Policy", "default-src 'none'")
+    headers.set(
+      "Content-Security-Policy",
+      page
+        ? "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+        : "default-src 'none'"
+    )
   if (origin) {
     headers.set("Access-Control-Allow-Origin", origin)
     headers.append("Vary", "Origin")

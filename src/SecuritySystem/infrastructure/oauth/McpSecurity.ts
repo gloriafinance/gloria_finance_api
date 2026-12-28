@@ -45,17 +45,21 @@ export class McpSecurity {
     const policy = await McpMongoPolicy.open()
     const users = UserMongoRepository.getInstance()
     const churches = ChurchMongoRepository.getInstance()
+    const grants = McpGrantMongoRepository.getInstance()
+    const attempts = McpAuthorizationAttemptMongoRepository.getInstance()
+    // Preview must not trigger Criteria's lazy DDL after a cold start with
+    // previously persisted attempts. Use the existing repository indexes.
+    await users.initializeIndexes()
+    await churches.initializeIndexes()
+    await grants.initializeIndexes()
+    await attempts.initializeIndexes()
+    await policy.assertCurrent()
     const identity = new ResolveMcpIdentity(users, churches)
     const authentication = new AuthenticateMcpUser(
       new MakeLogin(users, new PasswordAdapter()),
       identity
     )
-    const grants = McpGrantMongoRepository.getInstance()
-    const lifecycle = new McpAuthorizationLifecycle(
-      McpAuthorizationAttemptMongoRepository.getInstance(),
-      grants,
-      identity
-    )
+    const lifecycle = new McpAuthorizationLifecycle(attempts, grants, identity)
     const authorization = new AuthorizationService(
       UserAssignmentMongoRepository.getInstance(),
       RolePermissionMongoRepository.getInstance(),
