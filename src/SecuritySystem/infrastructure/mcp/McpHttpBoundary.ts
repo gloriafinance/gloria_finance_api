@@ -618,7 +618,6 @@ export class McpHttpBoundary {
       if (path === purchasePath) return "purchase-page"
       if (path === purchasePath + "/confirm") return "purchase-confirm"
       if (path === purchasePath + "/cancel") return "purchase-cancel"
-      if (path.startsWith(purchasePath + "/")) return "blocked"
     }
     const incomePath = this.#config.incomeConfirmationPage
       ? new URL(this.#config.incomeConfirmationPage).pathname
@@ -654,7 +653,8 @@ export class McpHttpBoundary {
       path === this.#issuer.pathname ||
       path.startsWith(this.#issuer.pathname + "/") ||
       (incomePath && path.startsWith(incomePath + "/")) ||
-      (expensePath && path.startsWith(expensePath + "/"))
+      (expensePath && path.startsWith(expensePath + "/")) ||
+      (purchasePath && path.startsWith(purchasePath + "/"))
     )
       return "blocked"
   }
