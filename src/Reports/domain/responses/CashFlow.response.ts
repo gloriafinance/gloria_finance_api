@@ -70,7 +70,7 @@ export interface CashFlowDirectResponse {
     startDate: string
     endDate: string
     groupBy: CashFlowGroupBy
-    symbol?: string
+    symbol: string
     method?: string
     availabilityAccountIds?: string[]
     costCenterId?: string

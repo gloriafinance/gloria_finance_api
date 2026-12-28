@@ -1,5 +1,7 @@
 import { MongoRepository } from "@abejarano/ts-mongodb-criteria"
 import { FinanceRecord } from "@/Financial/domain"
+import { requireFinancialCurrencySymbol } from "@/Financial/domain/FinancialCurrencySymbol"
+import { GenericException } from "@/Shared/domain"
 import type { Collection, Document, Filter } from "mongodb"
 import type {
   CashFlowBucketDetail,
@@ -11,6 +13,69 @@ import type {
   CashFlowSeriesRow,
   ICashFlowRepository,
 } from "@/Reports/domain"
+
+const ENTRY_TYPES = ["INCOME", "INIT_BALANCE"]
+const EXIT_TYPES = ["OUTGO", "PURCHASE"]
+const REALIZED_STATUSES = ["CLEARED", "RECONCILED"]
+const FLOW_TYPES = [...ENTRY_TYPES, ...EXIT_TYPES]
+
+// Match the ECMAScript whitespace set used by requireFinancialCurrencySymbol.
+const SYMBOL_TRIM_CHARS =
+  "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+const validSymbol = {
+  $cond: [
+    { $eq: [{ $type: "$availabilityAccount.symbol" }, "string"] },
+    {
+      $and: [
+        { $ne: ["$availabilityAccount.symbol", ""] },
+        {
+          $eq: [
+            "$availabilityAccount.symbol",
+            {
+              $trim: {
+                input: "$availabilityAccount.symbol",
+                chars: SYMBOL_TRIM_CHARS,
+              },
+            },
+          ],
+        },
+      ],
+    },
+    false,
+  ],
+}
+
+// Domain amounts are JS numbers; safe legacy longs round-trip without loss.
+const validAmount = {
+  $switch: {
+    branches: [
+      {
+        case: { $eq: [{ $type: "$amount" }, "long"] },
+        then: {
+          $and: [
+            { $gte: ["$amount", -Number.MAX_SAFE_INTEGER] },
+            { $lte: ["$amount", Number.MAX_SAFE_INTEGER] },
+          ],
+        },
+      },
+      {
+        case: { $in: [{ $type: "$amount" }, ["int", "double"]] },
+        then: { $not: [{ $in: ["$amount", [NaN, Infinity, -Infinity]] }] },
+      },
+    ],
+    default: false,
+  },
+}
+
+const invalidAmounts = { $sum: { $cond: [{ $eq: ["$amount", null] }, 1, 0] } }
+
+const assertAmounts = (invalid: number, ...amounts: number[]): void => {
+  if (invalid !== 0 || amounts.some((amount) => !Number.isFinite(amount))) {
+    throw new GenericException(
+      "Invalid financial amount or currency in cash flow"
+    )
+  }
+}
 
 const INVALID_FINANCE_RECORD_DATE = new Date("1970-01-01T00:00:00.000Z")
 
@@ -30,6 +95,7 @@ type CashFlowNormalizedFilters = Omit<
 }
 
 type CashFlowBucketAggregate = {
+  invalidAmounts: number
   period: Date
   entries: number
   exits: number
@@ -45,7 +111,9 @@ const getDateTruncUnit = (
 }
 
 const roundAmount = (value: number): number => {
-  const rounded = Math.round((Number(value) || 0) * 100) / 100
+  assertAmounts(0, value)
+  const rounded = Math.round(value * 100) / 100
+  assertAmounts(0, rounded)
   return Object.is(rounded, -0) ? 0 : rounded
 }
 
@@ -144,9 +212,13 @@ export class CashFlowMongoRepository
     const [openingRow] = await collection
       .aggregate<{
         openingBalance: number
+        invalidAmounts: number
       }>(this.buildOpeningBalancePipeline(filters))
       .toArray()
 
+    if (openingRow) {
+      assertAmounts(openingRow.invalidAmounts, openingRow.openingBalance)
+    }
     const openingBalance = openingRow?.openingBalance ?? 0
 
     const [summaryRow] = await collection
@@ -154,14 +226,34 @@ export class CashFlowMongoRepository
         entries: number
         exits: number
         net: number
+        invalidAmounts: number
       }>(this.buildCashFlowSummaryPipeline(filters))
       .toArray()
 
-    const series = await collection
-      .aggregate<CashFlowSeriesRow>(
+    if (summaryRow) {
+      assertAmounts(
+        summaryRow.invalidAmounts,
+        summaryRow.entries,
+        summaryRow.exits,
+        summaryRow.net
+      )
+    }
+
+    const seriesRows = await collection
+      .aggregate<CashFlowSeriesRow & { invalidAmounts: number }>(
         this.buildCashFlowSeriesPipeline(filters, openingBalance)
       )
       .toArray()
+    const series = seriesRows.map(({ invalidAmounts, ...row }) => {
+      assertAmounts(
+        invalidAmounts,
+        row.entries,
+        row.exits,
+        row.net,
+        row.runningBalance
+      )
+      return row
+    })
     const lastSeriesRow = series.at(-1)
 
     const summary = {
@@ -194,7 +286,7 @@ export class CashFlowMongoRepository
     const filters = this.normalizeFilters(rawFilters)
     const collection = await this.collection()
 
-    return await collection
+    const rows = await collection
       .aggregate<CashFlowBucketDetail>(
         this.buildCashFlowBucketDetailsPipeline(
           filters,
@@ -203,6 +295,8 @@ export class CashFlowMongoRepository
         )
       )
       .toArray()
+    for (const row of rows) assertAmounts(0, row.amount)
+    return rows
   }
 
   protected override async ensureIndexes(
@@ -232,6 +326,24 @@ export class CashFlowMongoRepository
   private normalizeFilters(
     rawFilters: CashFlowFilters
   ): CashFlowNormalizedFilters {
+    if (
+      typeof rawFilters.churchId !== "string" ||
+      !rawFilters.churchId ||
+      rawFilters.churchId.trim() !== rawFilters.churchId
+    ) {
+      throw new GenericException("Cash flow requires an exact churchId")
+    }
+    requireFinancialCurrencySymbol(rawFilters.symbol)
+    if (
+      !(rawFilters.startDate instanceof Date) ||
+      !(rawFilters.endDate instanceof Date) ||
+      !Number.isFinite(rawFilters.startDate.getTime()) ||
+      !Number.isFinite(rawFilters.endDate.getTime()) ||
+      rawFilters.startDate.getTime() > rawFilters.endDate.getTime() ||
+      !["day", "week", "month"].includes(rawFilters.groupBy)
+    ) {
+      throw new GenericException("Invalid cash flow date range or group")
+    }
     return {
       ...rawFilters,
       availabilityAccountIds: normalizeStringArray(
@@ -278,6 +390,9 @@ export class CashFlowMongoRepository
       }
     }
 
+    for (const row of historicalBuckets) {
+      assertAmounts(row.invalidAmounts, row.entries, row.exits, row.net)
+    }
     const entriesAverage = roundAmount(
       historicalBuckets.reduce((sum, row) => sum + row.entries, 0) /
         historicalBuckets.length
@@ -338,21 +453,19 @@ export class CashFlowMongoRepository
           filters.endDate
         ),
       },
+      this.checkedAmount(filters),
       {
         $group: {
           _id: null,
+          invalidAmounts,
           entries: {
             $sum: {
-              $cond: [
-                { $in: ["$type", ["INCOME", "INIT_BALANCE"]] },
-                "$amount",
-                0,
-              ],
+              $cond: [{ $in: ["$type", ENTRY_TYPES] }, "$amount", 0],
             },
           },
           exits: {
             $sum: {
-              $cond: [{ $in: ["$type", ["OUTGO", "PURCHASE"]] }, "$amount", 0],
+              $cond: [{ $in: ["$type", EXIT_TYPES] }, "$amount", 0],
             },
           },
         },
@@ -360,6 +473,7 @@ export class CashFlowMongoRepository
       {
         $project: {
           _id: 0,
+          invalidAmounts: 1,
           entries: { $round: ["$entries", 2] },
           exits: { $round: ["$exits", 2] },
           net: {
@@ -383,6 +497,7 @@ export class CashFlowMongoRepository
           bucketEndDate
         ),
       },
+      this.checkedAmount(filters),
       {
         $project: {
           _id: 0,
@@ -392,7 +507,7 @@ export class CashFlowMongoRepository
           amount: { $round: ["$amount", 2] },
           type: 1,
           flowType: {
-            $cond: [{ $in: ["$type", ["OUTGO", "PURCHASE"]] }, "exit", "entry"],
+            $cond: [{ $in: ["$type", EXIT_TYPES] }, "exit", "entry"],
           },
           status: 1,
           accountId: "$availabilityAccount.availabilityAccountId",
@@ -421,17 +536,18 @@ export class CashFlowMongoRepository
           },
         }),
       },
+      this.checkedAmount(filters),
       {
         $addFields: {
           signedAmount: {
             $switch: {
               branches: [
                 {
-                  case: { $in: ["$type", ["INCOME", "INIT_BALANCE"]] },
+                  case: { $in: ["$type", ENTRY_TYPES] },
                   then: "$amount",
                 },
                 {
-                  case: { $in: ["$type", ["OUTGO", "PURCHASE"]] },
+                  case: { $in: ["$type", EXIT_TYPES] },
                   then: { $multiply: ["$amount", -1] },
                 },
               ],
@@ -443,12 +559,14 @@ export class CashFlowMongoRepository
       {
         $group: {
           _id: null,
+          invalidAmounts,
           openingBalance: { $sum: "$signedAmount" },
         },
       },
       {
         $project: {
           _id: 0,
+          invalidAmounts: 1,
           openingBalance: { $round: ["$openingBalance", 2] },
         },
       },
@@ -469,6 +587,7 @@ export class CashFlowMongoRepository
           filters.endDate
         ),
       },
+      this.checkedAmount(filters),
       {
         $addFields: {
           bucket: {
@@ -486,7 +605,7 @@ export class CashFlowMongoRepository
                   then: "INCOME",
                 },
                 {
-                  case: { $in: ["$type", ["OUTGO", "PURCHASE"]] },
+                  case: { $in: ["$type", EXIT_TYPES] },
                   then: "OUTGO",
                 },
                 {
@@ -507,6 +626,7 @@ export class CashFlowMongoRepository
       {
         $group: {
           _id: "$bucket",
+          invalidAmounts,
           entries: {
             $sum: {
               $cond: [
@@ -527,6 +647,7 @@ export class CashFlowMongoRepository
         $project: {
           _id: 0,
           period: "$_id",
+          invalidAmounts: 1,
           entries: { $round: ["$entries", 2] },
           exits: { $round: ["$exits", 2] },
           net: {
@@ -558,12 +679,14 @@ export class CashFlowMongoRepository
       {
         $project: {
           period: 1,
+          invalidAmounts: 1,
           entries: 1,
           exits: 1,
           net: 1,
           runningBalance: 1,
         },
       },
+      { $sort: { period: 1 } },
     ]
   }
 
@@ -578,6 +701,7 @@ export class CashFlowMongoRepository
       {
         $match: this.buildMatchWithDateRange(filters, startDate, endDate),
       },
+      this.checkedAmount(filters),
       {
         $group: {
           _id: {
@@ -587,18 +711,15 @@ export class CashFlowMongoRepository
               timezone: "UTC",
             },
           },
+          invalidAmounts,
           entries: {
             $sum: {
-              $cond: [
-                { $in: ["$type", ["INCOME", "INIT_BALANCE"]] },
-                "$amount",
-                0,
-              ],
+              $cond: [{ $in: ["$type", ENTRY_TYPES] }, "$amount", 0],
             },
           },
           exits: {
             $sum: {
-              $cond: [{ $in: ["$type", ["OUTGO", "PURCHASE"]] }, "$amount", 0],
+              $cond: [{ $in: ["$type", EXIT_TYPES] }, "$amount", 0],
             },
           },
         },
@@ -607,6 +728,7 @@ export class CashFlowMongoRepository
         $project: {
           _id: 0,
           period: "$_id",
+          invalidAmounts: 1,
           entries: { $round: ["$entries", 2] },
           exits: { $round: ["$exits", 2] },
           net: {
@@ -618,22 +740,64 @@ export class CashFlowMongoRepository
     ]
   }
 
+  // Keep corrupt eligible rows in each aggregate. A null checked amount is
+  // counted and rejects the entire report, instead of disappearing in $sum.
+  private checkedAmount(filters: CashFlowNormalizedFilters): Document {
+    return {
+      $set: {
+        amount: {
+          $cond: [
+            {
+              $and: [
+                {
+                  $eq: [
+                    "$availabilityAccount.symbol",
+                    { $literal: filters.symbol },
+                  ],
+                },
+                validAmount,
+              ],
+            },
+            "$amount",
+            null,
+          ],
+        },
+      },
+    }
+  }
+
   private buildBaseMatch(filters: CashFlowNormalizedFilters): Filter<Document> {
     const match: Filter<Document> = {
       churchId: filters.churchId,
-      status: { $in: ["CLEARED", "RECONCILED"] },
+      status: { $in: REALIZED_STATUSES },
       "financialConcept.affectsCashFlow": true,
-      amount: { $type: "number" },
+      type: { $in: FLOW_TYPES },
+      $expr: {
+        $and: [
+          { $eq: ["$churchId", { $literal: filters.churchId }] },
+          { $in: ["$status", REALIZED_STATUSES] },
+          { $eq: ["$financialConcept.affectsCashFlow", true] },
+          { $in: ["$type", FLOW_TYPES] },
+          { $eq: [{ $type: "$date" }, "date"] },
+          {
+            $or: [
+              {
+                $eq: [
+                  "$availabilityAccount.symbol",
+                  { $literal: filters.symbol },
+                ],
+              },
+              { $not: [validSymbol] },
+            ],
+          },
+        ],
+      },
     }
 
     if (filters.availabilityAccountIds?.length) {
       match["availabilityAccount.availabilityAccountId"] = {
         $in: filters.availabilityAccountIds,
       }
-    }
-
-    if (filters.symbol) {
-      match["availabilityAccount.symbol"] = filters.symbol
     }
 
     if (filters.method) {

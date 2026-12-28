@@ -137,7 +137,7 @@ export class GenerateCashFlowReportExport {
     endDate: string
     groupBy: string
     groupByLabel: string
-    symbol?: string
+    symbol: string
     method?: string
     methodLabel?: string
     availabilityAccountsLabel?: string
@@ -152,7 +152,7 @@ export class GenerateCashFlowReportExport {
 
     const availableAccounts = await this.availabilityAccountRepository.many({
       churchId: request.churchId,
-      ...(request.symbol ? { symbol: request.symbol } : {}),
+      symbol: request.symbol,
       ...(request.method ? { accountType: request.method } : {}),
     })
 

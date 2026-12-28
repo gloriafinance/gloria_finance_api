@@ -4,8 +4,11 @@ import type {
   ServerResponse,
 } from "bun-platform-kit"
 import { HttpStatus } from "@/Shared/domain"
-import { buildUtcDateTime, StringToDate } from "@/Shared/helpers/date.ts"
 import type { CashFlowFilters, CashFlowGroupBy } from "@/Reports/domain"
+
+export type CashFlowQuery = Omit<CashFlowFilters, "churchId"> & {
+  churchId?: unknown
+}
 
 const DAY_IN_MS = 24 * 60 * 60 * 1000
 const ACCOUNT_TYPES = ["BANK", "CASH", "WALLET", "INVESTMENT"] as const
@@ -27,30 +30,18 @@ const parseDateBoundary = (
   value: unknown,
   boundary: "start" | "end"
 ): Date | undefined => {
-  if (value instanceof Date && !Number.isNaN(value.getTime())) {
-    return value
-  }
-
-  if (typeof value !== "string" || value.trim().length === 0) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
     return undefined
   }
-
-  const normalized = value.trim()
-
-  if (/^\d{4}-\d{2}-\d{2}$/.test(normalized)) {
-    return buildUtcDateTime(
-      normalized,
-      boundary === "start" ? "00:00:00" : "23:59:59"
-    )
-  }
-
-  const parsed = StringToDate(normalized)
-
-  if (!(parsed instanceof Date) || Number.isNaN(parsed.getTime())) {
+  const date = new Date(`${value}T00:00:00.000Z`)
+  if (
+    Number.isNaN(date.getTime()) ||
+    date.toISOString().slice(0, 10) !== value
+  ) {
     return undefined
   }
-
-  return parsed
+  if (boundary === "end") date.setUTCHours(23, 59, 59, 999)
+  return date
 }
 
 const parseBoolean = (value: unknown): boolean | undefined => {
@@ -125,12 +116,13 @@ const resolveGroupBy = (
 
 const normalizeCommonQuery = (
   query: Record<string, unknown>
-): CashFlowFilters | { field: string; message: string; rule?: string } => {
+): CashFlowQuery | { field: string; message: string; rule?: string } => {
   const startDate = parseDateBoundary(query.startDate, "start")
   if (!startDate) {
     return {
       field: "startDate",
-      message: "startDate es obligatorio y debe ser una fecha válida.",
+      message:
+        "startDate es obligatorio y debe ser una fecha válida YYYY-MM-DD.",
       rule: "required_date",
     }
   }
@@ -139,7 +131,7 @@ const normalizeCommonQuery = (
   if (!endDate) {
     return {
       field: "endDate",
-      message: "endDate es obligatorio y debe ser una fecha válida.",
+      message: "endDate es obligatorio y debe ser una fecha válida YYYY-MM-DD.",
       rule: "required_date",
     }
   }
@@ -154,7 +146,8 @@ const normalizeCommonQuery = (
 
   if (
     query.groupBy !== undefined &&
-    !["day", "week", "month"].includes(String(query.groupBy))
+    (typeof query.groupBy !== "string" ||
+      !["day", "week", "month"].includes(query.groupBy))
   ) {
     return {
       field: "groupBy",
@@ -173,6 +166,15 @@ const normalizeCommonQuery = (
       field: "method",
       message: "method debe ser BANK, CASH, WALLET o INVESTMENT.",
       rule: "in",
+    }
+  }
+
+  const symbol = query.symbol
+  if (typeof symbol !== "string" || !symbol || symbol.trim() !== symbol) {
+    return {
+      field: "symbol",
+      message: "symbol es obligatorio y debe ser una moneda válida.",
+      rule: "required",
     }
   }
 
@@ -209,11 +211,11 @@ const normalizeCommonQuery = (
     : parseOptionalString(query.availabilityAccountId)
 
   return {
-    churchId: parseOptionalString(query.churchId) ?? "",
+    churchId: query.churchId,
     startDate,
     endDate,
     groupBy: resolveGroupBy(startDate, endDate, query.groupBy),
-    symbol: parseOptionalString(query.symbol),
+    symbol,
     method: parseOptionalString(query.method),
     availabilityAccountId,
     costCenterId: parseOptionalString(query.costCenterId),
@@ -297,7 +299,7 @@ export const CashFlowExportQueryValidator = async (
   }
 
   req.query = {
-    ...(normalized as CashFlowFilters),
+    ...normalized,
     format,
   } as unknown as typeof req.query
 
