@@ -5,27 +5,98 @@ import type {
 } from "@/SecuritySystem/applications/mcp/AuthorizeMcpTool"
 import { DatabaseTransaction, Logger } from "@/Shared/adapter"
 import { DomainException } from "@/Shared/domain/exceptions/domain-exception"
-import { PDFDocument } from "pdf-lib"
-import type { IStorageService } from "@/Shared/domain"
+import { GenericException } from "@/Shared/domain"
+import { StorageProviderService } from "@/Shared/infrastructure"
+import type { McpGrantReference } from "../../domain/McpGrant"
+import { AccountType, ConceptType } from "@/FinanceConfig/domain"
+import {
+  SearchAvailabilityAccount,
+  FindFinancialConceptByChurchIdAndFinancialConceptId,
+  FindCostCenterByCostCenterId,
+} from "@/FinanceConfig/applications"
+import {
+  AvailabilityAccountMongoRepository,
+  FinancialConceptMongoRepository,
+  FinancialConfigurationMongoRepository,
+} from "@/FinanceConfig/infrastructure/presistence"
+import { FinancialMonthValidator } from "@/ConsolidatedFinancial/applications"
+import { FinancialYearMongoRepository } from "@/ConsolidatedFinancial/infrastructure"
+import { createRecordPurchase } from "@/Purchases/infrastructure/factories/PurchaseUseCaseFactory"
+import { preparePurchasePayload } from "@/Purchases/infrastructure/services/PreparePurchasePayload.service"
+import type { McpPurchaseSelection } from "../../domain/McpPurchaseOperation"
 import {
   McpPurchaseOperation,
   McpPurchaseOperationStatus,
-} from "../domain/McpPurchaseOperation"
-import { McpPurchaseOperationError } from "../domain/exceptions/McpPurchaseOperationError"
-import type { IMcpPurchaseOperationRepository } from "../domain/interfaces/McpPurchaseOperationRepository.interface"
-import type { RecordPurchase } from "./RecordPurchase"
-import { purchaseOperationStatus } from "./GetMcpPurchaseOperationStatus"
+} from "../../domain/McpPurchaseOperation"
+import { McpPurchaseOperationError } from "../../domain/exceptions/McpPurchaseOperationError"
+import type { IMcpPurchaseOperationRepository } from "../../domain/interfaces/McpPurchaseOperationRepository.interface"
 
-export class ManageMcpPurchaseOperation {
-  private logger = Logger(ManageMcpPurchaseOperation.name)
+export class McpPurchasePreparation {
+  private logger = Logger(McpPurchasePreparation.name)
   constructor(
     private operations: IMcpPurchaseOperationRepository,
     private identity: ResolveMcpIdentity,
     private authorization: AuthorizeMcpTool,
-    private requirement: McpToolRequirement,
-    private recordPurchase: RecordPurchase,
-    private storage: Pick<IStorageService, "uploadFile" | "deleteFile">
+    private requirement: McpToolRequirement
   ) {}
+
+  async prepare(
+    reference: McpGrantReference,
+    request: Omit<
+      McpPurchaseSelection,
+      "accountName" | "accountType" | "financialConceptName" | "costCenterName"
+    >
+  ) {
+    const { churchId } = reference
+    const [account, concept, costCenter] = await Promise.all([
+      new SearchAvailabilityAccount(
+        AvailabilityAccountMongoRepository.getInstance()
+      ).execute({
+        churchId,
+        availabilityAccountId: request.availabilityAccountId,
+        active: true,
+      }),
+      new FindFinancialConceptByChurchIdAndFinancialConceptId(
+        FinancialConceptMongoRepository.getInstance()
+      ).execute(churchId, request.financialConceptId),
+      new FindCostCenterByCostCenterId(
+        FinancialConfigurationMongoRepository.getInstance()
+      ).execute(churchId, request.costCenterId),
+    ])
+    if (
+      account.getType() === AccountType.INVESTMENT ||
+      account.getSymbol() !== request.symbol ||
+      concept.getType() !== ConceptType.PURCHASE ||
+      costCenter.toPrimitives().active !== true
+    )
+      throw new GenericException("Purchase selection unavailable")
+    await new FinancialMonthValidator(
+      FinancialYearMongoRepository.getInstance()
+    ).validate({
+      churchId,
+      year: request.purchaseDate.getUTCFullYear(),
+      month: request.purchaseDate.getUTCMonth() + 1,
+    })
+    const operation = McpPurchaseOperation.create(
+      reference,
+      {
+        ...request,
+        accountName: account.getAccountName(),
+        accountType: account.getType(),
+        financialConceptName: concept.getName(),
+        costCenterName: costCenter.getCostCenterName(),
+      },
+      new Date()
+    )
+    await this.operations.create(operation)
+    return operation
+  }
+
+  async status(reference: McpGrantReference, operationId: string) {
+    const operation = await this.operations.one({ operationId, ...reference })
+    if (!operation) throw new GenericException("Purchase operation not found")
+    return purchaseOperationStatus(operation)
+  }
 
   private async owned(
     userId: string,
@@ -86,15 +157,21 @@ export class ManageMcpPurchaseOperation {
     await this.authorization.authorizeHuman(actor, draft, this.requirement)
     // External storage is outside the Mongo transaction. The unique object
     // is removed only when the transaction definitely did not reference it.
-    try {
-      const bytes = new Uint8Array(await invoiceFile.arrayBuffer())
-      const header = new TextDecoder().decode(bytes.subarray(0, 5))
-      if (header !== "%PDF-" || !(await PDFDocument.load(bytes)).getPageCount())
-        throw new Error("Not a PDF")
-    } catch {
-      throw new McpPurchaseOperationError("MCP_PURCHASE_INVALID_INVOICE")
-    }
-    const invoice = await this.storage.uploadFile(invoiceFile)
+    const request = await preparePurchasePayload(
+      {
+        availabilityAccountId: draft.availabilityAccountId,
+        financialConceptId: draft.financialConceptId,
+        costCenterId: draft.costCenterId,
+        purchaseDate: draft.purchaseDate,
+        total: draft.total,
+        tax: draft.tax,
+        description: draft.description,
+        items: draft.items,
+      },
+      actor,
+      [invoiceFile]
+    )
+    const invoice = request.invoice
     const filter = {
       operationId,
       userId,
@@ -103,7 +180,7 @@ export class ManageMcpPurchaseOperation {
       grantId: draft.grantId,
     }
     const cleanup = async () => {
-      await this.storage
+      await StorageProviderService.getInstance()
         .deleteFile(invoice)
         .catch(() =>
           this.logger.warn("Purchase invoice cleanup failed", { operationId })
@@ -129,22 +206,9 @@ export class ManageMcpPurchaseOperation {
           throw new McpPurchaseOperationError("MCP_PURCHASE_NOT_FOUND")
         if (current.statusAt(new Date()) !== McpPurchaseOperationStatus.PENDING)
           return current
-        const purchase = await this.recordPurchase.execute(
-          {
-            churchId: actor.churchId,
-            createdBy: actor.name,
-            availabilityAccountId: draft.availabilityAccountId,
-            financialConceptId: draft.financialConceptId,
-            costCenterId: draft.costCenterId,
-            purchaseDate: draft.purchaseDate,
-            total: draft.total,
-            tax: draft.tax,
-            description: draft.description,
-            items: draft.items,
-            invoice,
-          },
-          tx,
-          draft
+        const purchase = await createRecordPurchase().execute(
+          { ...request, createdBy: actor.name },
+          tx
         )
         // CAS after the existing case; failure rolls back the purchase AND all ledger effects.
         if (
@@ -214,5 +278,22 @@ export class ManageMcpPurchaseOperation {
     )
       throw new McpPurchaseOperationError("MCP_PURCHASE_OUTCOME_UNKNOWN")
     return purchaseOperationStatus(current)
+  }
+}
+
+export function purchaseOperationStatus(operation: McpPurchaseOperation) {
+  const data = operation.toPrimitives()
+  return {
+    operationId: data.operationId,
+    status: operation.statusAt(new Date()),
+    expiresAt: data.expiresAt.toISOString(),
+    ...(data.status === McpPurchaseOperationStatus.CONFIRMED
+      ? {
+          receipt: {
+            purchaseId: data.receipt.purchaseId,
+            confirmedAt: data.receipt.confirmedAt.toISOString(),
+          },
+        }
+      : {}),
   }
 }

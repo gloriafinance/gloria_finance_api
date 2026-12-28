@@ -4,8 +4,8 @@ import {
   type AggregateRelations,
 } from "@abejarano/ts-mongodb-criteria"
 import type { AccountType } from "@/FinanceConfig/domain"
-import type { PurchaseItem } from "./types/PurchaseItem.type"
-import type { McpGrantReference } from "@/SecuritySystem/domain/McpGrant"
+import type { PurchaseItem } from "@/Purchases/domain/types/PurchaseItem.type"
+import type { McpGrantReference } from "./McpGrant"
 
 export enum McpPurchaseOperationStatus {
   PENDING = "PENDING",

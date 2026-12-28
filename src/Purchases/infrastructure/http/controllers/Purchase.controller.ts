@@ -24,11 +24,8 @@ import {
   AccountsPayableMongoRepository,
   SupplierMongoRepository,
 } from "@/AccountsPayable/infrastructure/persistence"
-import { FinancialMonthValidator } from "@/ConsolidatedFinancial/applications"
-import { FinancialYearMongoRepository } from "@/ConsolidatedFinancial/infrastructure"
 import { FinancialConfigurationMongoRepository } from "@/FinanceConfig/infrastructure/presistence"
 import CreditPurchaseValidator from "@/Purchases/infrastructure/http/validators/CreditPurchase.validator.ts"
-import { mergePdfFilesService } from "@/Purchases/infrastructure/services/MergePdfFiles.service.ts"
 import { readPurchaseFromPdfs } from "@/Purchases/infrastructure/services/ReadPDF.service.ts"
 import { GenericException, HttpStatus } from "@/Shared/domain"
 import type { AuthenticatedRequest } from "@/Shared/infrastructure"
@@ -44,10 +41,10 @@ import PurchasePaginateDto from "../dto/PurchasePaginate.dto"
 import PurchaseValidator from "../validators/Purchase.validator"
 import { createRecordPurchase } from "@/Purchases/infrastructure/factories/PurchaseUseCaseFactory"
 
-type RecordPurchasePayload = Omit<
-  RecordPurchaseRequest,
-  "churchId" | "createdBy" | "invoice" | "file" | "sessionId"
->
+import {
+  preparePurchasePayload,
+  type RecordPurchasePayload,
+} from "../../services/PreparePurchasePayload.service"
 
 const normalizeFiles = (
   files: BunMultipartFile | BunMultipartFile[] | undefined
@@ -66,7 +63,11 @@ export class PurchaseController {
 
     try {
       this.rejectSessionId(body)
-      request = await this.preparePayload(body, req)
+      request = await preparePurchasePayload(
+        body,
+        req.auth,
+        normalizeFiles(req.files?.file)
+      )
 
       await createRecordPurchase().execute(request)
 
@@ -134,7 +135,11 @@ export class PurchaseController {
     let request: any
     try {
       this.rejectSessionId(body)
-      request = await this.preparePayload(body, req)
+      request = await preparePurchasePayload(
+        body,
+        req.auth,
+        normalizeFiles(req.files?.file)
+      )
 
       await new RegisterCreditPurchases(
         new CreateAccountPayable(
@@ -174,35 +179,6 @@ export class PurchaseController {
     } catch (e) {
       return domainResponse(e, res)
     }
-  }
-
-  private async preparePayload(
-    @Body() body: RecordPurchasePayload,
-    @Req() req: AuthenticatedRequest
-  ): Promise<RecordPurchaseRequest> {
-    const invoiceFiles = normalizeFiles(req.files?.file)
-    const invoiceFile = await mergePdfFilesService(invoiceFiles)
-
-    const request = {
-      ...body,
-      churchId: req.auth.churchId,
-      createdBy: req.auth.name,
-      invoice: "",
-    }
-    const date = new Date(request.purchaseDate)
-
-    await new FinancialMonthValidator(
-      FinancialYearMongoRepository.getInstance()
-    ).validate({
-      churchId: request.churchId,
-      month: date.getUTCMonth() + 1,
-      year: date.getFullYear(),
-    })
-
-    request.invoice =
-      await StorageProviderService.getInstance().uploadFile(invoiceFile)
-
-    return request
   }
 
   private rejectSessionId(body: object): void {

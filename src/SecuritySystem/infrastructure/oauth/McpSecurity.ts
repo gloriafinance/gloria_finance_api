@@ -1,8 +1,7 @@
-import { ManageMcpPurchaseOperation } from "@/Purchases/applications/ManageMcpPurchaseOperation"
-import { McpPurchaseOperationMongoRepository } from "@/Purchases/infrastructure/persistence/McpPurchaseOperationMongoRepository"
+import { McpPurchasePreparation } from "../mcp/McpPurchasePreparation"
+import { createMcpPurchaseTools } from "../mcp/McpPurchaseTools"
+import { McpPurchaseOperationMongoRepository } from "../persistence/McpPurchaseOperationMongoRepository"
 import { PurchaseMongoRepository } from "@/Purchases/infrastructure/persistence/PurchaseMongoRepository"
-import { createRecordPurchase } from "@/Purchases/infrastructure/factories/PurchaseUseCaseFactory"
-import { StorageProviderService } from "@/Shared/infrastructure"
 import { MCP_PURCHASE_TOOL_POLICY } from "../mcp/McpPurchaseToolPolicy"
 import { FindChurchById } from "@/Church/applications/church/FindChurchById"
 import { ManageMcpIncomeOperation } from "@/Financial/applications/financeRecord/ManageMcpIncomeOperation"
@@ -44,14 +43,14 @@ export class McpSecurity {
   #policy: McpMongoPolicy
   #provider: McpOAuthProvider
   #toolAuthorization: AuthorizeMcpTool
-  #purchase: ManageMcpPurchaseOperation | null
+  #purchase: McpPurchasePreparation | null
   #income: ManageMcpIncomeOperation | null
   private constructor(
     policy: McpMongoPolicy,
     provider: McpOAuthProvider,
     toolAuthorization: AuthorizeMcpTool,
     income: ManageMcpIncomeOperation | null,
-    purchase: ManageMcpPurchaseOperation | null
+    purchase: McpPurchasePreparation | null
   ) {
     this.#policy = policy
     this.#provider = provider
@@ -126,13 +125,11 @@ export class McpSecurity {
             )
           : null,
         config.scopes.includes(MCP_PURCHASE_TOOL_POLICY.scope)
-          ? new ManageMcpPurchaseOperation(
+          ? new McpPurchasePreparation(
               McpPurchaseOperationMongoRepository.getInstance(),
               identity,
               toolAuthorization,
-              MCP_PURCHASE_TOOL_POLICY,
-              createRecordPurchase(),
-              StorageProviderService.getInstance()
+              MCP_PURCHASE_TOOL_POLICY
             )
           : null
       )
@@ -226,9 +223,14 @@ export class McpSecurity {
     )
   }
 
+  purchaseTools(confirmationPage: URL) {
+    if (!this.#purchase) throw new Error("Purchase interaction unavailable")
+    return createMcpPurchaseTools(this.#purchase, confirmationPage)
+  }
+
   private purchaseSession<T>(
     headers: Headers,
-    work: (purchase: ManageMcpPurchaseOperation, userId: string) => Promise<T>
+    work: (purchase: McpPurchasePreparation, userId: string) => Promise<T>
   ): Promise<T | null> {
     return this.current(async () => {
       if (!this.#purchase) throw new Error("Purchase interaction unavailable")

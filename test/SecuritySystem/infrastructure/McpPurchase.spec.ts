@@ -2,15 +2,15 @@ import { interactionPage } from "@/SecuritySystem/infrastructure/mcp/McpInteract
 import { MCP_INCOME_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpIncomeToolPolicy"
 import { describe, expect, it } from "bun:test"
 import { purchasePrepareInput } from "@/SecuritySystem/infrastructure/mcp/McpPurchaseTools"
-import { createGloriaMcpPurchaseCatalog } from "@/SecuritySystem/infrastructure/mcp/GloriaMcpPurchaseCatalog"
+import { createMcpPurchaseTools } from "@/SecuritySystem/infrastructure/mcp/McpPurchaseTools"
 import { MCP_PURCHASE_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpPurchaseToolPolicy"
 import {
   McpPurchaseOperation,
   McpPurchaseOperationStatus,
-} from "@/Purchases/domain/McpPurchaseOperation"
+} from "@/SecuritySystem/domain/McpPurchaseOperation"
 import { AccountType } from "@/FinanceConfig/domain"
 import { purchaseConfirmationPage } from "@/SecuritySystem/infrastructure/mcp/McpPurchaseConfirmationPage"
-import { purchaseOperationStatus } from "@/Purchases/applications/GetMcpPurchaseOperationStatus"
+import { purchaseOperationStatus } from "@/SecuritySystem/infrastructure/mcp/McpPurchasePreparation"
 
 const args = {
   availabilityAccountId: "account",
@@ -50,7 +50,15 @@ describe("MCP paid purchase", () => {
     ).not.toHaveProperty("total")
   })
   it("registers only draft tools and uses existing purchase permission", () => {
-    const catalog = createGloriaMcpPurchaseCatalog(
+    const catalog = createMcpPurchaseTools(
+      {
+        prepare: async () => {
+          throw new Error("Not invoked")
+        },
+        status: async () => {
+          throw new Error("Not invoked")
+        },
+      },
       new URL("https://example.test/purchase-confirmation")
     )
     expect(catalog.map((t) => t.name)).toEqual([
@@ -69,7 +77,7 @@ describe("MCP paid purchase", () => {
       "purchases:manage",
     ])
   })
-  it("shows escaped details with original PDF required, no receipt before confirmation", async () => {
+  it("shows escaped details with original supported invoice required, no receipt before confirmation", async () => {
     const operation = McpPurchaseOperation.create(
       {
         churchId: "church",
@@ -110,10 +118,12 @@ describe("MCP paid purchase", () => {
       status.operationId
     )
     const html = await page.text()
-    expect(html).toContain('type="file" accept="application/pdf" required')
+    expect(html).toContain(
+      'type="file" accept=".pdf,.jpg,.jpeg,.png,.webp" required'
+    )
     expect(html).toContain("&lt;script&gt;")
     expect(html).toContain(
-      "Selecciona de nuevo una factura PDF válida de hasta 5 MiB."
+      "Selecciona de nuevo una factura PDF, JPG, PNG o WebP válida de hasta 10 MiB."
     )
     expect(html).toContain("[400, 413, 415].includes(response.status)")
     expect(html).toContain(

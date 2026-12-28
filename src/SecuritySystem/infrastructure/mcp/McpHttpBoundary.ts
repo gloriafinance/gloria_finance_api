@@ -1,7 +1,6 @@
 import { purchaseConfirmationPage } from "./McpPurchaseConfirmationPage"
-import { createGloriaMcpPurchaseCatalog } from "./GloriaMcpPurchaseCatalog"
 import { MCP_PURCHASE_TOOL_POLICY } from "./McpPurchaseToolPolicy"
-import { McpPurchaseOperationError } from "@/Purchases/domain/exceptions/McpPurchaseOperationError"
+import { McpPurchaseOperationError } from "../../domain/exceptions/McpPurchaseOperationError"
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
 import { APIError } from "better-auth/api"
@@ -509,16 +508,16 @@ export class McpHttpBoundary {
       reservedPage(consentPage.pathname)
     )
       throw new Error("Invalid MCP boundary origin/path policy")
-    const registry = new McpToolRegistry(
-      [
-        ...tools,
-        ...(incomePage ? createGloriaMcpIncomeCatalog(incomePage) : []),
-        ...(purchasePage ? createGloriaMcpPurchaseCatalog(purchasePage) : []),
-      ],
-      config.oauth.scopes
-    )
     const security = await McpSecurity.open(config.oauth)
     try {
+      const registry = new McpToolRegistry(
+        [
+          ...tools,
+          ...(incomePage ? createGloriaMcpIncomeCatalog(incomePage) : []),
+          ...(purchasePage ? security.purchaseTools(purchasePage) : []),
+        ],
+        config.oauth.scopes
+      )
       const raw = await security.metadata()
       if (
         raw.issuer !== config.oauth.issuer ||
@@ -913,20 +912,69 @@ export class McpHttpBoundary {
   }
   private async confirmPurchase(request: Request): Promise<Response> {
     try {
-      const params = new URL(request.url).searchParams
-      const operationId = incomeOperationId.safeParse(params.get("operationId"))
-      if (params.size !== 1 || !operationId.success)
-        return errorResponse(400, "invalid_request")
+      const contentType = request.headers.get("content-type") ?? ""
       if (
-        request.headers.get("content-type") !== "application/pdf" ||
+        !contentType.toLowerCase().startsWith("multipart/form-data;") ||
         (request.headers.has("content-encoding") &&
           request.headers.get("content-encoding") !== "identity")
       )
         return errorResponse(415, "unsupported_media_type")
-      const bytes = await readMcpBody(request, 5 * 1024 * 1024, true)
-      const invoice = new File([new Uint8Array(bytes)], "invoice.pdf", {
-        type: "application/pdf",
-      })
+      // Match the existing purchase UI's 10 MiB limit and the ERP upload caps.
+      const maxFileBytes = Math.min(
+        10 * 1024 * 1024,
+        Number(process.env.UPLOAD_MAX_FILE_BYTES ?? 25 * 1024 * 1024)
+      )
+      const maxBodyBytes = Number(
+        process.env.UPLOAD_MAX_BODY_BYTES ?? 25 * 1024 * 1024
+      )
+      if (
+        !Number.isSafeInteger(maxFileBytes) ||
+        maxFileBytes <= 0 ||
+        !Number.isSafeInteger(maxBodyBytes) ||
+        maxBodyBytes <= 0
+      )
+        throw new Error("Invalid ERP upload configuration")
+      const bytes = await readMcpBody(
+        request,
+        Math.min(maxBodyBytes, maxFileBytes + 16 * 1024),
+        true
+      )
+      let form: Awaited<ReturnType<Response["formData"]>>
+      try {
+        form = await new Response(new Uint8Array(bytes), {
+          headers: { "Content-Type": contentType },
+        }).formData()
+      } catch {
+        return errorResponse(400, "invalid_request")
+      }
+      const operationId = incomeOperationId.safeParse(form.get("operationId"))
+      const invoice = form.get("file")
+      if (
+        [...form.keys()].length !== 2 ||
+        !operationId.success ||
+        !(invoice instanceof File) ||
+        !invoice.size
+      )
+        return errorResponse(400, "invalid_request")
+      if (invoice.size > maxFileBytes)
+        return errorResponse(413, "payload_too_large")
+      // Same formats as FormPurchaseCash; the ERP uploader already accepts PDF/image MIME types.
+      const header = Buffer.from(await invoice.arrayBuffer()).subarray(0, 12)
+      const allowed =
+        invoice.type === "application/pdf"
+          ? header.subarray(0, 5).equals(Buffer.from("%PDF-"))
+          : invoice.type === "image/jpeg"
+            ? header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff
+            : invoice.type === "image/png"
+              ? header
+                  .subarray(0, 8)
+                  .equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+              : invoice.type === "image/webp"
+                ? header.toString("ascii", 0, 4) === "RIFF" &&
+                  header.toString("ascii", 8, 12) === "WEBP"
+                : false
+      if (!allowed || !/\.(pdf|jpe?g|png|webp)$/i.test(invoice.name))
+        return errorResponse(415, "unsupported_media_type")
       const result = await this.#security.confirmPurchase(
         request.headers,
         operationId.data,
@@ -946,8 +994,6 @@ export class McpHttpBoundary {
     if (error instanceof McpAuthorizationError)
       return errorResponse(403, "authorization_denied")
     if (error instanceof McpPurchaseOperationError) {
-      if (error.name === "MCP_PURCHASE_INVALID_INVOICE")
-        return errorResponse(400, "invalid_invoice")
       if (error.name === "MCP_PURCHASE_NOT_FOUND")
         return errorResponse(404, "not_found")
       if (error.name === "MCP_PURCHASE_OUTCOME_UNKNOWN")
@@ -1160,12 +1206,7 @@ export class McpHttpBoundary {
           response = errorResponse(403, "invalid_origin")
         else if (endpoint === "token" && request.headers.has("cookie"))
           response = errorResponse(400, "invalid_request")
-        else if (
-          endpoint !== "authorize" &&
-          endpoint !== "purchase-confirm" &&
-          !page &&
-          url.search
-        )
+        else if (endpoint !== "authorize" && !page && url.search)
           response = errorResponse(400, "invalid_request")
         else {
           url.protocol = "https:"

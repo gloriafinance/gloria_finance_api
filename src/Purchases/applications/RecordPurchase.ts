@@ -2,8 +2,10 @@ import { GenericException } from "@/Shared/domain"
 import type { IPurchaseRepository } from "../domain/interfaces"
 import type { RecordPurchaseRequest } from "../domain/requests"
 
-import { SearchAvailabilityAccount } from "@/FinanceConfig/applications"
-import { FinancialConceptNotFound } from "@/FinanceConfig/domain"
+import {
+  SearchAvailabilityAccount,
+  FindFinancialConceptByChurchIdAndFinancialConceptId,
+} from "@/FinanceConfig/applications"
 import type {
   IAvailabilityAccountRepository,
   IFinancialConceptRepository,
@@ -25,14 +27,6 @@ import {
   Logger,
 } from "@/Shared/adapter"
 
-export type PurchaseSelection = {
-  accountName: string
-  accountType: AccountType
-  symbol: string
-  financialConceptName: string
-  costCenterName: string
-}
-
 export class RecordPurchase extends BasePurchaseRecord {
   private purchaseLogger = Logger(RecordPurchase.name)
 
@@ -49,8 +43,7 @@ export class RecordPurchase extends BasePurchaseRecord {
 
   async execute(
     request: RecordPurchaseRequest,
-    transaction?: DatabaseTransactionContext,
-    expectedSelection?: PurchaseSelection
+    transaction?: DatabaseTransactionContext
   ): Promise<Purchase> {
     const deterministicPurchaseId = request.sessionId
       ? Purchase.deterministicPurchaseId(request.churchId, request.sessionId)
@@ -92,22 +85,15 @@ export class RecordPurchase extends BasePurchaseRecord {
       ).execute(
         {
           availabilityAccountId: request.availabilityAccountId,
-          ...(expectedSelection && {
-            churchId: request.churchId,
-            active: true,
-          }),
+          churchId: request.churchId,
+          active: true,
         },
         transaction
       )
-
-      if (
-        expectedSelection &&
-        (account.getType() === AccountType.INVESTMENT ||
-          account.getType() !== expectedSelection.accountType ||
-          account.getAccountName() !== expectedSelection.accountName ||
-          account.getSymbol() !== expectedSelection.symbol)
-      )
-        throw new GenericException("Purchase selection changed")
+      if (account.getType() === AccountType.INVESTMENT)
+        throw new GenericException(
+          "Availability account is not eligible for a purchase"
+        )
 
       const { purchase, costCenter } = await this.basicRecord(
         {
@@ -118,20 +104,15 @@ export class RecordPurchase extends BasePurchaseRecord {
         transaction
       )
 
-      if (
-        expectedSelection &&
-        (costCenter.toPrimitives().active !== true ||
-          costCenter.getCostCenterName() !== expectedSelection.costCenterName)
-      )
-        throw new GenericException("Purchase selection changed")
+      if (costCenter.toPrimitives().active !== true)
+        throw new GenericException("Cost center is not active")
 
       await this.generateFinancialRecord(
         request,
         account,
         costCenter,
         purchase.getPurchaseId(),
-        transaction,
-        expectedSelection
+        transaction
       )
 
       return purchase
@@ -257,30 +238,16 @@ export class RecordPurchase extends BasePurchaseRecord {
       ReturnType<BasePurchaseRecord["basicRecord"]>
     >["costCenter"],
     purchaseId: string,
-    transaction: DatabaseTransactionContext,
-    expectedSelection?: PurchaseSelection
+    transaction: DatabaseTransactionContext
   ) {
-    const concept = await this.financialConceptRepository.one(
-      {
-        financialConceptId: request.financialConceptId,
-        ...(expectedSelection && {
-          churchId: request.churchId,
-          active: true,
-          type: ConceptType.PURCHASE,
-        }),
-      },
-      { transaction }
-    )
-
-    if (!concept) {
-      throw new FinancialConceptNotFound()
-    }
-
-    if (
-      expectedSelection &&
-      concept.getName() !== expectedSelection.financialConceptName
-    )
-      throw new GenericException("Purchase selection changed")
+    const concept =
+      await new FindFinancialConceptByChurchIdAndFinancialConceptId(
+        this.financialConceptRepository
+      ).execute(request.churchId, request.financialConceptId, transaction)
+    if (concept.getType() !== ConceptType.PURCHASE)
+      throw new GenericException(
+        "Financial concept is not eligible for a purchase"
+      )
 
     await this.createFinancialRecord.execute(
       {

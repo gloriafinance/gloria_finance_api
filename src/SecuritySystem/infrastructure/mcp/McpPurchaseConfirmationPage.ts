@@ -1,5 +1,5 @@
-import type { ManageMcpPurchaseOperation } from "@/Purchases/applications/ManageMcpPurchaseOperation"
-import { McpPurchaseOperationStatus } from "@/Purchases/domain/McpPurchaseOperation"
+import type { McpPurchasePreparation } from "./McpPurchasePreparation"
+import { McpPurchaseOperationStatus } from "../../domain/McpPurchaseOperation"
 import { interactionCopy } from "./McpInteractionCopy"
 import { escapeHtml, interactionDocument } from "./McpInteractionPage"
 
@@ -8,14 +8,15 @@ const copies = {
     title: "Confirmar compra já paga",
     login: "Entre na sua conta para revisar a preparação.",
     pending:
-      "Este é apenas um rascunho. Nenhum lançamento ou saldo foi alterado. Confirme somente se a compra já foi paga e anexe a fatura PDF. O acesso e os dados serão verificados novamente.",
+      "Este é apenas um rascunho. Nenhum lançamento ou saldo foi alterado. Confirme somente se a compra já foi paga e anexe a fatura. O acesso e os dados serão verificados novamente.",
     confirmed: "Compra registrada.",
     cancelled: "Rascunho cancelado. Nenhum lançamento foi registrado.",
     expired: "Rascunho expirado. Nenhum lançamento foi registrado.",
     tax: "Imposto",
     costCenter: "Centro de custo",
-    invalidInvoice: "Selecione novamente uma fatura PDF válida de até 5 MiB.",
-    invoice: "Fatura original (PDF)",
+    invalidInvoice:
+      "Selecione novamente uma fatura PDF, JPG, PNG ou WebP válida de até 10 MiB.",
+    invoice: "Fatura original",
     account: "Conta de disponibilidade",
     concept: "Conceito de compra",
     amount: "Valor e moeda",
@@ -37,15 +38,15 @@ const copies = {
     title: "Confirmar compra ya pagada",
     login: "Ingresa a tu cuenta para revisar la preparación.",
     pending:
-      "Este es solo un borrador. No se ha registrado ningún movimiento ni modificado saldos. Confirma únicamente si la compra ya fue pagada y adjunta la factura PDF. Volveremos a verificar el acceso y los datos.",
+      "Este es solo un borrador. No se ha registrado ningún movimiento ni modificado saldos. Confirma únicamente si la compra ya fue pagada y adjunta la factura. Volveremos a verificar el acceso y los datos.",
     confirmed: "Compra registrada.",
     cancelled: "Borrador cancelado. No se registró ningún movimiento.",
     expired: "Borrador vencido. No se registró ningún movimiento.",
     tax: "Impuesto",
     costCenter: "Centro de costo",
     invalidInvoice:
-      "Selecciona de nuevo una factura PDF válida de hasta 5 MiB.",
-    invoice: "Factura original (PDF)",
+      "Selecciona de nuevo una factura PDF, JPG, PNG o WebP válida de hasta 10 MiB.",
+    invoice: "Factura original",
     account: "Cuenta de disponibilidad",
     concept: "Concepto de compra",
     amount: "Importe y moneda",
@@ -67,14 +68,15 @@ const copies = {
     title: "Confirm already-paid purchase",
     login: "Sign in to your account to review the preparation.",
     pending:
-      "This is only a draft. No financial record or balance has changed. Confirm only if the purchase is already paid and attach the original PDF invoice. Access and details will be checked again.",
+      "This is only a draft. No financial record or balance has changed. Confirm only if the purchase is already paid and attach the original invoice. Access and details will be checked again.",
     confirmed: "Purchase recorded.",
     cancelled: "Draft cancelled. No financial record was created.",
     expired: "Draft expired. No financial record was created.",
     tax: "Tax",
     costCenter: "Cost center",
-    invalidInvoice: "Select a valid PDF invoice of up to 5 MiB again.",
-    invoice: "Original invoice (PDF)",
+    invalidInvoice:
+      "Select a valid PDF, JPG, PNG or WebP invoice of up to 10 MiB again.",
+    invoice: "Original invoice",
     account: "Availability account",
     concept: "Purchase concept",
     amount: "Amount and currency",
@@ -115,10 +117,14 @@ const script = `
     busy = true; sync(); show(form.dataset.working);
     try {
       const invoice = operation === "confirm" ? form.elements.namedItem("invoice").files[0] : null;
-      const endpoint = invoice ? form.dataset.endpoint + "?operationId=" + encodeURIComponent(form.dataset.operationId) : form.dataset.endpoint;
-      const response = await fetch(endpoint, {
+      const attachment = invoice ? new FormData() : null;
+      if (attachment) {
+        attachment.append("file", invoice);
+        attachment.append("operationId", form.dataset.operationId);
+      }
+      const response = await fetch(form.dataset.endpoint, {
         method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store",
-        headers: { "Content-Type": invoice ? "application/pdf" : "application/json", "Accept": "application/json" }, body: invoice || JSON.stringify(body),
+        headers: attachment ? { "Accept": "application/json" } : { "Content-Type": "application/json", "Accept": "application/json" }, body: attachment || JSON.stringify(body),
       });
       if ((login && response.status === 204) || (!login && response.status === 200)) {
         window.location.reload();
@@ -142,7 +148,7 @@ const script = `
 `
 
 export function purchaseConfirmationPage(
-  preview: Awaited<ReturnType<ManageMcpPurchaseOperation["preview"]>> | null,
+  preview: Awaited<ReturnType<McpPurchasePreparation["preview"]>> | null,
   acceptLanguage: string | null,
   pagePath: string,
   loginPath: string,
@@ -187,7 +193,7 @@ export function purchaseConfirmationPage(
         label: string,
         css: string
       ) =>
-        `<form method="post" data-operation="${operation}" data-operation-id="${escape(operationId)}" data-endpoint="${escape(pagePath + "/" + operation)}" ${common} data-denied="${escape(text.denied)}" data-rejected="${escape(text.rejected)}" data-invalid-invoice="${escape(text.invalidInvoice)}">${operation === "confirm" ? `<label for="invoice">${escape(text.invoice)}</label><input id="invoice" name="invoice" type="file" accept="application/pdf" required>` : ""}<button type="submit" class="${css}" disabled>${escape(label)}</button></form>`
+        `<form method="post" data-operation="${operation}" data-operation-id="${escape(operationId)}" data-endpoint="${escape(pagePath + "/" + operation)}" ${common} data-denied="${escape(text.denied)}" data-rejected="${escape(text.rejected)}" data-invalid-invoice="${escape(text.invalidInvoice)}">${operation === "confirm" ? `<label for="invoice">${escape(text.invoice)}</label><input id="invoice" name="invoice" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp" required>` : ""}<button type="submit" class="${css}" disabled>${escape(label)}</button></form>`
       body += `<div class="actions">${form("confirm", text.confirm, "primary")}${form("cancel", text.cancel, "secondary")}</div>`
     }
   }

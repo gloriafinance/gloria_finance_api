@@ -3500,7 +3500,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     return { date, permission, concept }
   }
 
-  it("prepares paid purchases through the SDK and commits exactly once after original PDF confirmation", async () => {
+  it("prepares paid purchases through the SDK and commits exactly once after original invoice confirmation", async () => {
     // The shared unit preload assigns a fixed ID per entity prefix; real
     // RecordPurchase creates a fresh UUID for each normal (non-Assistance) purchase.
     const ids = spyOn(IdentifyEntity, "get").mockImplementation(prefix => "urn:" + prefix + ":" + randomUUID())
@@ -3602,19 +3602,14 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       const doc = await PDFDocument.create()
       doc.addPage()
       const pdf = new Uint8Array(await doc.save())
-      async function confirm(
-        id: string,
-        body: BodyInit = pdf,
-        origin = publicOrigin
-      ) {
-        const headers = new Headers(registrar)
+      const image = new File([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+r0f8AAAAASUVORK5CYII=", "base64")], "receipt.png", {type:"image/png"})
+      async function confirm(id: string, body: BodyInit = pdf, origin = publicOrigin, session: Headers = registrar) {
+        const headers = new Headers(session)
         headers.set("origin", origin)
-        headers.set("content-type", "application/pdf")
-        return request("/purchase-confirmation/confirm?operationId=" + id, {
-          method: "POST",
-          headers,
-          body,
-        })
+        const form = new FormData()
+        form.append("operationId", id)
+        form.append("file", body instanceof File ? body : new File([body as BlobPart], "invoice.pdf", {type:"application/pdf"}))
+        return request("/purchase-confirmation/confirm", {method:"POST",headers,body:form})
       }
       try {
         expect((await sdk.listTools()).tools.map((t) => t.name)).toEqual([
@@ -3653,13 +3648,13 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
               .collection("financial_records")
               .findOne({ availabilityAccountId: id })
           ).toBeNull()
-          expect((await confirm(operationId, "not a PDF")).status).toBe(400)
+          expect((await confirm(operationId, "not a PDF")).status).toBe(415)
           expect(
             (await confirm(operationId, pdf, "https://evil.test")).status
           ).toBe(403)
           const [a, b] = await Promise.all([
-            confirm(operationId),
-            confirm(operationId),
+            confirm(operationId, id === "income-cash-usd" ? image : pdf),
+            confirm(operationId, id === "income-cash-usd" ? image : pdf),
           ])
           if (a.status !== 200 || b.status !== 200)
             console.error("Synthetic confirmation statuses", {account:id, first:a.status, second:b.status})
@@ -3732,9 +3727,9 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         expect((await (await confirm(expired)).json() as {status:string}).status).toBe("EXPIRED")
         const foreignDraft = await makeDraft()
         const otherLogin = await book!.login({email:financeOtherEmail,password})
-        const headers = new Headers({cookie:otherLogin.headers.getSetCookie().map(v=>v.split(";")[0]).join("; "),origin:publicOrigin,"content-type":"application/pdf"})
+        const headers = new Headers({cookie:otherLogin.headers.getSetCookie().map(v=>v.split(";")[0]).join("; ")})
         const before = uploads
-        expect((await request("/purchase-confirmation/confirm?operationId="+foreignDraft,{method:"POST",headers,body:pdf})).status).toBe(404)
+        expect((await confirm(foreignDraft,pdf,publicOrigin,headers)).status).toBe(404)
         expect(uploads).toBe(before)
         const revoked = await makeDraft()
         afterUpload = async () => {

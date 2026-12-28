@@ -1,9 +1,18 @@
 import { z } from "zod"
-import { AccountType } from "@/FinanceConfig/domain"
-import type { ListMcpPurchaseOptions } from "@/Purchases/applications/ListMcpPurchaseOptions"
-import type { PrepareMcpPurchase } from "@/Purchases/applications/PrepareMcpPurchase"
-import type { GetMcpPurchaseOperationStatus } from "@/Purchases/applications/GetMcpPurchaseOperationStatus"
-import { McpPurchaseOperationStatus } from "@/Purchases/domain/McpPurchaseOperation"
+import { AccountType, ConceptType } from "@/FinanceConfig/domain"
+import {
+  SearchAvailabilityAccountByChurchId,
+  SearchCostCenterByChurchId,
+  FindFinancialConceptsByChurchIdAndTypeConcept,
+} from "@/FinanceConfig/applications"
+import {
+  AvailabilityAccountMongoRepository,
+  FinancialConfigurationMongoRepository,
+  FinancialConceptMongoRepository,
+} from "@/FinanceConfig/infrastructure/presistence"
+import { ChurchMongoRepository } from "@/Church/infrastructure/persistence/ChurchMongoRepository"
+import type { McpPurchasePreparation } from "./McpPurchasePreparation"
+import { McpPurchaseOperationStatus } from "../../domain/McpPurchaseOperation"
 import { McpToolRegistration } from "./McpToolRegistry"
 import { MCP_PURCHASE_TOOL_POLICY } from "./McpPurchaseToolPolicy"
 import { mcpReadResult } from "./McpReadResult"
@@ -84,7 +93,7 @@ const statusOutput = z
       (v.receipt !== undefined)
   )
 
-export function createPurchaseOptionsTool(useCase: ListMcpPurchaseOptions) {
+export function createPurchaseOptionsTool() {
   return McpToolRegistration.define({
     name: "list_purchase_options",
     description:
@@ -94,26 +103,60 @@ export function createPurchaseOptionsTool(useCase: ListMcpPurchaseOptions) {
     annotations: { readOnlyHint: true, destructiveHint: false },
     requirement: MCP_PURCHASE_TOOL_POLICY,
     execute: async (_args, identity, context) => {
-      const result = await useCase.execute(identity.churchId)
+      const { churchId } = identity
+      const [accounts, concepts, centers] = await Promise.all([
+        new SearchAvailabilityAccountByChurchId(
+          AvailabilityAccountMongoRepository.getInstance()
+        ).execute(churchId),
+        new FindFinancialConceptsByChurchIdAndTypeConcept(
+          FinancialConceptMongoRepository.getInstance(),
+          ChurchMongoRepository.getInstance()
+        ).execute(churchId, ConceptType.PURCHASE),
+        new SearchCostCenterByChurchId(
+          FinancialConfigurationMongoRepository.getInstance()
+        ).execute(churchId),
+      ])
+      const result = {
+        accounts: accounts
+          .filter((a) => a.getType() !== AccountType.INVESTMENT)
+          .map((a) => ({
+            availabilityAccountId: a.getAvailabilityAccountId(),
+            name: a.getAccountName(),
+            symbol: a.getSymbol(),
+            accountType: a.getType(),
+          })),
+        concepts: concepts
+          .filter((c) => !c.isDisable())
+          .map((c) => ({
+            financialConceptId: c.getFinancialConceptId(),
+            name: c.getName(),
+          })),
+        costCenters: centers
+          .filter((c) => c.toPrimitives().active === true)
+          .map((c) => ({
+            costCenterId: c.getCostCenterId(),
+            name: c.getCostCenterName(),
+          })),
+      }
       context.signal.throwIfAborted()
       return mcpReadResult(optionsOutput, result)
     },
   })
 }
 export function createPreparePurchaseTool(
-  useCase: PrepareMcpPurchase,
+  preparation: Pick<McpPurchasePreparation, "prepare">,
   confirmationPage: URL
 ) {
   return McpToolRegistration.define({
     name: "prepare_purchase",
     description:
-      "Prepare a purchase already paid, not credit. Use actual invoice fields and the exact options from list_purchase_options. Preserve documentary item totals; do not invent values. No ledger change. User must open confirmationUrl, attach the original PDF and personally confirm. No payment is made.",
+      "Prepare a purchase already paid, not credit. Use actual invoice fields and the exact options from list_purchase_options. Preserve documentary item totals; do not invent values. No ledger change. User must open confirmationUrl, attach the original invoice (PDF or supported image) and personally confirm. No payment is made.",
     inputSchema: purchasePrepareInput,
     outputSchema: prepareOutput,
     annotations: { readOnlyHint: false, destructiveHint: false },
     requirement: MCP_PURCHASE_TOOL_POLICY,
     execute: async (args, identity, context) => {
-      const operation = await useCase.execute(identity, {
+      const operation = await preparation.prepare(identity, {
         ...args,
         purchaseDate: new Date(args.purchaseDate),
       })
@@ -140,7 +183,7 @@ export function createPreparePurchaseTool(
   })
 }
 export function createPurchaseOperationStatusTool(
-  useCase: GetMcpPurchaseOperationStatus
+  preparation: Pick<McpPurchasePreparation, "status">
 ) {
   return McpToolRegistration.define({
     name: "get_purchase_operation_status",
@@ -151,9 +194,20 @@ export function createPurchaseOperationStatusTool(
     annotations: { readOnlyHint: true, destructiveHint: false },
     requirement: MCP_PURCHASE_TOOL_POLICY,
     execute: async (args, identity, context) => {
-      const result = await useCase.execute(identity, args.operationId)
+      const result = await preparation.status(identity, args.operationId)
       context.signal.throwIfAborted()
       return mcpReadResult(statusOutput, result)
     },
   })
+}
+
+export function createMcpPurchaseTools(
+  preparation: Pick<McpPurchasePreparation, "prepare" | "status">,
+  confirmationPage: URL
+) {
+  return Object.freeze([
+    createPurchaseOptionsTool(),
+    createPreparePurchaseTool(preparation, confirmationPage),
+    createPurchaseOperationStatusTool(preparation),
+  ])
 }

@@ -109,7 +109,7 @@ const copies: Record<Language, InteractionCopy> = {
       [MCP_PURCHASE_TOOL_POLICY.scope]: {
         label: "Preparar compras pagas",
         detail:
-          "Preparar compras já pagas; exige fatura PDF e confirmação pessoal. Não realiza pagamentos.",
+          "Preparar compras já pagas; exige fatura e confirmação pessoal. Não realiza pagamentos.",
       },
       offline_access: {
         label: "Manter a conexão",
@@ -188,7 +188,7 @@ const copies: Record<Language, InteractionCopy> = {
       [MCP_PURCHASE_TOOL_POLICY.scope]: {
         label: "Preparar compras pagadas",
         detail:
-          "Preparar compras ya pagadas; exige factura PDF y confirmación personal. No realiza pagos.",
+          "Preparar compras ya pagadas; exige factura y confirmación personal. No realiza pagos.",
       },
       offline_access: {
         label: "Mantener la conexión",
@@ -268,7 +268,7 @@ const copies: Record<Language, InteractionCopy> = {
       [MCP_PURCHASE_TOOL_POLICY.scope]: {
         label: "Prepare paid purchases",
         detail:
-          "Prepare already-paid purchases; requires a PDF invoice and personal confirmation. No payments are made.",
+          "Prepare already-paid purchases; requires an invoice and personal confirmation. No payments are made.",
       },
       offline_access: {
         label: "Keep the connection",
