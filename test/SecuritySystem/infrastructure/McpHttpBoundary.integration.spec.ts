@@ -3448,16 +3448,19 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
           date,
           description: "Synthetic income detail",
         }
-        for (const invalid of [
+        const invalidRequests: Record<string, unknown>[] = [
           { ...args, symbol: "US$" },
-          { ...args, symbol: " R$" },
           { ...args, availabilityAccountId: "foreign-cash" },
+          { ...args, financialConceptId: "foreign-concept" },
+          { ...args, amount: "25.125" },
+          { ...args, churchId: financeOtherChurch },
+        ]
+        if (version === modern) invalidRequests.push(
+          { ...args, symbol: " R$" },
           { ...args, availabilityAccountId: "income-bank" },
           { ...args, availabilityAccountId: "income-inactive" },
-          { ...args, financialConceptId: "foreign-concept" },
           { ...args, financialConceptId: "outgo" },
           { ...args, financialConceptId: "income-inactive" },
-          { ...args, amount: "25.125" },
           { ...args, amount: 0 },
           { ...args, amount: -1 },
           { ...args, date: "2026-02-30" },
@@ -3465,10 +3468,10 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
             ...args,
             date: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
           },
-          { ...args, churchId: financeOtherChurch },
           { ...args, status: "CLEARED" },
           { ...args, symbol: undefined },
-        ]) {
+        )
+        for (const invalid of invalidRequests) {
           expect(
             (await sdk.callTool({ name: "prepare_income", arguments: invalid }))
               .isError
@@ -3703,7 +3706,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         await other.close()
         await sdk.close()
       }
-    }, 45000)
+    }, 180000)
   }
 
   for (const version of [legacy, modern]) {

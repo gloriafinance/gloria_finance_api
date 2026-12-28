@@ -3,7 +3,9 @@
 Este candidato es **opt-in**, sin nuevas rutas públicas ni cambios de bootstrap.
 `createGloriaMcpReadCatalog` conserva sus seis consultas. Se puede componer
 `createGloriaMcpIncomeCatalog` por separado, con
-`MCP_INCOME_OAUTH_SCOPES` (`mcp:income:prepare` y `offline_access` opcional).
+`MCP_INCOME_OAUTH_SCOPES` (`mcp:income:prepare` y `offline_access` requerido
+en la configuración técnica OAuth existente). El usuario puede no consentir
+`offline_access`; no concede ninguna capacidad de negocio.
 La autorización exige el scope consentido y el permiso ERP vigente
 `financial_records:create`; ningún rol recibe acceso implícito. Una conexión
 de lectura anterior no adquiere el nuevo scope. Consentimiento pt-BR/es/en
