@@ -36,3 +36,5 @@ bun test test/Shared/infrastructure/mcp/McpHttpTransport.spec.ts
 ```
 
 Los tests cubren clientes SDK reales en ambos protocolos, `tools/list` y `tools/call`, rechazo de argumentos ajenos al contrato sin ejecutar la herramienta, errores del protocolo, rutas no-MCP y streaming SSE nativo con cierre. Runtime verificado: Bun 1.5.0. Dependencias fijadas: SDK servidor y cliente 2.6.0 (cliente solo en desarrollo); Zod 4.6.7 (solo en desarrollo, para el schema sintético).
+
+El fundamento de grants, identidad y RBAC vigente se describe en [MCP-DEV-02.1](mcp-grant-foundation.md). Sus gates 02.2 y 02.3 siguen siendo obligatorios antes de montar el transporte.

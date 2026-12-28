@@ -1,0 +1,107 @@
+import { MongoRepository } from "@abejarano/ts-mongodb-criteria"
+import { MongoServerError, type Collection } from "mongodb"
+import {
+  McpGrant,
+  McpGrantStatus,
+  type McpGrantPrimitives,
+} from "../../domain/McpGrant"
+import type { IMcpGrantRepository } from "../../domain/interfaces/McpGrantRepository.interface"
+import { McpAuthorizationError } from "../../domain/exceptions/McpAuthorizationError"
+
+export class McpGrantMongoRepository
+  extends MongoRepository<McpGrant>
+  implements IMcpGrantRepository
+{
+  private static instance: McpGrantMongoRepository
+
+  private constructor() {
+    super(McpGrant)
+  }
+
+  static getInstance(): IMcpGrantRepository {
+    if (!this.instance) {
+      this.instance = new McpGrantMongoRepository()
+    }
+    return this.instance
+  }
+
+  async provision(grant: McpGrant): Promise<void> {
+    const data = grant.toPrimitives()
+    if (data.status !== McpGrantStatus.PENDING) {
+      throw new McpAuthorizationError("MCP_GRANT_INVALID_STATE")
+    }
+    const collection = await this.collection<McpGrantPrimitives>()
+    try {
+      await collection.insertOne(data)
+    } catch (error) {
+      if (error instanceof MongoServerError && error.code === 11000) {
+        throw new McpAuthorizationError("MCP_GRANT_CONFLICT")
+      }
+      throw error
+    }
+  }
+
+  async findByGrantId(grantId: string): Promise<McpGrant | undefined> {
+    const collection = await this.collection<McpGrantPrimitives>()
+    const document = await collection.findOne({ grantId })
+    return document ? McpGrant.fromPrimitives(document) : undefined
+  }
+
+  async activate(grant: McpGrant): Promise<boolean> {
+    const { grantId, userId, churchId, clientId, status, scopes, updatedAt } =
+      grant.toPrimitives()
+    if (status !== McpGrantStatus.ACTIVE) {
+      throw new McpAuthorizationError("MCP_GRANT_INVALID_STATE")
+    }
+    const collection = await this.collection<McpGrantPrimitives>()
+    const result = await collection.updateOne(
+      {
+        grantId,
+        userId,
+        churchId,
+        clientId,
+        status: McpGrantStatus.PENDING,
+        scopes: { $all: scopes },
+      },
+      { $set: { status, scopes, updatedAt } }
+    )
+    return result.modifiedCount === 1
+  }
+
+  async revoke(grant: McpGrant): Promise<void> {
+    const { grantId, userId, churchId, clientId, status, updatedAt } =
+      grant.toPrimitives()
+    if (status !== McpGrantStatus.REVOKED) {
+      throw new McpAuthorizationError("MCP_GRANT_INVALID_STATE")
+    }
+    const collection = await this.collection<McpGrantPrimitives>()
+    await collection.updateOne(
+      {
+        grantId,
+        userId,
+        churchId,
+        clientId,
+        status: { $in: [McpGrantStatus.PENDING, McpGrantStatus.ACTIVE] },
+      },
+      { $set: { status, updatedAt } }
+    )
+  }
+
+  protected async ensureIndexes(collection: Collection): Promise<void> {
+    // Same definitions as the formal migration; fail closed if incompatible.
+    await collection.createIndex(
+      { grantId: 1 },
+      { name: "idx_mcp_grant_id_unique", unique: true }
+    )
+    await collection.createIndex(
+      { userId: 1, churchId: 1, clientId: 1 },
+      {
+        name: "idx_mcp_grant_live_binding_unique",
+        unique: true,
+        partialFilterExpression: {
+          status: { $in: [McpGrantStatus.PENDING, McpGrantStatus.ACTIVE] },
+        },
+      }
+    )
+  }
+}

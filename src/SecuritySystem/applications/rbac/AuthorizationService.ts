@@ -61,6 +61,24 @@ export class AuthorizationService {
       return cached
     }
 
+    const context = await this.resolveAuthorizationFresh(churchId, userId)
+    await this.cache.set(cacheKey, context, 300)
+
+    if (context.roles.length) {
+      this.logger.debug(
+        `Authorization cache refreshed for church ${churchId} and user ${userId}`
+      )
+    }
+
+    return context
+  }
+
+  // The MCP boundary requires current RBAC on every call; do not read or
+  // populate the REST cache here. Both paths use the same permission lookup.
+  async resolveAuthorizationFresh(
+    churchId: string,
+    userId: string
+  ): Promise<AuthorizationContext> {
     const assignment = await this.userAssignmentRepository.findByUser(
       churchId,
       userId
@@ -69,9 +87,7 @@ export class AuthorizationService {
     const roles = assignment ? assignment.getRoles() : []
 
     if (!roles.length) {
-      const emptyContext: AuthorizationContext = { roles: [], permissions: [] }
-      await this.cache.set(cacheKey, emptyContext, 300)
-      return emptyContext
+      return { roles: [], permissions: [] }
     }
 
     const permissionIds =
@@ -89,18 +105,7 @@ export class AuthorizationService {
       (permission) => `${permission.getModule()}:${permission.getAction()}`
     )
 
-    const context: AuthorizationContext = {
-      roles,
-      permissions: permissionCodes,
-    }
-
-    await this.cache.set(cacheKey, context, 300)
-
-    this.logger.debug(
-      `Authorization cache refreshed for church ${churchId} and user ${userId}`
-    )
-
-    return context
+    return { roles, permissions: permissionCodes }
   }
 
   async invalidateUserCache(churchId: string, userId: string): Promise<void> {

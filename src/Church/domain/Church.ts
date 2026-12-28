@@ -238,6 +238,10 @@ export class Church extends AggregateRoot {
   //   this.region = region;
   // }
 
+  getStatus(): ChurchStatus {
+    return this.status
+  }
+
   getChurchId(): string {
     return this.churchId
   }
