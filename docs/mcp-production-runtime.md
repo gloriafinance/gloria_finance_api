@@ -54,7 +54,10 @@ disconnect a grant if its prior consent must be revoked permanently.
 
 Do this from the installed API checkout using a legitimate operator account,
 with the same restricted service configuration as the target runtime and MCP
-still disabled. This command opens the existing security composition and
+still disabled. Any private preregistration or preflight process must use the
+same `MCP_INCOME_ENABLED` value as the currently running production runtime,
+because startup persists the resource policy. This command opens the existing
+security composition and
 creates a client through its operator-authorized preregistration operation. It
 does not open an HTTP listener or expose dynamic client registration. It uses
 an interactive terminal, not a password argument, environment variable or
