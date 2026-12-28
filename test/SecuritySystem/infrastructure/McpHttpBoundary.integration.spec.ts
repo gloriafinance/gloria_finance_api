@@ -724,6 +724,172 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       .updateOne({ churchId }, { $set: churchData })
   }
 
+  it("transitions the persisted MCP resource from read to income and back without widening existing grants", async () => {
+    await startBoundary("catalog")
+    await grantContextPermission()
+    const incomeScope = MCP_INCOME_TOOL_POLICY.scope
+    const incomePermission = MCP_INCOME_TOOL_POLICY.permissionsAnyOf[0]
+    await storePermissions([incomePermission])
+    await RolePermissionMongoRepository.getInstance().replacePermissions(
+      churchId,
+      roleId,
+      [contextPermission, incomePermission]
+    )
+    const original = config
+    const readClientId = clientId
+    const readScopes = [contextScope, "offline_access"]
+    const readToken = await issue(readScopes)
+    const resourceRow = await auth
+      .collection("oauthResource")
+      .findOne({ identifier: resource })
+    expect(resourceRow?.allowedScopes).toEqual(original.oauth.scopes)
+    const resourceLinks = await auth
+      .collection("oauthClientResource")
+      .find({})
+      .toArray()
+    expect(resourceLinks).toHaveLength(2)
+    const readVerifier = await book!.verifyAccessToken(
+      readToken.access_token,
+      original.verifier
+    )
+    expect(readVerifier?.scopes).toEqual(readScopes)
+
+    async function restart(input: McpHttpBoundaryConfig) {
+      await boundary!.close()
+      await book!.close()
+      config = input
+      book = await McpSecurity.open(config.oauth)
+      boundary = await McpHttpBoundary.open(config, createGloriaMcpReadCatalog())
+      expect((await book.metadata()).scopes_supported).toEqual(
+        config.oauth.scopes
+      )
+      const row = await auth
+        .collection("oauthResource")
+        .findOne({ identifier: resource })
+      expect(row?._id).toEqual(resourceRow?._id)
+      expect(row?.allowedScopes).toEqual(config.oauth.scopes)
+      for (const link of resourceLinks) {
+        expect(
+          await auth.collection("oauthClientResource").findOne({ _id: link._id })
+        ).toEqual(link)
+      }
+    }
+
+    const enabled = {
+      ...original,
+      oauth: {
+        ...original.oauth,
+        scopes: [...original.oauth.scopes, incomeScope],
+      },
+      incomeConfirmationPage: publicOrigin + "/income-confirmation",
+    }
+    await restart(enabled)
+    expect(
+      (await book!.verifyAccessToken(readToken.access_token, original.verifier))
+        ?.scopes
+    ).toEqual(readScopes)
+    const previousHost = await auth
+      .collection("oauthClient")
+      .findOne({ clientId: readClientId })
+    expect(previousHost?.scopes).toEqual(original.oauth.scopes)
+    const expanded = await exchange({
+      grant_type: "refresh_token",
+      refresh_token: readToken.refresh_token,
+      scope: [...readScopes, incomeScope].join(" "),
+    })
+    expect(expanded.status).toBe(400)
+    const readSdk = await connectForToken(readToken.access_token, modern)
+    try {
+      const names = (await readSdk.listTools()).tools.map(({ name }) => name)
+      expect(names).toContain("get_church_context")
+      expect(names).not.toContain("prepare_income")
+    } finally {
+      await readSdk.close()
+    }
+
+    // Old credentials cannot request the additional scope before registration.
+    const attempt = new URL(config.oauth.issuer + "/oauth2/authorize")
+    attempt.search = new URLSearchParams({
+      response_type: "code",
+      client_id: readClientId,
+      redirect_uri: redirectUri,
+      resource,
+      scope: incomeScope,
+      code_challenge: createHash("sha256")
+        .update(randomBytes(32))
+        .digest("base64url"),
+      code_challenge_method: "S256",
+      state: randomUUID(),
+    }).toString()
+    const denied = await edgeFetch(attempt, { headers: { accept: "text/html" } })
+    expect(denied.status).toBe(400)
+
+    const host = await book!.preregister(registrar, {
+      kind: "host",
+      name: "Synthetic income host",
+      redirectUris: [redirectUri],
+      applicationType: "web",
+      authMethod: "none",
+      scopes: enabled.oauth.scopes,
+    })
+    clientId = host.clientId
+    const incomeToken = await issue([...readScopes, incomeScope])
+    expect(
+      (await book!.verifyAccessToken(incomeToken.access_token, original.verifier))
+        ?.scopes
+    ).toContain(incomeScope)
+    const incomeSdk = await connectForToken(incomeToken.access_token, modern)
+    try {
+      expect(
+        (await incomeSdk.listTools()).tools.map(({ name }) => name)
+      ).toContain("prepare_income")
+    } finally {
+      await incomeSdk.close()
+    }
+
+    await restart(original)
+    expect(
+      (await book!.verifyAccessToken(readToken.access_token, original.verifier))
+        ?.scopes
+    ).toEqual(readScopes)
+    const rollbackRead = await connectForToken(readToken.access_token, modern)
+    try {
+      expect(
+        (await rollbackRead.listTools()).tools.map(({ name }) => name)
+      ).toEqual(["get_church_context"])
+    } finally {
+      await rollbackRead.close()
+    }
+    // A previously issued write-capable token can never reach an income tool
+    // or confirmation after the scope and routes are disabled.
+    const rollbackIncome = await connectForToken(incomeToken.access_token, modern)
+    try {
+      expect(
+        (await rollbackIncome.listTools()).tools.map(({ name }) => name)
+      ).toEqual(["get_church_context"])
+      await expect(
+        rollbackIncome.callTool({ name: "prepare_income", arguments: {} })
+      ).rejects.toThrow("Tool prepare_income not found")
+    } finally {
+      await rollbackIncome.close()
+    }
+    expect((await request("/income-confirmation")).status).toBe(404)
+    expect((await json("/income-confirmation/confirm", {})).status).toBe(404)
+    expect((await json("/income-confirmation/cancel", {})).status).toBe(404)
+    const rollbackRefresh = await exchange({
+      grant_type: "refresh_token",
+      refresh_token: incomeToken.refresh_token,
+      scope: [...readScopes, incomeScope].join(" "),
+    })
+    expect(rollbackRefresh.status).toBe(200)
+    const refreshed = (await rollbackRefresh.json()) as { access_token: string }
+    expect(
+      (await book!.verifyAccessToken(refreshed.access_token, original.verifier))
+        ?.scopes
+    ).toEqual(readScopes)
+    expect(await erp.collection("financial_records").countDocuments()).toBe(0)
+  }, 90000)
+
   for (const version of [legacy, modern]) {
     it(`lists/calls the real church context on ${version}, isolates two tenants and denies revoked RBAC`, async () => {
       await startBoundary("fixture")

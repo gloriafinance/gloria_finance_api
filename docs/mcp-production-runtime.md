@@ -33,8 +33,22 @@ The public origin must be an exact HTTPS origin without a path or query. The
 runtime derives /mcp, /oauth, /login, /consent, and /connections from it. A
 partial or invalid configuration fails before opening the listener. OAuth
 read scopes are server-owned. Income preparation is added only under the
-explicit income flag; changing the scope set of an already initialized OAuth
-resource requires a separately validated transition, not a blind flag flip.
+explicit income flag. The OAuth provider merges the configured allowed scopes
+into the existing resource at startup, preserving its identity and client
+links. The startup equality check still fails closed on a mismatch. For a
+coordinated activation, restart with `MCP_INCOME_ENABLED=true`, verify the
+advertised scope, and privately preregister the approved income-capable host.
+The existing resource verifier remains valid. Existing read-only hosts and
+grants are unchanged; users must explicitly authorize the income scope, and
+the ERP financial-record creation permission is still mandatory.
+
+To roll back only income, set `MCP_INCOME_ENABLED=false`, restart and remove
+the income confirmation paths from the edge. The resource returns to read-only
+scopes while existing read tokens remain usable. Previously issued income
+tokens can still have a valid read grant but cannot invoke any income tool
+or use its confirmation pages; a refresh is narrowed to the enabled read
+scopes. The flag does not delete grants: explicitly
+disconnect a grant if its prior consent must be revoked permanently.
 
 ## Private OAuth preregistration (before activation)
 
