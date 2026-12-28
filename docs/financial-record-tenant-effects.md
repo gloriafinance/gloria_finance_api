@@ -41,7 +41,21 @@ the authenticated church via the existing event subscriber. Correcting
 catalog creation/other banking endpoints is separate from the effect invariant,
 which now rejects even an existing corrupted link.
 
-Other creation callers: queue job, AP/AR payments, purchase registration,
+Separate source finding (not modified): `POST /api/v1/account-receivable`,
+`accounts_receivable:manage`, LOAN branch of `AccountReceivable.controller.ts`.
+After creating the receivable under the authenticated church and invoking
+`NotifyPaymentCommitment`, it looks up both concept and availability account
+by ID alone, then passes the selected account's church as the record tenant.
+With a valid LOAN request, permission and knowledge of foreign concept and
+account IDs, both from B, the common ownership equality could be satisfied
+for B even when the request belongs to A. Also the receivable's original
+concept lookup in `CreateAccountReceivable` is ID-only. This is static
+reachability, not an executed REST exploit. A separate P1 should prevalidate
+tenant-bound catalogs before creating the receivable/notifying and derive
+tenant from authenticated context.
+
+Other creation callers: queue job, AP/AR payments and the LOAN controller,
+purchase registration,
 contribution settlement, Telegram expense (Telegram purchase delegates to
 purchase recording), recurring financial registrar. Their existing
 tenant/actor and catalog decisions are unchanged; shared ownership guards
@@ -71,7 +85,14 @@ public recurrence reference injection.
   into the shared account movement. Read the actual account by exact
   `one({churchId, availabilityAccountId}, {transaction})` and check IDs
   after hydration. Bank type/source identity must match the immutable binding
-  (admin updates change name/active only). No active check is added. Missing
+  (admin updates change name/active only). An account may be renamed or
+  deactivated after a queued snapshot; preserve the snapshot name and symbol
+  as previously, neither convert nor refresh historical currency. No active
+  check is added. A corrupt symbol is not repaired by this tenant invariant.
+  `FinanceRecord.create` and `fromPrimitives` already require an account;
+  no live caller creates a FinanceRecord PENDING without one. Online
+  contributions and purchases may have their own absent-account state, but
+  when turned into financial history their callers require the account. Missing
   or ambiguous current account fails before balance/master effects.
 - Embedded bank: inherited Criteria 2.3.0 `one` would hydrate the root Church
   as a Bank, not the embedded entity. The repository override accepts only

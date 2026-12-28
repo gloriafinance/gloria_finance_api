@@ -62,6 +62,7 @@ import {
 import type { FinancialRecordCreateQueue } from "@/Financial/domain"
 import type { IQueueService } from "@/package/queue/domain"
 import { AmountValue } from "@/Shared/domain"
+import { Urn } from "@/Shared/adapter/Urn"
 import { DateBR } from "@/Shared/helpers"
 
 const testMongoUri = process.env.MONGO_TEST_URI
@@ -1123,6 +1124,91 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       })
     ).rejects.toThrow()
     expect(await effectState()).toEqual(unchangedEffects)
+  })
+
+  it("requires an embedded bank URN to agree with the exact church root even without an embedded owner", async () => {
+    const churchId = Urn.create({ entity: "church", entityId: "synthetic-a" })
+    const foreignChurchId = Urn.create({
+      entity: "church",
+      entityId: "synthetic-b",
+    })
+    const bankId = Urn.create({
+      entity: "bank",
+      entityId: "synthetic-bank-a",
+      churchId: Urn.id(churchId),
+    })
+    const foreignBankId = Urn.create({
+      entity: "bank",
+      entityId: "synthetic-bank-b",
+      churchId: Urn.id(foreignChurchId),
+    })
+    const availabilityAccountId = "synthetic-urn-account"
+    await seedStandardMonths(churchId)
+    await db
+      .collection("churches")
+      .insertOne({
+        churchId,
+        banks: [{ bankId: foreignBankId, name: "Foreign URN bank" }],
+      })
+    const account = {
+      ...accountFrom(availabilityAccountId, {
+        type: AccountType.BANK,
+        symbol: "R$",
+        bankId: foreignBankId,
+      }),
+      churchId,
+    }
+    await db.collection("availability_accounts").insertOne(account)
+    const args = {
+      churchId,
+      financialConcept: buildConcept({ churchId }),
+      availabilityAccount: account,
+    }
+    await expect(createFinancialRecord(args)).rejects.toMatchObject({
+      name: "BANK_NOT_FOUND",
+    })
+    expect((await getAccount(availabilityAccountId))?.balance).toBe(1000)
+    expect(await db.collection("financial_records").countDocuments({})).toBe(0)
+    expect(
+      await db.collection("availability_accounts_master").countDocuments({})
+    ).toBe(0)
+    expect(await db.collection("movement_bank").countDocuments({})).toBe(0)
+    await db
+      .collection("churches")
+      .updateOne(
+        { churchId },
+        { $set: { banks: [{ bankId, name: "Own URN bank" }] } }
+      )
+    await db
+      .collection("availability_accounts")
+      .updateOne(
+        { churchId, availabilityAccountId },
+        {
+          $set: {
+            source: { bankId },
+            accountName: "Renamed after the queued snapshot",
+            active: false,
+          },
+        }
+      )
+    await createFinancialRecord({
+      ...args,
+      availabilityAccount: { ...account, source: { bankId } },
+    })
+    expect((await getAccount(availabilityAccountId))?.balance).toBe(1100)
+    expect(await db.collection("movement_bank").findOne({})).toMatchObject({
+      churchId,
+      bankId,
+      amount: 100,
+    })
+    expect(await db.collection("financial_records").findOne({})).toMatchObject({
+      churchId,
+      availabilityAccount: {
+        availabilityAccountId,
+        accountName: availabilityAccountId,
+        symbol: "R$",
+      },
+    })
   })
 
   it("registers an income financial record with account, master and bank movement atomically", async () => {
