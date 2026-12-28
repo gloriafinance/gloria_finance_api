@@ -32,6 +32,10 @@ import {
   callbackRedirect,
 } from "@/SecuritySystem/infrastructure/oauth/McpOAuthResponse"
 import { authorizationRequest } from "@/SecuritySystem/infrastructure/oauth/McpOAuthRequest"
+import {
+  readMcpMongoTopology,
+  type McpMongoTopology,
+} from "@/SecuritySystem/infrastructure/persistence/McpMongoPolicy"
 import type { McpOAuthConfig } from "@/SecuritySystem/infrastructure/oauth/McpOAuthConfig"
 
 const testMongoUri = process.env.MONGO_TEST_URI
@@ -74,6 +78,7 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
   let authDb: Db
   let provider: McpOAuthProvider
   let config: McpOAuthConfig
+  let topology: McpMongoTopology
   let dependencies: {
     authentication: AuthenticateMcpUser
     identity: ResolveMcpIdentity
@@ -154,7 +159,8 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
       operatorUserIds: [operator.userId],
       secret: randomBytes(32).toString("hex"),
     }
-    provider = await McpOAuthProvider.open(config, dependencies)
+    topology = await readMcpMongoTopology(client)
+    provider = await McpOAuthProvider.open(config, dependencies, topology)
   }, 15000)
 
   beforeEach(async () => {
@@ -639,7 +645,8 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
     await expect(
       McpOAuthProvider.open(
         { ...config, mongoUri: uri.toString() },
-        dependencies
+        dependencies,
+        topology
       )
     ).rejects.toThrow("explicit ERP database")
     expect(
@@ -662,9 +669,10 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
       await expect(
         McpOAuthProvider.open(
           { ...config, mongoUri: uri.toString() },
-          dependencies
+          dependencies,
+          { ...topology, database: uri.pathname.slice(1) }
         )
-      ).rejects.toThrow()
+      ).rejects.toThrow("index initialization failed")
     } finally {
       await incompatible.dropDatabase()
     }
@@ -677,9 +685,9 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
       { $set: { allowedScopes: ["wrong:scope"] } }
     )
     try {
-      await expect(McpOAuthProvider.open(config, dependencies)).rejects.toThrow(
-        "MCP OAuth provider initialization failed"
-      )
+      await expect(
+        McpOAuthProvider.open(config, dependencies, topology)
+      ).rejects.toThrow("MCP OAuth provider initialization failed")
     } finally {
       await resources.updateOne(
         { identifier: config.resource },
@@ -692,11 +700,16 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
     await expect(
       McpOAuthProvider.open(
         { ...config, issuer: "http://not-https.example.test" },
-        dependencies
+        dependencies,
+        topology
       )
     ).rejects.toThrow("Invalid MCP OAuth configuration")
     await expect(
-      McpOAuthProvider.open({ ...config, issuer: "not-a-url" }, dependencies)
+      McpOAuthProvider.open(
+        { ...config, issuer: "not-a-url" },
+        dependencies,
+        topology
+      )
     ).rejects.toThrow("Invalid MCP OAuth configuration")
     const noPasswordAuthority = new AuthenticateMcpUser(
       {
@@ -706,10 +719,14 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
       },
       dependencies.identity
     )
-    const isolated = await McpOAuthProvider.open(config, {
-      ...dependencies,
-      authentication: noPasswordAuthority,
-    })
+    const isolated = await McpOAuthProvider.open(
+      config,
+      {
+        ...dependencies,
+        authentication: noPasswordAuthority,
+      },
+      topology
+    )
     try {
       const response = await isolated.login({ email: operator.email, password })
       expect(response.status).toBe(503)
@@ -1490,10 +1507,14 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
       McpGrantMongoRepository.getInstance(),
       dependencies.identity
     )
-    const instance = await McpOAuthProvider.open(config, {
-      ...dependencies,
-      lifecycle: uncertain,
-    })
+    const instance = await McpOAuthProvider.open(
+      config,
+      {
+        ...dependencies,
+        lifecycle: uncertain,
+      },
+      topology
+    )
     try {
       const flow = await openFlow(clients.hostClient, instance)
       const response = await submitJson(
