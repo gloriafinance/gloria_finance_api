@@ -10,18 +10,29 @@ import {
 
 import { controllersModule, SocketIOService } from "./bootstrap"
 import { FactoryService } from "./bootstrap/FactoryService"
+import { McpRuntimeService } from "./SecuritySystem/infrastructure/mcp/McpRuntime"
 import { StartQueueService } from "@/Shared/infrastructure"
 import { Queues } from "./queues"
 import { RateLimitModule } from "@/Shared/infrastructure/modules/RateLimitModule"
 import { MongoDBService } from "@/bootstrap/MongoDB.service.ts"
 import { ChurchBankingWebhookBunAdapter } from "@/Webhook/infrastructure/http/ChurchBankingWebhookBun.adapter.ts"
 
-const socketIOService = SocketIOService.getInstance()
+const mongoService = new MongoDBService()
+await mongoService.initialize()
 
+const socketIOService = SocketIOService.getInstance()
+const socketOptions = socketIOService.getBunWebSocketAdapterOptions()
+let mcpRuntime: McpRuntimeService | undefined
+try {
+  mcpRuntime = await McpRuntimeService.open(socketOptions)
+} catch (error) {
+  await mongoService.stop()
+  throw error
+}
+
+const adapterOptions = mcpRuntime?.getAdapterOptions() ?? socketOptions
 const server = new BunKitServer(Number(process.env.APP_PORT || 8080), {
-  adapter: new ChurchBankingWebhookBunAdapter(
-    socketIOService.getBunWebSocketAdapterOptions()
-  ),
+  adapter: new ChurchBankingWebhookBunAdapter(adapterOptions),
   hostname: process.env.NODE_ENV === "production" ? "127.0.0.1" : "0.0.0.0",
 })
 
@@ -60,7 +71,11 @@ server.addModules([
   controllersModule(),
 ])
 
-server.addServices([new FactoryService(), new MongoDBService()])
+server.addServices([
+  new FactoryService(),
+  mongoService,
+  ...(mcpRuntime ? [mcpRuntime] : []),
+])
 
 server.getApp().set?.("trustProxy", ["127.0.0.1/8"])
 StartQueueService({
