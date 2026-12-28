@@ -1,6 +1,12 @@
 import { FindChurchById } from "@/Church/applications/church/FindChurchById"
-import { ManageMcpExpenseOperation } from "@/Financial/applications/financeRecord/ManageMcpExpenseOperation"
-import { McpExpenseOperationMongoRepository } from "@/Financial/infrastructure/persistence/McpExpenseOperationMongoRepository"
+import { McpExpensePreparation } from "../mcp/McpExpensePreparation"
+import { createGloriaMcpExpenseCatalog } from "../mcp/McpExpenseTools"
+import {
+  SearchAvailabilityAccount,
+  FindFinancialConceptByChurchIdAndFinancialConceptId,
+  FindCostCenterByCostCenterId,
+} from "@/FinanceConfig/applications"
+import { McpExpenseOperationMongoRepository } from "../persistence/McpExpenseOperationMongoRepository"
 import { FinancialConfigurationMongoRepository } from "@/FinanceConfig/infrastructure/presistence/FinancialConfigurationMongoRepository"
 import { MCP_EXPENSE_TOOL_POLICY } from "../mcp/McpExpenseToolPolicy"
 import { ManageMcpIncomeOperation } from "@/Financial/applications/financeRecord/ManageMcpIncomeOperation"
@@ -42,14 +48,14 @@ export class McpSecurity {
   #policy: McpMongoPolicy
   #provider: McpOAuthProvider
   #toolAuthorization: AuthorizeMcpTool
-  #expense: ManageMcpExpenseOperation | null
+  #expense: McpExpensePreparation | null
   #income: ManageMcpIncomeOperation | null
   private constructor(
     policy: McpMongoPolicy,
     provider: McpOAuthProvider,
     toolAuthorization: AuthorizeMcpTool,
     income: ManageMcpIncomeOperation | null,
-    expense: ManageMcpExpenseOperation | null
+    expense: McpExpensePreparation | null
   ) {
     this.#policy = policy
     this.#provider = provider
@@ -123,14 +129,20 @@ export class McpSecurity {
             )
           : null,
         config.scopes.includes(MCP_EXPENSE_TOOL_POLICY.scope)
-          ? new ManageMcpExpenseOperation(
+          ? new McpExpensePreparation(
               McpExpenseOperationMongoRepository.getInstance(),
               identity,
               toolAuthorization,
               MCP_EXPENSE_TOOL_POLICY,
-              AvailabilityAccountMongoRepository.getInstance(),
-              FinancialConceptMongoRepository.getInstance(),
-              FinancialConfigurationMongoRepository.getInstance(),
+              new SearchAvailabilityAccount(
+                AvailabilityAccountMongoRepository.getInstance()
+              ),
+              new FindFinancialConceptByChurchIdAndFinancialConceptId(
+                FinancialConceptMongoRepository.getInstance()
+              ),
+              new FindCostCenterByCostCenterId(
+                FinancialConfigurationMongoRepository.getInstance()
+              ),
               createCreateFinancialRecord()
             )
           : null
@@ -225,9 +237,14 @@ export class McpSecurity {
     )
   }
 
+  expenseTools(confirmationPage: URL) {
+    if (!this.#expense) throw new Error("Expense interaction unavailable")
+    return createGloriaMcpExpenseCatalog(this.#expense, confirmationPage)
+  }
+
   private expenseSession<T>(
     headers: Headers,
-    work: (expense: ManageMcpExpenseOperation, userId: string) => Promise<T>
+    work: (expense: McpExpensePreparation, userId: string) => Promise<T>
   ): Promise<T | null> {
     return this.current(async () => {
       if (!this.#expense) throw new Error("Expense interaction unavailable")

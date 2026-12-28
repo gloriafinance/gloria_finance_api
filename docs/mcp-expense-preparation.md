@@ -12,8 +12,8 @@ Un cliente anterior no recibe nuevos permisos por activar el flag.
   ambiguos, no datos bancarios, responsables ni PII. Catálogo completo
   limitado a 1000 y resultado MCP a 64 KiB.
 - `prepare_expense({availabilityAccountId,financialConceptId,costCenterId,symbol,amount,date,description?})`:
-  monto JSON number finito positivo, fecha UTC YYYY-MM-DD real no futura,
-  símbolo exacto de la cuenta, centro obligatorio. Valida mes abierto.
+  monto JSON number finito positivo, fecha UTC YYYY-MM-DD real,
+  símbolo exacto de la cuenta, centro obligatorio. El core valida el período contable al confirmar.
   No recibe actor, iglesia, estado, referencia, voucher ni URL de archivo.
   El registro manual REST admite comprobante opcional; este flujo no
   introduce upload ni usa extracción de Telegram. Devuelve solo borrador
@@ -35,18 +35,6 @@ anular desde MCP. La colección nueva `mcp_expense_operations` es independiente
 de los ingresos, sus índices se crean únicamente con scope habilitado.
 No TTL que borre recibos.
 
-## Gate de activación (no ejecutado en este PR)
-- Validar tests reales con Mongo replica set descartable y cliente SDK.
-- Mantener flag false al desplegar código. La activación y preinscripción
-  OAuth requieren configuración coordinada: mismo valor del flag en todos
-  los procesos, sin alterar scopes de clientes existentes. El verificador
-  actual permanece. El usuario debe consentir los scopes solicitados.
-- Extender Nginx permitiendo solo GET /expense-confirmation y POST exactos
-  /expense-confirmation/confirm y /expense-confirmation/cancel; usar las mismas
-  reglas de HTTPS, Host/Origin, rate limit, tamaño máximo, no-store y logs
-  de ruta sin query/cookie/token que las páginas de ingreso. Confirmación
-  reutiliza /connections/login. No abrir otros paths.
-- Confirmar health y metadata antes de probar con iglesia real autorizada;
-  no habilitar ni realizar gastos automáticamente por este PR.
-- Rollback de feature: flag false, restart, retirar esos paths, sin borrar
-  recibos o registros. OAuth conserva la política de revocación existente.
+## Reutilización
+
+Catálogos: SearchAvailabilityAccountByChurchId, FindFinancialConceptsByChurchIdAndTypeConcept y SearchCostCenterByChurchId. Selección en el adaptador MCP: SearchAvailabilityAccount, FindFinancialConceptByChurchIdAndFinancialConceptId y FindCostCenterByCostCenterId. El registro se delega a CreateFinancialRecord, igual que manual y Telegram, sin pasar por identidad ni extracción Telegram. El borrador y su confirmación son estado exclusivo del protocolo, no otro flujo de negocio.

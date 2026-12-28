@@ -3,9 +3,8 @@ import { z } from "zod"
 import { APIError } from "better-auth/api"
 import { connectionsPage } from "./McpConnectionsPage"
 import { expenseConfirmationPage } from "./McpExpenseConfirmationPage"
-import { createGloriaMcpExpenseCatalog } from "./GloriaMcpExpenseCatalog"
 import { MCP_EXPENSE_TOOL_POLICY } from "./McpExpenseToolPolicy"
-import { McpExpenseOperationError } from "@/Financial/domain/exceptions/McpExpenseOperationError"
+import { McpExpenseOperationError } from "@/SecuritySystem/domain/exceptions/McpExpenseOperationError"
 import { incomeConfirmationPage } from "./McpIncomeConfirmationPage"
 import { createGloriaMcpIncomeCatalog } from "./GloriaMcpIncomeCatalog"
 import { MCP_INCOME_TOOL_POLICY } from "./McpIncomeToolPolicy"
@@ -513,7 +512,6 @@ export class McpHttpBoundary {
       [
         ...tools,
         ...(incomePage ? createGloriaMcpIncomeCatalog(incomePage) : []),
-        ...(expensePage ? createGloriaMcpExpenseCatalog(expensePage) : []),
       ],
       config.oauth.scopes
     )
@@ -554,7 +552,17 @@ export class McpHttpBoundary {
         null
       )
         throw new Error("Invalid MCP verifier probe")
-      return new McpHttpBoundary(config, security, registry, metadata)
+      return new McpHttpBoundary(
+        config,
+        security,
+        expensePage
+          ? new McpToolRegistry(
+              [...registry.tools, ...security.expenseTools(expensePage)],
+              config.oauth.scopes
+            )
+          : registry,
+        metadata
+      )
     } catch {
       await security.close()
       throw new Error("MCP boundary initialization unavailable")

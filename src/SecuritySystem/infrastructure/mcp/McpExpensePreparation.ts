@@ -1,10 +1,13 @@
-import {
-  AccountType,
-  ConceptType,
-  type IAvailabilityAccountRepository,
-  type IFinancialConceptRepository,
-  type IFinancialConfigurationRepository,
-} from "@/FinanceConfig/domain"
+import { AccountType, ConceptType } from "@/FinanceConfig/domain"
+import type {
+  SearchAvailabilityAccount,
+  FindFinancialConceptByChurchIdAndFinancialConceptId,
+  FindCostCenterByCostCenterId,
+} from "@/FinanceConfig/applications"
+import type { FinancialRecordRequest } from "@/Financial/domain/requests/FinancialRecord.request"
+import type { McpGrantReference } from "@/SecuritySystem/domain/McpGrant"
+import type { DatabaseTransactionContext } from "@/Shared/adapter"
+import { GenericException } from "@/Shared/domain"
 import type { ResolveMcpIdentity } from "@/SecuritySystem/applications/mcp/ResolveMcpIdentity"
 import type {
   AuthorizeMcpTool,
@@ -16,29 +19,110 @@ import {
   FinancialRecordSource,
   FinancialRecordStatus,
   FinancialRecordType,
-} from "../../domain/enums/FinancialRecordType.enum"
+} from "@/Financial/domain/enums/FinancialRecordType.enum"
 import {
   McpExpenseOperation,
   McpExpenseOperationStatus,
-} from "../../domain/McpExpenseOperation"
-import { McpExpenseOperationError } from "../../domain/exceptions/McpExpenseOperationError"
-import type { IMcpExpenseOperationRepository } from "../../domain/interfaces/McpExpenseOperationRepository.interface"
-import type { CreateFinancialRecord } from "./CreateFinancialRecord"
-import { expenseOperationStatus } from "./GetMcpExpenseOperationStatus"
+} from "@/SecuritySystem/domain/McpExpenseOperation"
+import { McpExpenseOperationError } from "@/SecuritySystem/domain/exceptions/McpExpenseOperationError"
+import type { McpExpenseOperationMongoRepository } from "../persistence/McpExpenseOperationMongoRepository"
+import type { CreateFinancialRecord } from "@/Financial/applications/financeRecord/CreateFinancialRecord"
 
-export class ManageMcpExpenseOperation {
-  private logger = Logger(ManageMcpExpenseOperation.name)
+export type McpExpenseRequest = FinancialRecordRequest & {
+  costCenterId: string
+  symbol: string
+}
+
+/** MCP protocol state and adapter; the ledger and catalogue rules stay in existing Financial/FinanceConfig cases. */
+export class McpExpensePreparation {
+  private logger = Logger(McpExpensePreparation.name)
 
   constructor(
-    private readonly operations: IMcpExpenseOperationRepository,
-    private readonly identity: ResolveMcpIdentity,
-    private readonly authorization: AuthorizeMcpTool,
+    private readonly operations: Pick<
+      McpExpenseOperationMongoRepository,
+      "one" | "create" | "confirmPending" | "cancelPending"
+    >,
+    private readonly identity: Pick<ResolveMcpIdentity, "execute">,
+    private readonly authorization: Pick<AuthorizeMcpTool, "authorizeHuman">,
     private readonly requirement: McpToolRequirement,
-    private readonly accounts: IAvailabilityAccountRepository,
-    private readonly concepts: IFinancialConceptRepository,
-    private readonly configuration: IFinancialConfigurationRepository,
-    private readonly createFinancialRecord: CreateFinancialRecord
+    private readonly accounts: Pick<SearchAvailabilityAccount, "execute">,
+    private readonly concepts: Pick<
+      FindFinancialConceptByChurchIdAndFinancialConceptId,
+      "execute"
+    >,
+    private readonly centers: Pick<FindCostCenterByCostCenterId, "execute">,
+    private readonly createFinancialRecord: Pick<
+      CreateFinancialRecord,
+      "execute"
+    >
   ) {}
+
+  private async selection(
+    churchId: string,
+    request: McpExpenseRequest,
+    transaction?: DatabaseTransactionContext
+  ) {
+    const account = await this.accounts.execute(
+      {
+        churchId,
+        availabilityAccountId: request.availabilityAccountId,
+        active: true,
+      },
+      transaction
+    )
+    const concept = await this.concepts.execute(
+      churchId,
+      request.financialConceptId,
+      transaction
+    )
+    const center = await this.centers.execute(
+      churchId,
+      request.costCenterId,
+      transaction
+    )
+    if (
+      account.getType() === AccountType.INVESTMENT ||
+      concept.getType() !== ConceptType.OUTGO ||
+      center.getChurchId() !== churchId ||
+      center.toPrimitives().active !== true
+    ) {
+      throw new GenericException("Expense selection is unavailable")
+    }
+    if (account.getSymbol() !== request.symbol)
+      throw new GenericException(
+        "Selected account does not match the requested currency"
+      )
+    return { account, concept, center }
+  }
+
+  async prepare(reference: McpGrantReference, request: McpExpenseRequest) {
+    const { account, concept, center } = await this.selection(
+      reference.churchId,
+      request
+    )
+    const operation = McpExpenseOperation.create(
+      reference,
+      {
+        ...request,
+        accountName: account.getAccountName(),
+        accountType: account.getType(),
+        financialConceptName: concept.getName(),
+        costCenterName: center.getCostCenterName(),
+      },
+      new Date()
+    )
+    await this.operations.create(operation)
+    this.logger.info("Expense operation prepared", {
+      operationId: operation.toPrimitives().operationId,
+    })
+    return operation
+  }
+
+  async status(reference: McpGrantReference, operationId: string) {
+    const operation = await this.operations.one({ operationId, ...reference })
+    if (!operation) throw new McpExpenseOperationError("MCP_EXPENSE_NOT_FOUND")
+    return expenseOperationStatus(operation)
+  }
 
   private async owned(
     userId: string,
@@ -124,41 +208,17 @@ export class ManageMcpExpenseOperation {
             throw new McpExpenseOperationError("MCP_EXPENSE_OUTCOME_UNKNOWN")
           return expenseOperationStatus(current)
         }
-        const account = await this.accounts.one(
-          {
-            churchId: draft.churchId,
-            availabilityAccountId: draft.availabilityAccountId,
-            active: true,
-            accountType: draft.accountType,
-          },
-          { transaction: tx }
-        )
-        const concept = await this.concepts.one(
-          {
-            churchId: draft.churchId,
-            financialConceptId: draft.financialConceptId,
-            active: true,
-            type: ConceptType.OUTGO,
-          },
-          { transaction: tx }
-        )
-        const center = await this.configuration.findCostCenterByCostCenterId(
-          draft.costCenterId,
+        const { account, concept, center } = await this.selection(
           draft.churchId,
+          draft,
           tx
         )
-        // Compare the material contents shown to the person, not the
-        // ownership/type predicates already guaranteed by the lookup.
+        // The selected labels and type are the contents the human confirmed.
         if (
-          !account ||
-          !concept ||
-          !center ||
-          center.getChurchId() !== draft.churchId ||
-          center.toPrimitives().active !== true ||
-          center.getCostCenterName() !== draft.costCenterName ||
-          account.getSymbol() !== draft.symbol ||
+          account.getType() !== draft.accountType ||
           account.getAccountName() !== draft.accountName ||
-          concept.getName() !== draft.financialConceptName
+          concept.getName() !== draft.financialConceptName ||
+          center.getCostCenterName() !== draft.costCenterName
         ) {
           throw new McpExpenseOperationError("MCP_EXPENSE_SELECTION_CHANGED")
         }
@@ -228,5 +288,22 @@ export class ManageMcpExpenseOperation {
     )
       throw new McpExpenseOperationError("MCP_EXPENSE_OUTCOME_UNKNOWN")
     return expenseOperationStatus(current)
+  }
+}
+
+export function expenseOperationStatus(operation: McpExpenseOperation) {
+  const data = operation.toPrimitives()
+  return {
+    operationId: data.operationId,
+    status: operation.statusAt(new Date()),
+    expiresAt: data.expiresAt.toISOString(),
+    ...(data.status === McpExpenseOperationStatus.CONFIRMED
+      ? {
+          receipt: {
+            financialRecordId: data.receipt.financialRecordId,
+            confirmedAt: data.receipt.confirmedAt.toISOString(),
+          },
+        }
+      : {}),
   }
 }

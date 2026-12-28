@@ -1,9 +1,18 @@
-import { AccountType } from "@/FinanceConfig/domain"
+import {
+  SearchAvailabilityAccountByChurchId,
+  SearchCostCenterByChurchId,
+  FindFinancialConceptsByChurchIdAndTypeConcept,
+} from "@/FinanceConfig/applications"
+import {
+  AvailabilityAccountMongoRepository,
+  FinancialConceptMongoRepository,
+  FinancialConfigurationMongoRepository,
+} from "@/FinanceConfig/infrastructure/presistence"
+import { ChurchMongoRepository } from "@/Church/infrastructure"
+import { AccountType, ConceptType } from "@/FinanceConfig/domain"
 import { z } from "zod"
-import type { ListMcpExpenseOptions } from "@/Financial/applications/financeRecord/ListMcpExpenseOptions"
-import type { PrepareMcpExpense } from "@/Financial/applications/financeRecord/PrepareMcpExpense"
-import type { GetMcpExpenseOperationStatus } from "@/Financial/applications/financeRecord/GetMcpExpenseOperationStatus"
-import { McpExpenseOperationStatus } from "@/Financial/domain/McpExpenseOperation"
+import { McpExpenseOperationStatus } from "@/SecuritySystem/domain/McpExpenseOperation"
+import type { McpExpensePreparation } from "./McpExpensePreparation"
 import { McpToolRegistration } from "./McpToolRegistry"
 import { MCP_EXPENSE_TOOL_POLICY } from "./McpExpenseToolPolicy"
 import { mcpReadResult } from "./McpReadResult"
@@ -87,8 +96,10 @@ const statusOutput = z
       (data.receipt !== undefined)
   )
 
-export function createExpenseOptionsTool(
-  useCase: ListMcpExpenseOptions
+function createExpenseOptionsTool(
+  accounts: SearchAvailabilityAccountByChurchId,
+  concepts: FindFinancialConceptsByChurchIdAndTypeConcept,
+  centers: SearchCostCenterByChurchId
 ): McpToolRegistration {
   return McpToolRegistration.define({
     name: "list_expense_options",
@@ -99,15 +110,44 @@ export function createExpenseOptionsTool(
     annotations: { readOnlyHint: true, destructiveHint: false },
     requirement: MCP_EXPENSE_TOOL_POLICY,
     execute: async (_args, identity, context) => {
-      const options = await useCase.execute(identity.churchId)
+      const { churchId } = identity
+      const availableAccounts = await accounts.execute(churchId)
+      const outgo = await concepts.execute(churchId, ConceptType.OUTGO)
+      const costCenters = await centers.execute(churchId)
+      const options = {
+        accounts: availableAccounts
+          .filter((account) => account.getType() !== AccountType.INVESTMENT)
+          .map((account) => ({
+            availabilityAccountId: account.getAvailabilityAccountId(),
+            name: account.getAccountName(),
+            symbol: account.getSymbol(),
+            accountType: account.getType(),
+          })),
+        concepts: outgo
+          .filter((concept) => !concept.isDisable())
+          .map((concept) => ({
+            financialConceptId: concept.getFinancialConceptId(),
+            name: concept.getName(),
+          })),
+        costCenters: costCenters
+          .filter(
+            (center) =>
+              center.getChurchId() === churchId &&
+              center.toPrimitives().active === true
+          )
+          .map((center) => ({
+            costCenterId: center.getCostCenterId(),
+            name: center.getCostCenterName(),
+          })),
+      }
       context.signal.throwIfAborted()
       return mcpReadResult(optionsOutput, options)
     },
   })
 }
 
-export function createPrepareExpenseTool(
-  useCase: PrepareMcpExpense,
+function createPrepareExpenseTool(
+  preparation: Pick<McpExpensePreparation, "prepare">,
   confirmationPage: URL
 ): McpToolRegistration {
   return McpToolRegistration.define({
@@ -119,7 +159,7 @@ export function createPrepareExpenseTool(
     annotations: { readOnlyHint: false, destructiveHint: false },
     requirement: MCP_EXPENSE_TOOL_POLICY,
     execute: async (args, identity, context) => {
-      const operation = await useCase.execute(identity, {
+      const operation = await preparation.prepare(identity, {
         ...args,
         date: new Date(args.date),
       })
@@ -145,8 +185,8 @@ export function createPrepareExpenseTool(
   })
 }
 
-export function createExpenseOperationStatusTool(
-  useCase: GetMcpExpenseOperationStatus
+function createExpenseOperationStatusTool(
+  preparation: Pick<McpExpensePreparation, "status">
 ): McpToolRegistration {
   return McpToolRegistration.define({
     name: "get_expense_operation_status",
@@ -157,9 +197,31 @@ export function createExpenseOperationStatusTool(
     annotations: { readOnlyHint: true, destructiveHint: false },
     requirement: MCP_EXPENSE_TOOL_POLICY,
     execute: async (args, identity, context) => {
-      const status = await useCase.execute(identity, args.operationId)
+      const status = await preparation.status(identity, args.operationId)
       context.signal.throwIfAborted()
       return mcpReadResult(statusOutput, status)
     },
   })
+}
+
+export function createGloriaMcpExpenseCatalog(
+  preparation: Pick<McpExpensePreparation, "prepare" | "status">,
+  confirmationPage: URL
+): readonly McpToolRegistration[] {
+  return Object.freeze([
+    createExpenseOptionsTool(
+      new SearchAvailabilityAccountByChurchId(
+        AvailabilityAccountMongoRepository.getInstance()
+      ),
+      new FindFinancialConceptsByChurchIdAndTypeConcept(
+        FinancialConceptMongoRepository.getInstance(),
+        ChurchMongoRepository.getInstance()
+      ),
+      new SearchCostCenterByChurchId(
+        FinancialConfigurationMongoRepository.getInstance()
+      )
+    ),
+    createPrepareExpenseTool(preparation, confirmationPage),
+    createExpenseOperationStatusTool(preparation),
+  ])
 }

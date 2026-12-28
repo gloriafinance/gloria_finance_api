@@ -1,4 +1,4 @@
-import type { ManageMcpExpenseOperation } from "@/Financial/applications/financeRecord/ManageMcpExpenseOperation"
+import type { McpExpensePreparation } from "./McpExpensePreparation"
 import { interactionCopy } from "./McpInteractionCopy"
 import { financialConfirmationPage } from "./McpIncomeConfirmationPage"
 
@@ -87,7 +87,7 @@ const copies = {
 } as const
 
 export function expenseConfirmationPage(
-  preview: Awaited<ReturnType<ManageMcpExpenseOperation["preview"]>> | null,
+  preview: Awaited<ReturnType<McpExpensePreparation["preview"]>> | null,
   acceptLanguage: string | null,
   pagePath: string,
   loginPath: string,

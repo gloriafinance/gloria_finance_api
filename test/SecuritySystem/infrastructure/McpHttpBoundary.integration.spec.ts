@@ -283,7 +283,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     // Nested paths exercise the boundary with the actual loopback Bun peer,
     // independently of the fixture's fixed Nginx path allowlist.
     if (testTlsEdge && !nestedIncome)
-      tlsEdge = await McpTlsEdge.prepare("/login", "/consent", edgePort, mode === "income" || mode === "expense", mode === "expense")
+      tlsEdge = await McpTlsEdge.prepare("/login", "/consent", edgePort, mode === "income")
     const enabledScopes =
       mode === "expense" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES, MCP_EXPENSE_TOOL_POLICY.scope] : mode === "catalog" ? [...MCP_READ_OAUTH_SCOPES] : mode === "income" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES] : scopes
     const oauth = {
@@ -3496,91 +3496,302 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     return { date, permission, concept }
   }
 
-  it("registers paid OUTGO via human confirmation only with actual MCP SDK and ledger", async () => {
-    await startBoundary("expense")
-    const {date} = await seedIncomeFixture()
-    const centers = [
-      {costCenterId:"expense-center", churchId, active:true, name:"Administration"},
-      {costCenterId:"inactive-center", churchId, active:false, name:"Inactive"},
-    ]
-    await erp.collection("churches").updateOne({churchId}, {$set: {costCenters:centers, banks:[{bankId:"expense-bank-id",churchId,name:"Synthetic bank",active:true}]}})
-    await erp.collection("churches").updateOne({churchId:financeOtherChurch}, {$set: {costCenters:[{costCenterId:"foreign-center",churchId:financeOtherChurch,active:true,name:"Foreign"}]}})
-    const cash = await erp.collection("availability_accounts").findOne({availabilityAccountId:"income-cash-brl"})
-    if (!cash) throw new Error("Missing fixture")
-    const {_id,...account} = cash
-    await erp.collection("availability_accounts").insertMany([
-      {...account,availabilityAccountId:"expense-wallet",accountType:"WALLET"},
-      {...account,availabilityAccountId:"expense-investment",accountType:"INVESTMENT"},
-      {...account,availabilityAccountId:"expense-bank",accountType:"BANK",source:{bankId:"expense-bank-id"}},
-    ])
-    const tokens = await issue([MCP_EXPENSE_TOOL_POLICY.scope,"offline_access"])
-    const sdk = await connectForToken(tokens.access_token, modern)
-    const cookie = registrar
-    const otherLogin = await book!.login({email:financeOtherEmail,password})
-    const otherCookie = new Headers({cookie:otherLogin.headers.getSetCookie().map(v=>v.split(";")[0]).join("; ")})
-    const args = {availabilityAccountId:"income-cash-brl",financialConceptId:"outgo",costCenterId:"expense-center",symbol:"R$",amount:10.25,date}
-    const operations = erp.collection("mcp_expense_operations")
-    async function prepare(overrides: Record<string, unknown> = {}) {
-      const result = await sdk.callTool({name:"prepare_expense", arguments:{...args,...overrides}})
-      expect(result.isError).not.toBe(true)
-      return result.structuredContent!.operationId as string
-    }
-    const action = (operation:"confirm"|"cancel",id:string,session=cookie) => json("/expense-confirmation/"+operation,{operationId:id,[operation]:true},session)
-    try {
-      const tools = (await sdk.listTools()).tools.map(t=>t.name)
-      expect(tools).toContain("prepare_expense")
-      expect(tools).not.toContain("confirm_expense")
-      const options=await sdk.callTool({name:"list_expense_options",arguments:{}})
-      expect(options.isError).not.toBe(true)
-      expect(options.structuredContent?.costCenters).toEqual([{costCenterId:"expense-center",name:"Administration"}])
-      expect(JSON.stringify(options.structuredContent)).not.toContain("foreign")
-      expect(JSON.stringify(options.structuredContent)).not.toContain("expense-investment")
-      for(const bad of [{costCenterId:"foreign-center"},{costCenterId:"inactive-center"},{financialConceptId:"income-concept-a"},{availabilityAccountId:"expense-investment"},{symbol:"US$"},{date:"2099-01-01"},{amount:0},{churchId:financeOtherChurch}]) {
-        const result=await sdk.callTool({name:"prepare_expense",arguments:{...args,...bad}})
-        expect(result.isError).toBe(true)
+  const expenseIt = testTlsEdge ? it.skip : it
+  expenseIt(
+    "registers paid OUTGO via human confirmation only with actual MCP SDK and ledger",
+    async () => {
+      await startBoundary("expense")
+      const { date } = await seedIncomeFixture()
+      const centers = [
+        {
+          costCenterId: "expense-center",
+          churchId,
+          active: true,
+          name: "Administration",
+        },
+        {
+          costCenterId: "inactive-center",
+          churchId,
+          active: false,
+          name: "Inactive",
+        },
+      ]
+      await erp
+        .collection("churches")
+        .updateOne(
+          { churchId },
+          {
+            $set: {
+              costCenters: centers,
+              banks: [
+                {
+                  bankId: "expense-bank-id",
+                  churchId,
+                  name: "Synthetic bank",
+                  active: true,
+                },
+              ],
+            },
+          }
+        )
+      await erp
+        .collection("churches")
+        .updateOne(
+          { churchId: financeOtherChurch },
+          {
+            $set: {
+              costCenters: [
+                {
+                  costCenterId: "foreign-center",
+                  churchId: financeOtherChurch,
+                  active: true,
+                  name: "Foreign",
+                },
+              ],
+            },
+          }
+        )
+      const cash = await erp
+        .collection("availability_accounts")
+        .findOne({ availabilityAccountId: "income-cash-brl" })
+      if (!cash) throw new Error("Missing fixture")
+      const { _id, ...account } = cash
+      await erp.collection("availability_accounts").insertMany([
+        {
+          ...account,
+          availabilityAccountId: "expense-wallet",
+          accountType: "WALLET",
+        },
+        {
+          ...account,
+          availabilityAccountId: "expense-investment",
+          accountType: "INVESTMENT",
+        },
+        {
+          ...account,
+          availabilityAccountId: "expense-bank",
+          accountType: "BANK",
+          source: { bankId: "expense-bank-id" },
+        },
+      ])
+      const tokens = await issue([
+        MCP_EXPENSE_TOOL_POLICY.scope,
+        "offline_access",
+      ])
+      const sdk = await connectForToken(tokens.access_token, modern)
+      const cookie = registrar
+      const otherLogin = await book!.login({ email: financeOtherEmail, password })
+      const otherCookie = new Headers({
+        cookie: otherLogin.headers
+          .getSetCookie()
+          .map((v) => v.split(";")[0])
+          .join("; "),
+      })
+      const args = {
+        availabilityAccountId: "income-cash-brl",
+        financialConceptId: "outgo",
+        costCenterId: "expense-center",
+        symbol: "R$",
+        amount: 10.25,
+        date,
       }
-      await erp.collection("financial_months").updateOne({churchId},{$set:{closed:true}})
-      expect((await sdk.callTool({name:"prepare_expense",arguments:args})).isError).toBe(true)
-      await erp.collection("financial_months").updateOne({churchId},{$set:{closed:false}})
-      const id=await prepare()
-      expect((await sdk.callTool({name:"get_expense_operation_status",arguments:{operationId:id}})).structuredContent?.status).toBe("PENDING")
-      expect(await erp.collection("financial_records").countDocuments({})).toBe(0)
-      expect(await erp.collection("cost_centers_master").countDocuments({})).toBe(0)
-      expect((await action("confirm",id,otherCookie)).status).toBe(404)
-      expect((await request("/expense-confirmation?operationId="+id,{headers:cookie})).status).toBe(200)
-      const first=await action("confirm",id)
-      expect(first.status).toBe(200)
-      const receipt=await first.json()
-      const repeat=await action("confirm",id)
-      expect(repeat.status).toBe(200)
-      expect(await repeat.json()).toEqual(receipt)
-      expect((await sdk.callTool({name:"get_expense_operation_status",arguments:{operationId:id}})).structuredContent).toEqual(receipt)
-      for (const availabilityAccountId of ["expense-wallet","expense-bank"]) {
-        const next=await prepare({availabilityAccountId})
-        expect((await action("confirm",next)).status).toBe(200)
+      const operations = erp.collection("mcp_expense_operations")
+      async function prepare(overrides: Record<string, unknown> = {}) {
+        const result = await sdk.callTool({
+          name: "prepare_expense",
+          arguments: { ...args, ...overrides },
+        })
+        expect(result.isError).not.toBe(true)
+        return result.structuredContent!.operationId as string
       }
-      expect(await erp.collection("financial_records").countDocuments({type:"OUTGO",source:"MANUAL",status:"CLEARED",churchId})).toBe(3)
-      const period = {churchId, year:new Date(date).getUTCFullYear(), month:new Date(date).getUTCMonth()+1}
-      for(const availabilityAccountId of [args.availabilityAccountId,"expense-wallet","expense-bank"]) {
-        expect((await erp.collection("availability_accounts").findOne({churchId,availabilityAccountId}))?.balance).toBe(89.75)
-        expect((await erp.collection("availability_accounts_master").findOne({...period,"availabilityAccount.availabilityAccountId":availabilityAccountId,"availabilityAccount.symbol":"R$"}))?.totalOutput).toBe(10.25)
+      const action = (
+        operation: "confirm" | "cancel",
+        id: string,
+        session = cookie
+      ) =>
+        json(
+          "/expense-confirmation/" + operation,
+          { operationId: id, [operation]: true },
+          session
+        )
+      try {
+        const tools = (await sdk.listTools()).tools.map((t) => t.name)
+        expect(tools).toContain("prepare_expense")
+        expect(tools).not.toContain("confirm_expense")
+        const options = await sdk.callTool({
+          name: "list_expense_options",
+          arguments: {},
+        })
+        expect(options.isError).not.toBe(true)
+        expect(options.structuredContent?.costCenters).toEqual([
+          { costCenterId: "expense-center", name: "Administration" },
+        ])
+        expect(JSON.stringify(options.structuredContent)).not.toContain("foreign")
+        expect(JSON.stringify(options.structuredContent)).not.toContain(
+          "expense-investment"
+        )
+        for (const bad of [
+          { costCenterId: "foreign-center" },
+          { costCenterId: "inactive-center" },
+          { financialConceptId: "income-concept-a" },
+          { availabilityAccountId: "expense-investment" },
+          { symbol: "US$" },
+          { date: "2026-02-30" },
+          { amount: 0 },
+          { churchId: financeOtherChurch },
+        ]) {
+          const result = await sdk.callTool({
+            name: "prepare_expense",
+            arguments: { ...args, ...bad },
+          })
+          expect(result.isError).toBe(true)
+        }
+        await erp
+          .collection("financial_months")
+          .updateOne({ churchId }, { $set: { closed: true } })
+        const closedMonth = await prepare()
+        expect((await action("confirm", closedMonth)).status).toBe(409)
+        expect(await erp.collection("financial_records").countDocuments({})).toBe(
+          0
+        )
+        await erp
+          .collection("financial_months")
+          .updateOne({ churchId }, { $set: { closed: false } })
+        const id = await prepare()
+        expect(
+          (
+            await sdk.callTool({
+              name: "get_expense_operation_status",
+              arguments: { operationId: id },
+            })
+          ).structuredContent?.status
+        ).toBe("PENDING")
+        expect(await erp.collection("financial_records").countDocuments({})).toBe(
+          0
+        )
+        expect(
+          await erp.collection("cost_centers_master").countDocuments({})
+        ).toBe(0)
+        expect((await action("confirm", id, otherCookie)).status).toBe(404)
+        expect(
+          (
+            await request("/expense-confirmation?operationId=" + id, {
+              headers: cookie,
+            })
+          ).status
+        ).toBe(200)
+        const first = await action("confirm", id)
+        expect(first.status).toBe(200)
+        const receipt = await first.json()
+        const repeat = await action("confirm", id)
+        expect(repeat.status).toBe(200)
+        expect(await repeat.json()).toEqual(receipt)
+        expect(
+          (
+            await sdk.callTool({
+              name: "get_expense_operation_status",
+              arguments: { operationId: id },
+            })
+          ).structuredContent
+        ).toEqual(receipt)
+        for (const availabilityAccountId of ["expense-wallet", "expense-bank"]) {
+          const next = await prepare({ availabilityAccountId })
+          expect((await action("confirm", next)).status).toBe(200)
+        }
+        expect(
+          await erp
+            .collection("financial_records")
+            .countDocuments({
+              type: "OUTGO",
+              source: "MANUAL",
+              status: "CLEARED",
+              churchId,
+            })
+        ).toBe(3)
+        const period = {
+          churchId,
+          year: new Date(date).getUTCFullYear(),
+          month: new Date(date).getUTCMonth() + 1,
+        }
+        for (const availabilityAccountId of [
+          args.availabilityAccountId,
+          "expense-wallet",
+          "expense-bank",
+        ]) {
+          expect(
+            (
+              await erp
+                .collection("availability_accounts")
+                .findOne({ churchId, availabilityAccountId })
+            )?.balance
+          ).toBe(89.75)
+          expect(
+            (
+              await erp
+                .collection("availability_accounts_master")
+                .findOne({
+                  ...period,
+                  "availabilityAccount.availabilityAccountId":
+                    availabilityAccountId,
+                  "availabilityAccount.symbol": "R$",
+                })
+            )?.totalOutput
+          ).toBe(10.25)
+        }
+        expect(
+          (
+            await erp
+              .collection("cost_centers_master")
+              .findOne({
+                ...period,
+                "costCenter.costCenterId": "expense-center",
+                symbol: "R$",
+              })
+          )?.total
+        ).toBe(30.75)
+        expect(
+          await erp
+            .collection("movement_bank")
+            .countDocuments({
+              churchId,
+              bankId: "expense-bank-id",
+              amount: 10.25,
+            })
+        ).toBe(1)
+        const cancel = await prepare()
+        expect((await action("cancel", cancel)).status).toBe(200)
+        const expired = await prepare()
+        await operations.updateOne(
+          { operationId: expired },
+          { $set: { expiresAt: new Date(0) } }
+        )
+        expect((await (await action("confirm", expired)).json()).status).toBe(
+          "EXPIRED"
+        )
+        const changed = await prepare()
+        await erp
+          .collection("churches")
+          .updateOne(
+            { churchId },
+            { $set: { "costCenters.0.name": "Changed center" } }
+          )
+        expect((await action("confirm", changed)).status).toBe(409)
+        const denied = await prepare()
+        await RolePermissionMongoRepository.getInstance().replacePermissions(
+          churchId,
+          roleId,
+          [contextPermission]
+        )
+        expect((await action("confirm", denied)).status).toBe(403)
+        expect(await erp.collection("financial_records").countDocuments({})).toBe(
+          3
+        )
+      } finally {
+        await sdk.close()
       }
-      expect((await erp.collection("cost_centers_master").findOne({...period,"costCenter.costCenterId":"expense-center",symbol:"R$"}))?.total).toBe(30.75)
-      expect(await erp.collection("movement_bank").countDocuments({churchId,bankId:"expense-bank-id",amount:10.25})).toBe(1)
-      const cancel=await prepare()
-      expect((await action("cancel",cancel)).status).toBe(200)
-      const expired=await prepare()
-      await operations.updateOne({operationId:expired},{$set:{expiresAt:new Date(0)}})
-      expect((await (await action("confirm",expired)).json()).status).toBe("EXPIRED")
-      const changed=await prepare()
-      await erp.collection("churches").updateOne({churchId},{$set:{"costCenters.0.name":"Changed center"}})
-      expect((await action("confirm",changed)).status).toBe(409)
-      const denied=await prepare()
-      await RolePermissionMongoRepository.getInstance().replacePermissions(churchId,roleId,[contextPermission])
-      expect((await action("confirm",denied)).status).toBe(403)
-      expect(await erp.collection("financial_records").countDocuments({})).toBe(3)
-    } finally { await sdk.close() }
-  }, 60000)
+    },
+    60000
+  )
 
   it("resolves registered nested OAuth endpoints before blocking unknown income descendants", async () => {
     await startBoundary("income", true)

@@ -7,12 +7,8 @@ import {
   McpExpenseOperation,
   McpExpenseOperationStatus,
 } from "../../domain/McpExpenseOperation"
-import type { IMcpExpenseOperationRepository } from "../../domain/interfaces/McpExpenseOperationRepository.interface"
 
-export class McpExpenseOperationMongoRepository
-  extends MongoRepository<McpExpenseOperation>
-  implements IMcpExpenseOperationRepository
-{
+export class McpExpenseOperationMongoRepository extends MongoRepository<McpExpenseOperation> {
   private static instance: McpExpenseOperationMongoRepository
 
   private constructor() {
