@@ -61,6 +61,10 @@ export interface CashFlowReportResult {
   summary: CashFlowSummary
   series: CashFlowSeriesRow[]
   projection: CashFlowProjectionResult
+  coverage: {
+    excludedLegacyMissingSymbolBeforeStart: number
+    excludedLegacyMissingSymbolInRange: number
+  }
 }
 
 export interface CashFlowDirectResponse {

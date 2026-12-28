@@ -92,6 +92,7 @@ suite(
         account("neither"),
         account("legacy-null", { lastMove: null }),
         account("both-null", { lastMove: null, lastUpdate: null }),
+        account("canonical-null-only", { lastUpdate: null }),
       ])
       const before = await collection
         .find({})
@@ -110,14 +111,14 @@ suite(
         ["neither", null],
         ["legacy-null", null],
         ["both-null", null],
+        ["canonical-null-only", null],
       ])
       expect(after).toEqual(
-        before.map(({ lastMove: _, lastUpdate: __, ...rest }) => ({
+        before.map(({ lastUpdate: _, ...rest }) => ({
           ...rest,
           lastUpdate: expected[rest.availabilityAccountId],
         }))
       )
-      expect(after.every((doc) => !Object.hasOwn(doc, "lastMove"))).toBe(true)
       await migration.up(db)
       expect(
         await collection.find({}).sort({ availabilityAccountId: 1 }).toArray()
@@ -209,13 +210,11 @@ suite(
       expect(intervened).toBe(true)
       expect(
         await collection.findOne({ availabilityAccountId: "race" })
-      ).toMatchObject({ balance: 17.5, lastUpdate: canonical })
-      expect(
-        Object.hasOwn(
-          (await collection.findOne({ availabilityAccountId: "race" }))!,
-          "lastMove"
-        )
-      ).toBe(false)
+      ).toMatchObject({
+        balance: 17.5,
+        lastUpdate: canonical,
+        lastMove: legacy,
+      })
       expect((await useCase.execute(churchId))[0]?.getLastUpdate()).toEqual(
         canonical
       )
@@ -408,7 +407,7 @@ suite(
       await db
         .collection("availability_accounts")
         .insertMany([
-          account("own", { lastUpdate: canonical }),
+          account("own", { lastUpdate: canonical, lastMove: legacy }),
           account("unknown", { lastUpdate: null }),
           account("foreign", { churchId: other, lastUpdate: legacy }),
         ])

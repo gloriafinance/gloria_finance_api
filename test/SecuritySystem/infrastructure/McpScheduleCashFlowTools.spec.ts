@@ -106,6 +106,7 @@ describe("Read-only projections of schedule and realized cash flow", () => {
     const period = new Date("2026-11-01T00:00:00.000Z")
     const row = { period, entries: 10, exits: 2, net: 8, runningBalance: 13 }
     const initial: CashFlowReportResult = {
+      coverage: { excludedLegacyMissingSymbolBeforeStart: 0, excludedLegacyMissingSymbolInRange: 0 },
       summary: {
         openingBalance: 5,
         entries: 10,
@@ -143,6 +144,7 @@ describe("Read-only projections of schedule and realized cash flow", () => {
       const result = await call()
       expect(result.structuredContent).toEqual({
         ...args,
+        coverage: { ...initial.coverage, warning: null },
         summary: initial.summary,
         series: [{ ...row, period: period.toISOString() }],
       })
@@ -153,6 +155,13 @@ describe("Read-only projections of schedule and realized cash flow", () => {
         endDate: new Date("2026-11-30T23:59:59.999Z"),
         includeProjection: false,
       })
+      report = { ...initial, coverage: { excludedLegacyMissingSymbolBeforeStart: 2, excludedLegacyMissingSymbolInRange: 1 } }
+      const partial = await call()
+      expect(partial.structuredContent).toMatchObject({
+        coverage: { ...report.coverage, warning: expect.stringContaining("not an exact historical balance") },
+        summary: initial.summary,
+      })
+      expect(partial.content).toEqual([{ type: "text", text: JSON.stringify(partial.structuredContent) }])
       for (const series of [
         [{ ...row, period: new Date(NaN) }],
         [{ ...row, period: new Date("2026-10-25T00:00:00.000Z") }],

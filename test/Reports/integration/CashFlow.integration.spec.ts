@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test"
+import { afterAll, beforeAll, beforeEach, describe, expect, it, mock } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { MongoClientFactory } from "@abejarano/ts-mongodb-criteria"
 import {
@@ -15,6 +15,13 @@ import { CashFlow } from "@/Reports/applications/CashFlow"
 import type { CashFlowFilters } from "@/Reports/domain"
 import { CashFlowMongoRepository } from "@/Reports/infrastructure/persistence/CashFlowMongoRepository"
 import { GenericException } from "@/Shared/domain"
+import { mapCashFlowReportToResponse } from "@/Reports/infrastructure/http/mappers/CashFlowResponse.mapper"
+import { GenerateCashFlowReportExport } from "@/Reports/applications/GenerateCashFlowReportExport"
+import { ChurchMongoRepository } from "@/Church/infrastructure/persistence/ChurchMongoRepository"
+import { AvailabilityAccountMongoRepository } from "@/FinanceConfig/infrastructure/presistence/AvailabilityAccountMongoRepository"
+import type { GeneratePDFAdapter } from "@/Shared/adapter/GeneratePDF.adapter"
+import { XLSExportAdapter } from "@/Shared/adapter/XLSExportAdapter"
+import { unlink } from "node:fs/promises"
 
 const testMongoUri = process.env.MONGO_TEST_URI
 const suite = testMongoUri ? describe : describe.skip
@@ -334,6 +341,75 @@ suite("Cash flow using an isolated MongoDB replica set", () => {
       record("future-invalid", after, null, { availabilityAccount: {} }),
     ])
     expect((await useCase.execute(filters)).summary.closingBalance).toBe(165)
+  })
+
+  it("excludes only legacy missing currencies, preserves known history, coverage, details and exports", async () => {
+    const records = db.collection("financial_records")
+    const missing = { availabilityAccountId: "legacy-account", accountType: "CASH" }
+    const knownDate = "2025-12-15T00:00:00.000Z"
+    const legacyDate = "2025-12-31T23:59:59.999Z"
+    await records.insertMany([
+      record("known-history", knownDate, 25),
+      record("known-other-history", knownDate, 60, { availabilityAccount: { symbol: "US$" } }),
+      record("legacy-missing", legacyDate, 500, { availabilityAccount: missing }),
+      record("legacy-orphan", "2025-12-20T00:00:00.000Z", "ignored amount", { availabilityAccount: missing, status: "RECONCILED" }),
+      record("legacy-foreign", legacyDate, 5, { availabilityAccount: missing, churchId: otherChurch }),
+      record("legacy-pending", legacyDate, 5, { availabilityAccount: missing, status: "PENDING" }),
+      record("legacy-void", legacyDate, 5, { availabilityAccount: missing, status: "VOID" }),
+      record("legacy-no-flow", legacyDate, 5, { availabilityAccount: missing, financialConcept: { affectsCashFlow: false } }),
+    ])
+    const report = await useCase.execute(filters)
+    expect(report.summary).toEqual({ openingBalance: 115, entries: 125.25, exits: 50.25, net: 75, closingBalance: 190 })
+    expect(report.coverage).toEqual({ excludedLegacyMissingSymbolBeforeStart: 2, excludedLegacyMissingSymbolInRange: 0 })
+    expect((await useCase.execute({ ...filters, symbol: "US$" })).summary.openingBalance).toBe(260)
+    expect((await useCase.execute({ ...filters, churchId: otherChurch })).coverage).toEqual({ excludedLegacyMissingSymbolBeforeStart: 1, excludedLegacyMissingSymbolInRange: 0 })
+    const history = { ...filters, startDate: new Date("2025-12-01T00:00:00.000Z"), endDate: new Date(legacyDate), includeProjection: true }
+    const historical = await useCase.execute(history)
+    expect(historical.coverage).toEqual({ excludedLegacyMissingSymbolBeforeStart: 0, excludedLegacyMissingSymbolInRange: 2 })
+    expect(historical.summary).toEqual({ openingBalance: 0, entries: 25, exits: 0, net: 25, closingBalance: 25 })
+    expect(historical.series).toHaveLength(1)
+    expect(historical.series[0]?.period).toEqual(new Date(knownDate))
+    expect(historical.projection.buckets[0]?.projectedEntries).toBe(25)
+    expect((await repository.getCashFlowBucketDetails(history)).map(r => r.financialRecordId)).toEqual(["known-history"])
+    for (const lang of ["es", "pt-BR"])
+      expect(mapCashFlowReportToResponse(historical, history, new Date(), lang).messages).toEqual(expect.arrayContaining([expect.stringContaining("2026")]))
+    const pdf = {
+      htmlTemplate: mock((_template: string, _data: unknown, _lang: string) => pdf),
+      toPDF: mock(async () => "synthetic.pdf"),
+    }
+    const exporter = new GenerateCashFlowReportExport(
+      ChurchMongoRepository.getInstance(),
+      AvailabilityAccountMongoRepository.getInstance(),
+      repository,
+      pdf as unknown as GeneratePDFAdapter,
+      new XLSExportAdapter()
+    )
+    await exporter.execute({ ...history, format: "pdf", lang: "es" })
+    expect(pdf.htmlTemplate).toHaveBeenCalledWith("financial/cash-flow-report", expect.objectContaining({
+      summary: historical.summary,
+      messages: expect.arrayContaining([expect.stringContaining("2026")]),
+    }), "es")
+    const csv = await exporter.execute({ ...history, includeProjection: false, format: "csv", lang: "es" })
+    try {
+      const lines = (await Bun.file(csv.path).text()).split("\n")
+      expect(lines).toEqual([
+        '"Section";"Period";"Entries";"Exits";"Net";"Balance";"Status"',
+        '"REALIZED";"2025-12-15T00:00:00.000Z";"25";"0";"25";"25";"available"',
+      ])
+    } finally { await unlink(csv.path) }
+    // The cutoff is UTC; explicit null or malformed symbol is not missing.
+    for (const [date, account] of [
+      ["2026-01-01T00:00:00.000Z", missing],
+      [legacyDate, { symbol: null }],
+      [legacyDate, { symbol: ["R$"] }],
+      [legacyDate, { symbol: "" }],
+      [legacyDate, { symbol: " R$" }],
+      [legacyDate, []],
+    ] as const) {
+      await records.insertOne(record("invalid-legacy", date, 1, { availabilityAccount: account }))
+      await expect(useCase.execute(filters)).rejects.toBeInstanceOf(GenericException)
+      await records.deleteOne({ financialRecordId: "invalid-legacy" })
+    }
   })
 
   it("executes only the three existing historical aggregates using tenant/status/date indexes", async () => {

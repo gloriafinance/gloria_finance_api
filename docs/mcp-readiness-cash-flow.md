@@ -64,7 +64,21 @@ change the underlying accounting model.
   balance; summary and rounded bucket totals can differ by rounding.
 - A realized row in the tenant and relevant date range, including all
   pre-period activity for opening, with missing or invalid currency blocks
-  the result: its currency cannot be assigned safely. Other valid symbols
+  the result: its currency cannot be assigned safely. One explicit legacy
+  exception preserves published currency-filtered REST behavior: object-shaped
+  availability-account snapshots with BSON missing (not null) symbol dated
+  strictly before 2026-01-01 UTC are excluded, never inferred from current
+  account or church currency. Existing valid pre-2026 symbols count normally.
+  The existing opening/summary aggregates count excluded legacy records
+  separately (before start/in range); these records never contribute or form
+  buckets, details or projection averages. Excluded rows are outside the
+  currency total, so amount validation applies to included rows. The MCP
+  response includes coverage counts and a warning when either is nonzero:
+  identified-currency figures only, not an exact historical balance. REST
+  and PDF use the existing messages fields for the warning; CSV layout and
+  currency-filtered rows remain unchanged. No record or currency is backfilled.
+  This is an explicit historical exception, not a fallback for 2026+ or
+  malformed snapshot symbols. Other valid symbols
   are excluded before aggregation, including any invalid amount in a
   known different symbol. The query retains indexable tenant/status/date
   predicates and checks exact scalars with `$expr` (Mongo equality alone
@@ -96,7 +110,9 @@ validates date range/finite results and projects only:
 
 - requested symbol, start/end UTC and groupBy;
 - summary openingBalance, entries, exits, net, closingBalance;
-- series period as exact ISO UTC, entries, exits, net, runningBalance.
+- series period as exact ISO UTC, entries, exits, net, runningBalance;
+- coverage counts for excluded legacy missing snapshot currencies before start
+  and within the interval, plus explicit partial-coverage warning or null.
 
 No internal record/account/center IDs, names, descriptions, vouchers,
 PII, forecast, internal validity counters or raw database documents. Empty

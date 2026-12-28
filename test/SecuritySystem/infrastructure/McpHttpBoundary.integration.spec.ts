@@ -133,6 +133,7 @@ const financialSummaryTool = "get_financial_summary"
 const financialRecordsTool = "list_financial_records"
 const agendaTool = "list_upcoming_events"
 const cashFlowTool = "get_cash_flow"
+const fullCashFlowCoverage = { excludedLegacyMissingSymbolBeforeStart: 0, excludedLegacyMissingSymbolInRange: 0, warning: null }
 const agendaFrom = "2026-12-28T12:00:00.000Z"
 const agendaArgs = { to: "2026-12-29T12:00:00.000Z", page: 1, perPage: 2 }
 const cashArgs = {
@@ -276,17 +277,19 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
 
   // Explicitly select the product composition or fault-injection fixture.
   // Both reuse the same real local OAuth, Mongo and Bun listener setup.
-  async function startBoundary(mode: "catalog" | "fixture" | "income") {
-    if (testTlsEdge)
+  async function startBoundary(mode: "catalog" | "fixture" | "income", nestedIncome = false) {
+    // Nested paths exercise the boundary with the actual loopback Bun peer,
+    // independently of the fixture's fixed Nginx path allowlist.
+    if (testTlsEdge && !nestedIncome)
       tlsEdge = await McpTlsEdge.prepare("/login", "/consent", edgePort, mode === "income")
     const enabledScopes =
       mode === "catalog" ? [...MCP_READ_OAUTH_SCOPES] : mode === "income" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES] : scopes
     const oauth = {
       mongoUri: uri,
-      issuer,
+      issuer: nestedIncome ? publicOrigin + "/interaction/oauth" : issuer,
       resource,
-      loginPage: publicOrigin + "/login",
-      consentPage: publicOrigin + "/consent",
+      loginPage: publicOrigin + (nestedIncome ? "/interaction/login" : "/login"),
+      consentPage: publicOrigin + (nestedIncome ? "/interaction/consent" : "/consent"),
       scopes: enabledScopes,
       secret: randomBytes(32).toString("hex"),
       operatorUserIds: [userId],
@@ -323,7 +326,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         clientSecret: verifier.clientSecret,
       },
       connectionsPage: publicOrigin + "/connections",
-      ...(mode === "income" ? { incomeConfirmationPage: publicOrigin + "/income-confirmation" } : {}),
+      ...(mode === "income" ? { incomeConfirmationPage: publicOrigin + (nestedIncome ? "/interaction" : "/income-confirmation") } : {}),
       browserOrigins: [browserOrigin],
     }
     const tools =
@@ -535,7 +538,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
   ) {
     const codeVerifier = randomBytes(32).toString("base64url"),
       state = randomUUID()
-    const start = new URL(issuer + "/oauth2/authorize")
+    const start = new URL(config.oauth.issuer + "/oauth2/authorize")
     start.search = new URLSearchParams({
       response_type: "code",
       client_id: clientId,
@@ -551,14 +554,14 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     const login = await redirect(
       await edgeFetch(start, { headers: { accept: "text/html" } })
     )
-    expect(login.href.startsWith(publicOrigin + "/login?")).toBe(true)
+    expect(login.href.startsWith(config.oauth.loginPage + "?")).toBe(true)
     return { login, codeVerifier, state }
   }
   async function logged(
     flow: Awaited<ReturnType<typeof begin>>,
     loginEmail = email
   ) {
-    const response = await json("/oauth/gloria/login", {
+    const response = await json(new URL(config.oauth.issuer).pathname + "/gloria/login", {
       email: loginEmail,
       password,
       oauth_query: flow.login.search.slice(1),
@@ -570,14 +573,14 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         .join("; "),
     })
     const consent = await redirect(response)
-    expect(consent.href.startsWith(publicOrigin + "/consent?")).toBe(true)
+    expect(consent.href.startsWith(config.oauth.consentPage + "?")).toBe(true)
     return { cookie, query: consent.search.slice(1) }
   }
   function exchange(
     fields: Record<string, string>,
     extra?: Record<string, string>
   ) {
-    return request("/oauth/oauth2/token", {
+    return request(new URL(config.oauth.issuer).pathname + "/oauth2/token", {
       method: "POST",
       headers: {
         "content-type": "application/x-www-form-urlencoded",
@@ -594,7 +597,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       flow = await logged(start, loginEmail)
     const target = await redirect(
       await json(
-        "/oauth/oauth2/consent",
+        new URL(config.oauth.issuer).pathname + "/oauth2/consent",
         {
           accept: true,
           scope: new URLSearchParams(flow.query).get("scope")!,
@@ -2213,6 +2216,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
           const report = await cashFlow.execute(query)
           expect(cash.structuredContent).toEqual({
             ...args,
+            coverage: { ...report.coverage, warning: null },
             summary: report.summary,
             series: JSON.parse(JSON.stringify(report.series)),
           })
@@ -2251,6 +2255,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         expect(empty.structuredContent).toEqual({
           ...cashArgs,
           symbol: "UNCONFIGURED",
+          coverage: fullCashFlowCoverage,
           summary: {
             openingBalance: 0,
             entries: 0,
@@ -2533,6 +2538,23 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
           .isError
       ).toBe(true)
       await cashRecords.deleteOne({ financialRecordId: "cash-bad-opening" })
+      // Older eligible rows without a snapshot symbol cannot be attributed to
+      // the requested currency. Keep the identified-currency result honest.
+      const historical = financialRow("legacy-unidentified", financeOtherChurch, "2025-12-31T23:59:59.999Z", 555, "R$")
+      const { symbol: _symbol, ...snapshot } = historical.availabilityAccount
+      await cashRecords.insertOne({ ...historical, availabilityAccount: snapshot })
+      const partial = await otherSdk.callTool({ name: cashFlowTool, arguments: cashArgs })
+      expect(partial.isError).not.toBe(true)
+      expect(partial.structuredContent).toMatchObject({
+        coverage: {
+          excludedLegacyMissingSymbolBeforeStart: 1,
+          excludedLegacyMissingSymbolInRange: 0,
+          warning: expect.stringContaining("not an exact historical balance"),
+        },
+        summary: { openingBalance: 0, entries: 77, exits: 0, net: 77, closingBalance: 77 },
+      })
+      expect(partial.content).toEqual([{ type: "text", text: JSON.stringify(partial.structuredContent) }])
+      await cashRecords.deleteOne({ financialRecordId: "legacy-unidentified" })
       expect(
         (await otherSdk.callTool({ name: cashFlowTool, arguments: cashArgs }))
           .isError
@@ -3061,6 +3083,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
               },
               [cashFlowTool]: {
                 ...cashArgs,
+                coverage: fullCashFlowCoverage,
                 summary: {
                   openingBalance: 50,
                   entries: 920,
@@ -3303,6 +3326,30 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     )
     return { date, permission, concept }
   }
+
+  it("resolves registered nested OAuth endpoints before blocking unknown income descendants", async () => {
+    await startBoundary("income", true)
+    await seedIncomeFixture()
+    const scopes = MCP_INCOME_OAUTH_SCOPES
+    const authorization = await begin(scopes)
+    expect((await request(authorization.login.pathname + authorization.login.search)).status).toBe(200)
+    const flow = await logged(authorization)
+    expect((await request("/interaction/consent?" + flow.query, { headers: flow.cookie })).status).toBe(200)
+    const target = await redirect(await json("/interaction/oauth/oauth2/consent", {
+      accept: true, scope: scopes.join(" "), oauth_query: flow.query,
+    }, flow.cookie))
+    expect(target.searchParams.get("state")).toBe(authorization.state)
+    const response = await exchange({
+      grant_type: "authorization_code", code: target.searchParams.get("code")!,
+      redirect_uri: redirectUri, code_verifier: authorization.codeVerifier,
+    })
+    expect(response.status).toBe(200)
+    const token = (await response.json()) as { access_token: string }
+    expect(Boolean(token.access_token)).toBe(true)
+    for (const path of ["/interaction/unknown", "/interaction/oauth/oauth2/register", "/interaction/oauth/oauth2/introspect"]) {
+      expect((await request(path)).status).toBe(404)
+    }
+  }, 20000)
 
   it("confirms or cancels income only through the first-party session and atomically commits the exact ledger receipt", async () => {
     await startBoundary("income")
@@ -4301,6 +4348,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
             )
             expect(results.get(cashFlowTool)).toEqual({
               ...cashArgs,
+              coverage: fullCashFlowCoverage,
               summary: isOther
                 ? {
                     openingBalance: 0,

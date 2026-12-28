@@ -16,6 +16,12 @@ const buildMessages = (
 ): string[] => {
   const messagesCatalog = getCashFlowReportCatalog(lang).messages
   const messages: string[] = []
+  if (
+    report.coverage.excludedLegacyMissingSymbolBeforeStart ||
+    report.coverage.excludedLegacyMissingSymbolInRange
+  ) {
+    messages.push(messagesCatalog.legacyCurrencyExcluded)
+  }
 
   if (report.series.length === 0) {
     messages.push(messagesCatalog.noData)

@@ -154,6 +154,7 @@ describe("Cash flow HTTP contract", () => {
     const controller = new CashFlowController()
     const repo = CashFlowMongoRepository.getInstance()
     const report: CashFlowReportResult = {
+      coverage: { excludedLegacyMissingSymbolBeforeStart: 1, excludedLegacyMissingSymbolInRange: 0 },
       summary: {
         openingBalance: 0,
         entries: 0,
@@ -191,6 +192,7 @@ describe("Cash flow HTTP contract", () => {
         expect(reportOut.send.mock.calls[0]?.[0]).toMatchObject({
           filters: { symbol: "R$" },
           summary: report.summary,
+          messages: expect.arrayContaining([expect.stringContaining("2026")]),
         })
         const detailsOut = response()
         await controller.details(input, auth(), detailsOut.server)

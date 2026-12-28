@@ -528,12 +528,13 @@ export class McpHttpBoundary {
     if (path === managementPath) return "connections-page"
     if (path === managementPath + "/login") return "connections-login"
     if (path === managementPath + "/disconnect") return "connections-disconnect"
-    if (this.#config.incomeConfirmationPage) {
-      const incomePath = new URL(this.#config.incomeConfirmationPage).pathname
+    const incomePath = this.#config.incomeConfirmationPage
+      ? new URL(this.#config.incomeConfirmationPage).pathname
+      : undefined
+    if (incomePath) {
       if (path === incomePath) return "income-page"
       if (path === incomePath + "/confirm") return "income-confirm"
       if (path === incomePath + "/cancel") return "income-cancel"
-      if (path.startsWith(incomePath + "/")) return "blocked"
     }
     if (path === new URL(this.#config.oauth.loginPage).pathname)
       return "login-page"
@@ -551,7 +552,8 @@ export class McpHttpBoundary {
     if (path === this.#issuer.pathname + "/oauth2/token") return "token"
     if (
       path === this.#issuer.pathname ||
-      path.startsWith(this.#issuer.pathname + "/")
+      path.startsWith(this.#issuer.pathname + "/") ||
+      (incomePath && path.startsWith(incomePath + "/"))
     )
       return "blocked"
   }

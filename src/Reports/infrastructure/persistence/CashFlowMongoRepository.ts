@@ -45,6 +45,22 @@ const validSymbol = {
   ],
 }
 
+// Historical compatibility with published currency-filtered cash flow:
+// only missing snapshot symbols before 2026 are excluded, never inferred.
+const legacyMissingSymbol = {
+  $and: [
+    { $lt: ["$date", new Date("2026-01-01T00:00:00.000Z")] },
+    { $eq: [{ $type: "$availabilityAccount" }, "object"] },
+    { $eq: [{ $type: "$availabilityAccount.symbol" }, "missing"] },
+  ],
+}
+const excludedLegacyMissingSymbols = {
+  $sum: { $cond: [legacyMissingSymbol, 1, 0] },
+}
+const omitLegacyMissingSymbols = {
+  $match: { $expr: { $not: [legacyMissingSymbol] } },
+}
+
 // Domain amounts are JS numbers; safe legacy longs round-trip without loss.
 const validAmount = {
   $switch: {
@@ -213,6 +229,7 @@ export class CashFlowMongoRepository
       .aggregate<{
         openingBalance: number
         invalidAmounts: number
+        excludedLegacyMissingSymbols: number
       }>(this.buildOpeningBalancePipeline(filters))
       .toArray()
 
@@ -227,6 +244,7 @@ export class CashFlowMongoRepository
         exits: number
         net: number
         invalidAmounts: number
+        excludedLegacyMissingSymbols: number
       }>(this.buildCashFlowSummaryPipeline(filters))
       .toArray()
 
@@ -277,6 +295,12 @@ export class CashFlowMongoRepository
       summary,
       series,
       projection,
+      coverage: {
+        excludedLegacyMissingSymbolBeforeStart:
+          openingRow?.excludedLegacyMissingSymbols ?? 0,
+        excludedLegacyMissingSymbolInRange:
+          summaryRow?.excludedLegacyMissingSymbols ?? 0,
+      },
     }
   }
 
@@ -458,6 +482,7 @@ export class CashFlowMongoRepository
         $group: {
           _id: null,
           invalidAmounts,
+          excludedLegacyMissingSymbols,
           entries: {
             $sum: {
               $cond: [{ $in: ["$type", ENTRY_TYPES] }, "$amount", 0],
@@ -474,6 +499,7 @@ export class CashFlowMongoRepository
         $project: {
           _id: 0,
           invalidAmounts: 1,
+          excludedLegacyMissingSymbols: 1,
           entries: { $round: ["$entries", 2] },
           exits: { $round: ["$exits", 2] },
           net: {
@@ -497,6 +523,7 @@ export class CashFlowMongoRepository
           bucketEndDate
         ),
       },
+      omitLegacyMissingSymbols,
       this.checkedAmount(filters),
       {
         $project: {
@@ -560,6 +587,7 @@ export class CashFlowMongoRepository
         $group: {
           _id: null,
           invalidAmounts,
+          excludedLegacyMissingSymbols,
           openingBalance: { $sum: "$signedAmount" },
         },
       },
@@ -567,6 +595,7 @@ export class CashFlowMongoRepository
         $project: {
           _id: 0,
           invalidAmounts: 1,
+          excludedLegacyMissingSymbols: 1,
           openingBalance: { $round: ["$openingBalance", 2] },
         },
       },
@@ -587,6 +616,7 @@ export class CashFlowMongoRepository
           filters.endDate
         ),
       },
+      omitLegacyMissingSymbols,
       this.checkedAmount(filters),
       {
         $addFields: {
@@ -701,6 +731,7 @@ export class CashFlowMongoRepository
       {
         $match: this.buildMatchWithDateRange(filters, startDate, endDate),
       },
+      omitLegacyMissingSymbols,
       this.checkedAmount(filters),
       {
         $group: {
@@ -740,26 +771,33 @@ export class CashFlowMongoRepository
     ]
   }
 
-  // Keep corrupt eligible rows in each aggregate. A null checked amount is
-  // counted and rejects the entire report, instead of disappearing in $sum.
+  // Keep corrupt eligible rows in each aggregate. Null checked amounts
+  // reject the report; excluded legacy rows contribute zero only in the
+  // opening/summary aggregates so their omission can be counted.
   private checkedAmount(filters: CashFlowNormalizedFilters): Document {
     return {
       $set: {
         amount: {
           $cond: [
+            legacyMissingSymbol,
+            0,
             {
-              $and: [
+              $cond: [
                 {
-                  $eq: [
-                    "$availabilityAccount.symbol",
-                    { $literal: filters.symbol },
+                  $and: [
+                    {
+                      $eq: [
+                        "$availabilityAccount.symbol",
+                        { $literal: filters.symbol },
+                      ],
+                    },
+                    validAmount,
                   ],
                 },
-                validAmount,
+                "$amount",
+                null,
               ],
             },
-            "$amount",
-            null,
           ],
         },
       },
