@@ -36,13 +36,17 @@ export type McpGrantPrimitives = McpGrantReference & {
   updatedAt: Date
 }
 
-function hasValidMcpScopes(scopes: readonly string[]): boolean {
+function hasValidMcpScopes(scopes: unknown): scopes is string[] {
   // OAuth scope-token (RFC 6749 §3.3): no whitespace, quotes or backslashes.
   return (
+    Array.isArray(scopes) &&
     scopes.length > 0 &&
     new Set(scopes).size === scopes.length &&
     scopes.every(
-      (scope) => scope.length > 0 && !/[^\x21\x23-\x5B\x5D-\x7E]/.test(scope)
+      (scope) =>
+        typeof scope === "string" &&
+        scope.length > 0 &&
+        !/[^\x21\x23-\x5B\x5D-\x7E]/.test(scope)
     )
   )
 }
@@ -87,6 +91,10 @@ export class McpGrant extends AggregateRoot {
   }
 
   static fromPrimitives(data: McpGrantPrimitives): McpGrant {
+    // Persisted scope strings/arrays are authority, never normalize a
+    // malformed document (e.g. spread a string into individual characters).
+    if (!hasValidMcpScopes(data.scopes))
+      throw new McpAuthorizationError("MCP_INVALID_GRANT_INPUT")
     const grant = new McpGrant()
     grant.grantId = data.grantId
     grant.userId = data.userId

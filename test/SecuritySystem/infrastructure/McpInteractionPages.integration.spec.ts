@@ -907,31 +907,33 @@ suite("Real same-origin OAuth interaction pages", () => {
           expect((await f.get(new URL(url.href + q))).status).toBe(400)
       }, false)
       const input = { email, password }
-      expect(
-        (await f.managementPost("login", input, undefined, null)).status
-      ).toBe(403)
-      expect(
-        (
-          await f.managementPost(
-            "login",
-            input,
-            undefined,
-            "https://evil.example"
-          )
-        ).status
-      ).toBe(403)
-      expect(
-        (
-          await f.managementPost("login", {
-            ...input,
-            oauth_query: "not-allowed",
-          })
-        ).status
-      ).toBe(400)
-      expect(
-        (await f.managementPost("login", { ...input, email: " " + email }))
-          .status
-      ).toBe(400)
+      await f.readOnlyPreview(async () => {
+        expect(
+          (await f.managementPost("login", input, undefined, null)).status
+        ).toBe(403)
+        expect(
+          (
+            await f.managementPost(
+              "login",
+              input,
+              undefined,
+              "https://evil.example"
+            )
+          ).status
+        ).toBe(403)
+        expect(
+          (
+            await f.managementPost("login", {
+              ...input,
+              oauth_query: "not-allowed",
+            })
+          ).status
+        ).toBe(400)
+        expect(
+          (await f.managementPost("login", { ...input, email: " " + email }))
+            .status
+        ).toBe(400)
+      }, false)
       const logged = await f.managementPost("login", input)
       expect(logged.status).toBe(204)
       expect(logged.headers.get("location")).toBeNull()
@@ -1013,6 +1015,26 @@ suite("Real same-origin OAuth interaction pages", () => {
         expect(others).not.toContain(current.grantId)
         expect(others).not.toContain(previous.grantId)
       })
+      // A tenant change during the actual owner query must discard the
+      // entire page, never classify previous grants as current.
+      const grantRepository = McpGrantMongoRepository.getInstance()
+      const many = grantRepository.many.bind(grantRepository)
+      const identityRace = spyOn(
+        grantRepository,
+        "many"
+      ).mockImplementationOnce(async (filter, options) => {
+        const rows = await many(filter, options)
+        await users.updateOne({ userId }, { $set: { churchId: otherChurch } })
+        return rows
+      })
+      try {
+        const response = await f.get(url, cookie)
+        expect(response.status).toBe(503)
+        expect(await response.text()).not.toContain("data-grant-id=")
+      } finally {
+        identityRace.mockRestore()
+        await users.updateOne({ userId }, { $set: { churchId } })
+      }
       const failure = spyOn(
         UserMongoRepository.getInstance(),
         "one"
@@ -1050,6 +1072,14 @@ suite("Real same-origin OAuth interaction pages", () => {
       expect(
         (await revoke(current.grantId, cookie, "https://evil.example")).status
       ).toBe(403)
+      expect(
+        (
+          await f.managementPost("disconnect", {
+            grantId: current.grantId,
+            confirm: true,
+          })
+        ).status
+      ).toBe(401)
       expect((await revoke(current.grantId, foreign.cookie)).status).toBe(404)
       expect((await revoke(randomUUID())).status).toBe(404)
       expect((await grants.findOne({ grantId: current.grantId }))?.status).toBe(
@@ -1163,6 +1193,31 @@ suite("Real same-origin OAuth interaction pages", () => {
       const cookie = cookies(logged),
         expected = own.map((g) => g.grantId).sort(),
         received: string[] = []
+      await f.readOnlyPreview(async () => {
+        const headers = new Headers(cookie)
+        headers.set("Origin", f.origin)
+        headers.set("Content-Type", "application/json")
+        for (const action of ["login", "disconnect"]) {
+          const response = await f.localFetch(
+            f.config.connectionsPage +
+              "/" +
+              action +
+              "?returnTo=https://untrusted.example",
+            {
+              method: "POST",
+              headers,
+              body: JSON.stringify(
+                action === "login"
+                  ? { email, password }
+                  : { grantId: expected[0], confirm: true }
+              ),
+            }
+          )
+          expect(response.status).toBe(400)
+          expect(response.headers.get("location")).toBeNull()
+        }
+      }, false)
+
       let url = new URL(f.config.connectionsPage)
       await f.readOnlyPreview(async () => {
         for (const size of [20, 20, 5]) {
@@ -1203,6 +1258,69 @@ suite("Real same-origin OAuth interaction pages", () => {
       )
       expect(result.status).toBe(503)
       expect(await result.text()).not.toContain("data-grant-id=")
+      await collection.deleteOne({ grantId: "not-a-canonical-grant" })
+      // Source hydration must reject actual stored strings/invalid arrays;
+      // never normalize "abc" into ["a","b","c"], even for revoke.
+      const lastId = "ffffffff-ffff-4fff-bfff-ffffffffffff"
+      const lastPage = new URL(
+        f.config.connectionsPage + "?after=" + expected.at(-1)
+      )
+      for (const scopes of [
+        "abc",
+        [contextScope, 5],
+        [contextScope, contextScope],
+      ]) {
+        await collection.insertOne({
+          ...prepare(userId, "corrupt-scopes"),
+          grantId: lastId,
+          scopes,
+        })
+        const corrupt = await f.get(lastPage, cookie)
+        expect(corrupt.status).toBe(503)
+        expect(await corrupt.text()).not.toContain("data-grant-id=")
+        expect(
+          (
+            await f.managementPost(
+              "disconnect",
+              { grantId: lastId, confirm: true },
+              cookie
+            )
+          ).status
+        ).toBe(503)
+        expect((await collection.findOne({ grantId: lastId }))?.status).toBe(
+          "ACTIVE"
+        )
+        await collection.deleteOne({ grantId: lastId })
+      }
+      const obsolete = McpGrant.create(
+        { userId, churchId, clientId: "old-registered-scope" },
+        ["legacy:read"]
+      )
+      obsolete.activate(["legacy:read"])
+      await collection.insertOne({
+        ...obsolete.toPrimitives(),
+        grantId: lastId,
+      })
+      const validOld = await f.get(lastPage, cookie)
+      expect(validOld.status).toBe(200)
+      const oldHtml = await validOld.text()
+      expect(oldHtml).toContain(lastId)
+      expect(oldHtml).toContain(
+        "Permisos guardados no disponibles para mostrar"
+      )
+      expect(oldHtml).not.toContain("legacy:read")
+      expect(
+        (
+          await f.managementPost(
+            "disconnect",
+            { grantId: lastId, confirm: true },
+            cookie
+          )
+        ).status
+      ).toBe(204)
+      expect((await collection.findOne({ grantId: lastId }))?.status).toBe(
+        "REVOKED"
+      )
     } finally {
       await f.close()
     }

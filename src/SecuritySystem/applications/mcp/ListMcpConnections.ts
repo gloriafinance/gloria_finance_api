@@ -66,12 +66,6 @@ export class ListMcpConnections {
         throw new Error("Invalid persisted MCP connection")
       previous = data.grantId
       const currentChurch = before !== null && before.churchId === data.churchId
-      if (
-        currentChurch &&
-        (!data.scopes.every((scope) => typeof scope === "string") ||
-          !grant.hasScopes(data.scopes))
-      )
-        throw new Error("Invalid persisted connection permissions")
       return {
         grantId: data.grantId,
         clientId: data.clientId,

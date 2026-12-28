@@ -23,7 +23,13 @@ OAuth, /mcp o metadata. De esa URL se derivan únicamente GET exacto, POST
   máximas por página. No conteo global, offset, tenant/user/client elegido
   por navegador ni consulta paralela. Se comprueba cada resultado exacto
   incluido lookahead; fila corrupta leída aborta página, no se promete
-  auditoría de filas fuera de ella. Keyset informativo sin snapshot;
+  auditoría de filas fuera de ella. La hidratación de `McpGrant` verifica
+  array de scopes RFC exactos, strings únicos no vacíos, antes de copiar;
+  no transforma un string persistido en caracteres. Un grant corrupto
+  impide su lectura y revocación por esta API (fallo cerrado, requiere
+  reparación verificada de persistencia); un scope válido históricamente
+  que no esté en catálogo sigue siendo revocable y se indica explícitamente
+  que no puede mostrarse. Keyset informativo sin snapshot;
   generación inmutable única, siguiente cursor sobre última fila de la
   página, enlaces primero/siguiente. No se trunca el conjunto global.
 - Se resuelve identidad ERP vigente antes/después de la lectura; solo
