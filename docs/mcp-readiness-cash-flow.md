@@ -111,7 +111,7 @@ Synthetic MongoDB 7.0.26 single-member replica set, Bun 1.5.0,
 Criteria 2.3.0, no production credentials or data. Command monitoring of
 the real repository confirms **three** historical aggregates. With
 2,000 unrelated-tenant records plus 17 fixture records, the actual
-opening/resume/series explain plans use the existing
+opening/summary/series explain plans use the existing
 `{churchId: 1, status: 1, date: 1}` index: opening 3 documents / 7 keys,
 summary and series 7 documents / 10 keys each. These measurements
 demonstrate isolation, not production scale or snapshot guarantees.
@@ -122,3 +122,10 @@ empty requested currency, projection regression, invalid BSON amounts and
 non-finite sums, invalid/unassigned currency in opening and period,
 safe valid number representations, malformed request and REST tenant
 selection for the three existing endpoints.
+
+The HTTP contract fixture runs in a separate Bun test process, as the
+existing HTML adapter's APP_DIR import needs an application-entry mock.
+The wrapper prevents that mock from influencing unrelated full-suite
+controller/bootstrap tests. Run the fixture directly for its detailed
+assertion count:
+`bun test test/Reports/infrastructure/http/CashFlowContract.fixture.ts`.
