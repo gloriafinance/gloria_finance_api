@@ -40,7 +40,10 @@ const email = "fresh@example.test"
 const password = "synthetic-test-password"
 const roleId = "role-synthetic"
 const permissionId = "permission-synthetic"
-const requirement = { scope: "context:read", permission: "synthetic:read" }
+const requirement = {
+  scope: "context:read",
+  permissionsAnyOf: ["synthetic:read"] as const,
+}
 const cacheKey = `auth:${churchId}:${userId}:perms`
 const redirectUri = "https://host.example.test/callback"
 
@@ -354,7 +357,10 @@ suite("MCP security composition on real MongoDB replica set", () => {
     actual.on("commandStarted", record)
     try {
       const cache = CacheProviderService.getInstance()
-      const cached = { roles: [roleId], permissions: [requirement.permission] }
+      const cached = {
+        roles: [roleId],
+        permissions: [requirement.permissionsAnyOf[0]],
+      }
       await cache.set(cacheKey, cached, 300)
       expect(await security.authorizeTool(verified!, requirement)).toEqual({
         userId,

@@ -61,7 +61,10 @@ const roleId = "role-synthetic-boundary",
   secondTool = "get_synthetic_second",
   forbiddenTool = "get_synthetic_forbidden"
 const scopes = ["context:read", "other:read", "offline_access"]
-const requirement = { scope: "context:read", permission: "synthetic:read" }
+const requirement = {
+  scope: "context:read",
+  permissionsAnyOf: ["synthetic:read"] as const,
+}
 const modern = "2026-07-28",
   legacy = "2025-11-25"
 
@@ -253,7 +256,10 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       name: otherTool,
       description: "Synthetic other scope",
       inputSchema: z.strictObject({}),
-      requirement: { scope: "other:read", permission: "synthetic:read" },
+      requirement: {
+        scope: "other:read",
+        permissionsAnyOf: ["synthetic:read"] as const,
+      },
       execute: async () => {
         executions++
         return { content: [{ type: "text", text: "synthetic" }] }
@@ -273,7 +279,10 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       name: forbiddenTool,
       description: "Synthetic forbidden",
       inputSchema: z.strictObject({}),
-      requirement: { scope: requirement.scope, permission: "synthetic:write" },
+      requirement: {
+        scope: requirement.scope,
+        permissionsAnyOf: ["synthetic:write"] as const,
+      },
       execute: async () => {
         executions++
         return { content: [{ type: "text", text: "must not execute" }] }

@@ -121,6 +121,11 @@ export class McpSecurity {
       this.#toolAuthorization.catalog(token, requirements)
     )
   }
+  // Business reads must use the same verified ERP client as authorization.
+  // A replaced/closed client discards the result before it reaches the SDK.
+  runAuthorizedTool<T>(work: () => Promise<T>): Promise<T> {
+    return this.current(work)
+  }
   disconnect(headers: Headers, grantId: string) {
     return this.current(() => this.#provider.disconnect(headers, grantId))
   }

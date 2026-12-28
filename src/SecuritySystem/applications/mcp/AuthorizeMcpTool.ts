@@ -10,8 +10,46 @@ export type VerifiedMcpToken = McpGrantReference & { scopes: string[] }
 
 // Defined by the server's tool registration, never by MCP arguments.
 export type McpToolRequirement = {
-  scope: string
-  permission: string
+  readonly scope: string
+  readonly permissionsAnyOf: readonly [string, ...string[]]
+}
+
+function isExactRequirementCode(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^[\x21-\x7e]+$/.test(value) &&
+    !/[*?]/.test(value)
+  )
+}
+
+// Registration is an owned boundary: reject malformed policies and take a
+// defensive immutable copy, including the OR list. No wildcard inference.
+export function defineMcpToolRequirement(
+  input: McpToolRequirement
+): McpToolRequirement {
+  if (
+    !input ||
+    Object.keys(input).length !== 2 ||
+    !Object.hasOwn(input, "scope") ||
+    !Object.hasOwn(input, "permissionsAnyOf") ||
+    !isExactRequirementCode(input.scope) ||
+    input.scope === "offline_access" ||
+    !Array.isArray(input.permissionsAnyOf)
+  ) {
+    throw new Error("Invalid MCP tool requirement")
+  }
+  const [first, ...rest] = input.permissionsAnyOf
+  const permissions = [first, ...rest]
+  if (
+    !permissions.every(isExactRequirementCode) ||
+    new Set(permissions).size !== permissions.length
+  ) {
+    throw new Error("Invalid MCP tool requirement")
+  }
+  return Object.freeze({
+    scope: input.scope,
+    permissionsAnyOf: Object.freeze([first, ...rest] as const),
+  })
 }
 
 export type McpToolDecision = "allowed" | "scope" | "permission"
@@ -75,7 +113,9 @@ export class AuthorizeMcpTool {
     const decisions = requirements.map((requirement): McpToolDecision =>
       !token.scopes.includes(requirement.scope)
         ? "scope"
-        : permissions.includes(requirement.permission)
+        : requirement.permissionsAnyOf.some((permission) =>
+              permissions.includes(permission)
+            )
           ? "allowed"
           : "permission"
     )

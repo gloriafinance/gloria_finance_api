@@ -27,7 +27,7 @@ const binding = {
 }
 const scope = "context:read"
 const otherScope = "other:read"
-const requirement = { scope, permission: "context:read" }
+const requirement = { scope, permissionsAnyOf: ["context:read"] as const }
 
 class MemoryGrants implements IMcpGrantRepository {
   readonly records = new Map<string, McpGrantPrimitives>()
@@ -98,7 +98,7 @@ function fixture() {
   const identity = new ResolveMcpIdentity(users, churches)
   const rbac = {
     resolveAuthorizationFresh: mock(async () => ({
-      permissions: [requirement.permission],
+      permissions: [requirement.permissionsAnyOf[0]],
       roles: ["role"],
     })),
   }
@@ -383,7 +383,7 @@ describe("MCP grant and trusted authorization", () => {
     ).rejects.toMatchObject({ name: "MCP_PERMISSION_DENIED" })
     f.rbac.resolveAuthorizationFresh.mockImplementationOnce(async () => {
       await f.revoke.execute(active)
-      return { permissions: [requirement.permission], roles: ["role"] }
+      return { permissions: [requirement.permissionsAnyOf[0]], roles: ["role"] }
     })
     await expect(
       f.authorize.execute(active, requirement)
@@ -442,7 +442,7 @@ describe("MCP grant and trusted authorization", () => {
     expect(
       (await service.resolveAuthorization(binding.churchId, binding.userId))
         .permissions
-    ).toEqual([requirement.permission])
+    ).toEqual([requirement.permissionsAnyOf[0]])
     expect(cache.get).toHaveBeenCalledTimes(1)
     expect(cache.set).toHaveBeenCalledTimes(1)
     expect(await authorize.execute(active, requirement)).toEqual({
@@ -459,6 +459,6 @@ describe("MCP grant and trusted authorization", () => {
     expect(
       (await service.resolveAuthorization(binding.churchId, binding.userId))
         .permissions
-    ).toEqual([requirement.permission])
+    ).toEqual([requirement.permissionsAnyOf[0]])
   })
 })

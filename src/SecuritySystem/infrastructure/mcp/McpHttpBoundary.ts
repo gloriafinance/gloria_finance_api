@@ -335,6 +335,7 @@ export class McpHttpBoundary {
             server,
             authInfo,
             (auth, requirement) => this.reauthorize(auth, requirement),
+            (work) => this.#security.runAuthorizedTool(work),
             (outcome) =>
               mcpHttpAudit.tool({
                 mcpRequestId: authorization.mcpRequestId,
