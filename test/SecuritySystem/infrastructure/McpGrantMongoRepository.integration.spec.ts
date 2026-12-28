@@ -180,6 +180,62 @@ suite("MCP grant persistence on an isolated MongoDB replica set", () => {
     ).rejects.toMatchObject({ name: "MCP_GRANT_CONFLICT" })
   })
 
+  it("acknowledges a revoke no-op only after confirming the exact durable revoked generation", async () => {
+    const original = McpGrant.create(binding, scopes)
+    await repo.provision(original)
+    const record = original.toPrimitives()
+    original.revoke()
+    await repo.revoke(original)
+
+    const reads: CommandStartedEvent[] = []
+    const capture = (event: CommandStartedEvent) => {
+      if (
+        event.commandName === "find" &&
+        event.command.find === McpGrant.collectionName()
+      ) {
+        reads.push(event)
+      }
+    }
+    client.on("commandStarted", capture)
+    try {
+      await repo.revoke(original)
+    } finally {
+      client.off("commandStarted", capture)
+    }
+    expect(reads).toHaveLength(1)
+    expect(reads[0]?.command.filter).toEqual({ grantId: record.grantId })
+    expect(reads[0]?.command.readConcern).toEqual({ level: "linearizable" })
+
+    const missing = McpGrant.create(binding, scopes)
+    missing.revoke()
+    await expect(repo.revoke(missing)).rejects.toMatchObject({
+      name: "MCP_INVALID_GRANT",
+    })
+    const wrongBinding = McpGrant.fromPrimitives({
+      ...original.toPrimitives(),
+      clientId: "other-client",
+    })
+    await expect(repo.revoke(wrongBinding)).rejects.toMatchObject({
+      name: "MCP_INVALID_GRANT",
+    })
+
+    // An unexpected stored state must not be acknowledged as revocation.
+    // Insert directly to exercise the persistence invariant independently.
+    const corrupted = McpGrant.create({ ...binding, clientId: "other" }, scopes)
+    await repo.provision(corrupted)
+    const corruptedRecord = corrupted.toPrimitives()
+    await db
+      .collection(McpGrant.collectionName())
+      .updateOne(
+        { grantId: corruptedRecord.grantId },
+        { $set: { status: "UNKNOWN" } }
+      )
+    corrupted.revoke()
+    await expect(repo.revoke(corrupted)).rejects.toMatchObject({
+      name: "MCP_GRANT_INVALID_STATE",
+    })
+  })
+
   it("revocation wins eventual state in a revoke-vs-activate race, and stale CAS never revives it", async () => {
     const pending = McpGrant.create(binding, scopes)
     await repo.provision(pending)

@@ -88,7 +88,7 @@ export class McpGrantMongoRepository
       throw new McpAuthorizationError("MCP_GRANT_INVALID_STATE")
     }
     const collection = await this.collection<McpGrantPrimitives>()
-    await collection.updateOne(
+    const result = await collection.updateOne(
       {
         grantId,
         userId,
@@ -99,6 +99,21 @@ export class McpGrantMongoRepository
       { $set: { status, updatedAt } },
       GRANT_WRITE_OPTIONS
     )
+    if (result.modifiedCount === 0) {
+      // A competing revoke may have changed the local primary but not yet
+      // reached majority. Confirm the exact generation durably before
+      // acknowledging an idempotent no-op.
+      const current = await this.findByGrantId(grantId)
+      if (
+        !current ||
+        !current.matches({ grantId, userId, churchId, clientId })
+      ) {
+        throw new McpAuthorizationError("MCP_INVALID_GRANT")
+      }
+      if (!current.isRevoked()) {
+        throw new McpAuthorizationError("MCP_GRANT_INVALID_STATE")
+      }
+    }
   }
 
   protected async ensureIndexes(collection: Collection): Promise<void> {

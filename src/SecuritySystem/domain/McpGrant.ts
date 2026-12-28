@@ -102,6 +102,10 @@ export class McpGrant extends AggregateRoot {
     return this.status === McpGrantStatus.ACTIVE
   }
 
+  isRevoked(): boolean {
+    return this.status === McpGrantStatus.REVOKED
+  }
+
   hasScopes(scopes: readonly string[]): boolean {
     return (
       hasValidMcpScopes(scopes) &&
