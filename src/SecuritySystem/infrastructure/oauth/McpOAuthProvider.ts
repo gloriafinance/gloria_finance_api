@@ -130,6 +130,7 @@ function createProvider(
     disableJwtPlugin: true,
     scopes: config.scopes,
     grantTypes: ["authorization_code", "refresh_token"],
+    resourceSeedMode: "merge",
     resources: [
       {
         identifier: config.resource,
