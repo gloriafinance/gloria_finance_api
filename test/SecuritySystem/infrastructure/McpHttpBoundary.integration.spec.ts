@@ -637,6 +637,14 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
   for (const version of [legacy, modern]) {
     it(`lists/calls the real church context on ${version}, isolates two tenants and denies revoked RBAC`, async () => {
       await grantContextPermission()
+      await storePermissions([
+        MCP_READ_TOOL_POLICIES.balances.permissionsAnyOf[0],
+      ])
+      await RolePermissionMongoRepository.getInstance().replacePermissions(
+        churchId,
+        roleId,
+        [contextPermission, MCP_READ_TOOL_POLICIES.balances.permissionsAnyOf[0]]
+      )
       const otherChurchId = "church-context-other",
         otherUserId = "urn:user:context-other",
         otherEmail = "context-other@example.invalid"
@@ -680,6 +688,16 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       try {
         const list = await sdk.listTools()
         expect(list.tools.map((tool) => tool.name)).toEqual([contextTool])
+        const unconsentedBalance = await mcp(
+          "Bearer " + tokens.access_token,
+          "tools/call",
+          { name: accountBalancesTool, arguments: {} },
+          version
+        )
+        expect(unconsentedBalance.status).toBe(403)
+        expect(unconsentedBalance.headers.get("www-authenticate")).toContain(
+          "insufficient_scope"
+        )
         const tool = list.tools[0]!
         expect(tool.annotations).toMatchObject({
           readOnlyHint: true,
@@ -852,7 +870,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         read.mockRestore()
         await sdk.close()
       }
-    }, 30000)
+    }, 40000)
   }
 
   it("authorizes either exact balance and agenda permission with real consent, never a wildcard or missing scope", async () => {
@@ -877,7 +895,12 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         await RolePermissionMongoRepository.getInstance().replacePermissions(
           churchId,
           roleId,
-          [...permissions, contextPermission]
+          [
+            ...permissions,
+            contextPermission,
+            ...MCP_READ_TOOL_POLICIES.summary.permissionsAnyOf,
+            ...MCP_READ_TOOL_POLICIES.records.permissionsAnyOf,
+          ]
         )
         expect((await sdk.listTools()).tools.map((tool) => tool.name)).toEqual([
           accountBalancesTool,
@@ -889,15 +912,29 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
           ).not.toBe(true)
         }
       }
-      const absentScope = await mcp(
-        "Bearer " + tokens.access_token,
-        "tools/call",
-        { name: contextTool, arguments: {} }
-      )
-      expect(absentScope.status).toBe(403)
-      expect(absentScope.headers.get("www-authenticate")).toContain(
-        "insufficient_scope"
-      )
+      for (const [name, args] of [
+        [contextTool, {}],
+        [financialSummaryTool, { year: 2026, month: 12 }],
+        [
+          financialRecordsTool,
+          {
+            startDate: "2026-12-01",
+            endDate: "2026-12-31",
+            page: 1,
+            perPage: 20,
+          },
+        ],
+      ] as const) {
+        const absentScope = await mcp(
+          "Bearer " + tokens.access_token,
+          "tools/call",
+          { name, arguments: args }
+        )
+        expect(absentScope.status).toBe(403)
+        expect(absentScope.headers.get("www-authenticate")).toContain(
+          "insufficient_scope"
+        )
+      }
       await RolePermissionMongoRepository.getInstance().replacePermissions(
         churchId,
         roleId,
