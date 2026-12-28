@@ -6,6 +6,7 @@ export type TelegramAction = "PURCHASE" | "INCOME" | "EXPENSE"
 export const TELEGRAM_AVAILABLE_ACTIONS: readonly TelegramAction[] = [
   "PURCHASE",
   "EXPENSE",
+  "INCOME",
 ]
 
 export type CatalogStep =

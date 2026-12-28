@@ -102,7 +102,7 @@ describe("Telegram BullMQ job IDs", () => {
       .mockReturnValue({ add, getJob: async () => undefined } as never)
     try {
       await expect(
-        dispatchTelegramRegistration(operation, "es")
+        dispatchTelegramRegistration(operation, "es", () => false)
       ).rejects.toThrow()
       expect(spy).not.toHaveBeenCalled()
       await dispatchTelegramRegistration(operation, "es", () => true)

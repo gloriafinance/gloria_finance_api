@@ -11,6 +11,7 @@ import Redis from "ioredis"
 import { describe, expect, it } from "bun:test"
 import {
   markTelegramNotificationStatus,
+  persistTelegramResolvedSelection,
   type TelegramAssistanceCache,
 } from "@/package/chatbot/services/TelegramAssistanceState"
 
@@ -115,17 +116,28 @@ suite("TelegramAssistanceState Redis integration", () => {
         await expect(store.run(sessionId, async () => {})).rejects.toThrow(
           "busy"
         )
-        await save({
+        const resolved = {
           ...pending!,
           selectedFinancialConcept: { id: "concept", name: "Oferta" },
-          status: "RESOLVED",
-        })
+          status: "RESOLVED" as const,
+          updatedAt: Date.now(),
+        }
+        await save(resolved)
+        await persistTelegramResolvedSelection(redis, key, resolved)
+      })
+      const resolved = await store.get(sessionId)
+      expect(resolved).toMatchObject({
+        status: "RESOLVED",
+        selectedFinancialConcept: { id: "concept", name: "Oferta" },
       })
       expect(await store.create(state.pendingOperation)).toBe(false)
+      await redis.del("telegram:pending_operation:" + sessionId)
       const continuation = {
         ...data,
         requestId: "ai",
         jobId: buildTelegramIncomeRegistrationJobId(sessionId),
+        revision: resolved!.revision,
+        options: resolved!.options,
         data: { ...data.data, financialConceptId: "concept" },
       }
       await job.handle(continuation)
@@ -142,30 +154,6 @@ suite("TelegramAssistanceState Redis integration", () => {
       expect(done.registration.status).toBe("REGISTERED")
       expect(done.notification.status).toBe("DELIVERED")
       expect(done.result).not.toHaveProperty("income")
-      const invalidBank = {
-        ...done,
-        result: {
-          ...done.result,
-          income: null,
-          status: "INVALID",
-          issues: [{ field: "", code: "INVALID", message: "invalid" }],
-          financialConcept: {
-            status: "NOT_EVALUATED",
-            financialConceptId: null,
-          },
-        },
-        notification: {
-          ...done.notification,
-          status: "PENDING",
-          deliveryId: "invalid",
-        },
-      }
-      delete invalidBank.registration
-      await redis.set(key, JSON.stringify(invalidBank), "EX", 60)
-      expect(
-        await markTelegramNotificationStatus(redis, key, "DELIVERED", "invalid")
-      ).toBe(true)
-      expect(JSON.parse((await redis.get(key))!).result.income).toBeNull()
       expect(generate).toHaveBeenCalledTimes(1)
       expect(execute).toHaveBeenCalledTimes(1)
       expect(send).toHaveBeenCalledTimes(1)

@@ -19,7 +19,8 @@ describe("FinancialTools", () => {
     const tools = new FinancialTools(
       {} as never,
       {} as never,
-      { search } as never
+      { search } as never,
+      { all: jest.fn(async () => []) } as never
     )
 
     await expect(
@@ -53,6 +54,7 @@ describe("FinancialTools", () => {
     })
     const accounts = [
       account("bank-ok", AccountType.BANK, { bankId: "bank-1" }),
+      account("bank-provider", AccountType.BANK, { bankId: "bank-2" }),
       account("bank-missing", AccountType.BANK, {}),
       account("bank-empty", AccountType.BANK, { bankId: "" }),
       account("bank-blank", AccountType.BANK, { bankId: "   " }),
@@ -61,12 +63,28 @@ describe("FinancialTools", () => {
       account("bank-no-source", AccountType.BANK, undefined),
       account("cash", AccountType.CASH, undefined),
       account("wallet", AccountType.WALLET, {}),
+      account("wallet-provider", AccountType.WALLET, { bankId: "bank-2" }),
       account("investment", AccountType.INVESTMENT, { bankId: "bank-2" }),
+    ]
+    const banks = [
+      {
+        getBankId: () => "bank-1",
+        getChurchId: () => "church-1",
+        isActive: () => true,
+        isConnectedProvider: () => false,
+      },
+      {
+        getBankId: () => "bank-2",
+        getChurchId: () => "church-1",
+        isActive: () => true,
+        isConnectedProvider: () => true,
+      },
     ]
     const tools = new FinancialTools(
       {} as never,
       { many: jest.fn(async () => accounts) } as never,
-      {} as never
+      {} as never,
+      { all: jest.fn(async () => banks) } as never
     )
 
     await expect(

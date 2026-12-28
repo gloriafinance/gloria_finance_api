@@ -72,11 +72,17 @@ function fixture(type = AccountType.BANK) {
   }
   const store = jest.fn(async () => "voucher-current")
   const deleteFile = jest.fn(async () => undefined)
+  const bank = {
+    getChurchId: () => "church-1",
+    isActive: () => true,
+    isConnectedProvider: () => false,
+  }
   const execute = jest.fn(async () => financialRecord as never)
   const deps: TelegramIncomeRegistrationDependencies = {
     access: { can: jest.fn(async () => true) },
     users: { findByUserId: jest.fn(async () => user as never) },
     accounts: { one: jest.fn(async () => account as never) },
+    banks: { one: jest.fn(async () => bank as never) },
     concepts: { one: jest.fn(async () => concept as never) },
     financialRecords: { one: jest.fn(async () => null) },
     financialMonth: { validate: jest.fn(async () => undefined) },
@@ -161,6 +167,18 @@ describe("Telegram income", () => {
     "whitespace bank": (f) => (f.account.getSource = () => ({ bankId: "   " })),
     "non-string bank": (f) => (f.account.getSource = () => ({ bankId: 42 })),
     "missing bank source": (f) => (f.account.getSource = () => undefined),
+    "automatic provider bank": (f) =>
+      (f.deps.banks.one = jest.fn(async () => ({
+        getChurchId: () => "church-1",
+        isActive: () => true,
+        isConnectedProvider: () => true,
+      })) as never),
+    "foreign bank": (f) =>
+      (f.deps.banks.one = jest.fn(async () => ({
+        getChurchId: () => "other",
+        isActive: () => true,
+        isConnectedProvider: () => false,
+      })) as never),
     "invalid timezone": (f) => (f.input.timezone = "America/SaoPaulo"),
     "blank timezone": (f) => (f.input.timezone = "   "),
     investment: (f) => (f.account.getType = () => AccountType.INVESTMENT),
