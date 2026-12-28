@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
+import { APIError } from "better-auth/api"
+import { interactionPage, interactionErrorPage } from "./McpInteractionPage"
 import {
   McpServer,
   OAuthError,
@@ -66,6 +68,8 @@ const ALLOWED_METHODS: Record<McpEndpoint, readonly string[]> = {
   authorize: ["GET"],
   login: ["POST"],
   consent: ["POST"],
+  "login-page": ["GET"],
+  "consent-page": ["GET"],
   token: ["POST"],
   metadata: ["GET", "HEAD"],
   blocked: [],
@@ -222,7 +226,11 @@ function allowedOrigin(
     throw new McpHttpInputError(400, "invalid_origin")
   return origin
 }
-function decorate(response: Response, origin: string | null): Response {
+function decorate(
+  response: Response,
+  origin: string | null,
+  page = false
+): Response {
   const headers = new Headers(response.headers)
   for (const name of [...headers.keys()])
     if (name.startsWith("access-control-")) headers.delete(name)
@@ -230,7 +238,8 @@ function decorate(response: Response, origin: string | null): Response {
   headers.set("X-Content-Type-Options", "nosniff")
   headers.set("Referrer-Policy", "no-referrer")
   headers.set("X-Frame-Options", "DENY")
-  headers.set("Content-Security-Policy", "default-src 'none'")
+  if (!page || !headers.has("Content-Security-Policy"))
+    headers.set("Content-Security-Policy", "default-src 'none'")
   if (origin) {
     headers.set("Access-Control-Allow-Origin", origin)
     headers.append("Vary", "Origin")
@@ -354,15 +363,25 @@ export class McpHttpBoundary {
     if (!parsed.success) throw new Error("Invalid MCP boundary config")
     const config = parsed.data,
       resource = new URL(config.oauth.resource),
-      issuer = new URL(config.oauth.issuer)
+      issuer = new URL(config.oauth.issuer),
+      loginPage = new URL(config.oauth.loginPage),
+      consentPage = new URL(config.oauth.consentPage)
+    const reservedPage = (path: string) =>
+      path === "/" ||
+      [MCP_HTTP_PATH, issuer.pathname, "/.well-known"].some(
+        (prefix) => path === prefix || path.startsWith(prefix + "/")
+      )
     if (
       resource.pathname !== MCP_HTTP_PATH ||
       issuer.origin !== resource.origin ||
       issuer.pathname === MCP_HTTP_PATH ||
       issuer.pathname.startsWith(MCP_HTTP_PATH + "/") ||
       issuer.pathname.startsWith("/.well-known") ||
-      new URL(config.oauth.loginPage).origin !== issuer.origin ||
-      new URL(config.oauth.consentPage).origin !== issuer.origin
+      loginPage.origin !== issuer.origin ||
+      consentPage.origin !== issuer.origin ||
+      loginPage.pathname === consentPage.pathname ||
+      reservedPage(loginPage.pathname) ||
+      reservedPage(consentPage.pathname)
     )
       throw new Error("Invalid MCP boundary origin/path policy")
     const registry = new McpToolRegistry(tools, config.oauth.scopes)
@@ -411,6 +430,10 @@ export class McpHttpBoundary {
   }
   private endpoint(path: string): McpEndpoint | undefined {
     if (path === MCP_HTTP_PATH) return "mcp"
+    if (path === new URL(this.#config.oauth.loginPage).pathname)
+      return "login-page"
+    if (path === new URL(this.#config.oauth.consentPage).pathname)
+      return "consent-page"
     if (
       path === new URL(this.#metadataUrl).pathname ||
       path === AS_ROOT ||
@@ -562,6 +585,33 @@ export class McpHttpBoundary {
     mcpRequestId: string
   ): Promise<Response> {
     if (endpoint === "blocked") return errorResponse(404, "not_found")
+    if (endpoint === "login-page" || endpoint === "consent-page") {
+      const language = request.headers.get("accept-language")
+      try {
+        const preview = await this.#security.preview(
+          endpoint === "login-page" ? "login" : "consent",
+          new URL(request.url).search.slice(1),
+          request.headers
+        )
+        return interactionPage(
+          preview,
+          language,
+          this.#issuer.pathname,
+          new URL(this.#config.oauth.consentPage).pathname
+        )
+      } catch (error) {
+        const status =
+          error instanceof APIError &&
+          error.statusCode >= 400 &&
+          error.statusCode < 500
+            ? error.statusCode
+            : error instanceof McpAuthorizationError
+              ? 400
+              : 503
+        return interactionErrorPage(language, status)
+      }
+    }
+
     if (endpoint === "metadata") {
       const data =
         new URL(request.url).pathname === new URL(this.#metadataUrl).pathname
@@ -659,11 +709,12 @@ export class McpHttpBoundary {
       )
         response = errorResponse(413, "payload_too_large")
       else {
+        const page = endpoint === "login-page" || endpoint === "consent-page"
         const ui = endpoint === "login" || endpoint === "consent"
         try {
           origin = allowedOrigin(
             request,
-            ui ? [this.#issuer.origin] : this.#origins
+            ui || page ? [this.#issuer.origin] : this.#origins
           )
         } catch {
           if (request.body && !request.bodyUsed)
@@ -712,7 +763,7 @@ export class McpHttpBoundary {
           response = errorResponse(403, "invalid_origin")
         else if (endpoint === "token" && request.headers.has("cookie"))
           response = errorResponse(400, "invalid_request")
-        else if (endpoint !== "authorize" && url.search)
+        else if (endpoint !== "authorize" && !page && url.search)
           response = errorResponse(400, "invalid_request")
         else {
           url.protocol = "https:"
@@ -743,7 +794,11 @@ export class McpHttpBoundary {
       status: response.status,
       durationMs: Date.now() - start,
     })
-    return decorate(response, origin)
+    return decorate(
+      response,
+      origin,
+      endpoint === "login-page" || endpoint === "consent-page"
+    )
   }
   async close(): Promise<void> {
     if (this.#closed) return
