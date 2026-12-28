@@ -15,7 +15,7 @@ export default async (
   const payload = req.body as any
   const logger = Logger("CreateAccountReceivableValidator")
 
-  logger.info(`Validating  ${JSON.stringify(payload)}`)
+  logger.info("Validating account receivable")
 
   if (typeof payload.installments === "string") {
     payload.installments = JSON.parse(payload.installments)
@@ -43,6 +43,10 @@ export default async (
 
   if (payload.type === "CONTRIBUTION") {
     delete rule["installments.*.amount"]
+  }
+
+  if (payload.type === "LOAN") {
+    rule.availabilityAccountId = "required|string"
   }
 
   const v = new Validator(payload, rule)

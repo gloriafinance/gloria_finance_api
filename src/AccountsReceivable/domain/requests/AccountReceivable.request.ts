@@ -1,8 +1,6 @@
 import { AccountReceivableType, DebtorType } from "@/AccountsReceivable/domain"
-import { Church } from "@/Church/domain"
 
 export type AccountReceivableRequest = {
-  church: Church
   debtor: {
     debtorType: DebtorType
     debtorDNI: string
