@@ -412,7 +412,7 @@ describe("MCP grant and trusted authorization", () => {
       },
       invalidateByPrefix: () => {},
     }
-    const service = AuthorizationService.getInstance(
+    const service = new AuthorizationService(
       {
         findByUser: async () => assignment,
         assignRoles: async () => assignment,

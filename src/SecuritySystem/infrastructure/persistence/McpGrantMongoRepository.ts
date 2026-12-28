@@ -8,6 +8,11 @@ import {
 import type { IMcpGrantRepository } from "../../domain/interfaces/McpGrantRepository.interface"
 import { McpAuthorizationError } from "../../domain/exceptions/McpAuthorizationError"
 
+// Keep the grant authority independent of the ERP connection's defaults.
+const GRANT_WRITE_OPTIONS = {
+  writeConcern: { w: "majority", journal: true, wtimeoutMS: 5000 },
+} as const
+
 export class McpGrantMongoRepository
   extends MongoRepository<McpGrant>
   implements IMcpGrantRepository
@@ -32,7 +37,7 @@ export class McpGrantMongoRepository
     }
     const collection = await this.collection<McpGrantPrimitives>()
     try {
-      await collection.insertOne(data)
+      await collection.insertOne(data, GRANT_WRITE_OPTIONS)
     } catch (error) {
       if (error instanceof MongoServerError && error.code === 11000) {
         throw new McpAuthorizationError("MCP_GRANT_CONFLICT")
@@ -43,7 +48,14 @@ export class McpGrantMongoRepository
 
   async findByGrantId(grantId: string): Promise<McpGrant | undefined> {
     const collection = await this.collection<McpGrantPrimitives>()
-    const document = await collection.findOne({ grantId })
+    const document = await collection.findOne(
+      { grantId },
+      {
+        readPreference: "primary",
+        readConcern: { level: "linearizable" },
+        maxTimeMS: 5000,
+      }
+    )
     return document ? McpGrant.fromPrimitives(document) : undefined
   }
 
@@ -63,7 +75,8 @@ export class McpGrantMongoRepository
         status: McpGrantStatus.PENDING,
         scopes: { $all: scopes },
       },
-      { $set: { status, scopes, updatedAt } }
+      { $set: { status, scopes, updatedAt } },
+      GRANT_WRITE_OPTIONS
     )
     return result.modifiedCount === 1
   }
@@ -83,7 +96,8 @@ export class McpGrantMongoRepository
         clientId,
         status: { $in: [McpGrantStatus.PENDING, McpGrantStatus.ACTIVE] },
       },
-      { $set: { status, updatedAt } }
+      { $set: { status, updatedAt } },
+      GRANT_WRITE_OPTIONS
     )
   }
 
@@ -91,13 +105,14 @@ export class McpGrantMongoRepository
     // Same definitions as the formal migration; fail closed if incompatible.
     await collection.createIndex(
       { grantId: 1 },
-      { name: "idx_mcp_grant_id_unique", unique: true }
+      { name: "idx_mcp_grant_id_unique", unique: true, ...GRANT_WRITE_OPTIONS }
     )
     await collection.createIndex(
       { userId: 1, churchId: 1, clientId: 1 },
       {
         name: "idx_mcp_grant_live_binding_unique",
         unique: true,
+        ...GRANT_WRITE_OPTIONS,
         partialFilterExpression: {
           status: { $in: [McpGrantStatus.PENDING, McpGrantStatus.ACTIVE] },
         },

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { MongoClientFactory } from "@abejarano/ts-mongodb-criteria"
-import type { Db } from "mongodb"
+import type { Db, CommandStartedEvent, MongoClient } from "mongodb"
 import {
   McpGrant,
   McpGrantStatus,
@@ -23,6 +23,7 @@ const repo = McpGrantMongoRepository.getInstance()
 
 suite("MCP grant persistence on an isolated MongoDB replica set", () => {
   let db: Db
+  let client: MongoClient
   const previousUri = process.env.MONGO_URI
 
   beforeAll(async () => {
@@ -30,8 +31,12 @@ suite("MCP grant persistence on an isolated MongoDB replica set", () => {
     // the database name supplied in the test URI; create a unique test DB.
     const uri = new URL(testMongoUri!)
     uri.pathname = "/gloria_mcp_grant_test_" + randomUUID().replaceAll("-", "")
+    // Prove grant-specific options override weaker defaults of the ERP URI.
+    uri.searchParams.set("w", "1")
+    uri.searchParams.set("readPreference", "secondaryPreferred")
+    uri.searchParams.set("monitorCommands", "true")
     process.env.MONGO_URI = uri.toString()
-    const client = await MongoClientFactory.createClient()
+    client = await MongoClientFactory.createClient()
     db = client.db()
     const hello = await db.admin().command({ hello: 1 })
     expect(hello.setName).toBeDefined()
@@ -78,6 +83,48 @@ suite("MCP grant persistence on an isolated MongoDB replica set", () => {
     await expect(
       collection.insertOne({ ...grant.toPrimitives(), clientId: "other" })
     ).rejects.toMatchObject({ code: 11000 })
+  })
+
+  it("uses journaled majority writes and primary linearizable lookup with a time bound", async () => {
+    const commands: CommandStartedEvent[] = []
+    const capture = (event: CommandStartedEvent) => {
+      if (["insert", "update", "find"].includes(event.commandName)) {
+        const collection = event.command[event.commandName]
+        if (collection === McpGrant.collectionName()) commands.push(event)
+      }
+    }
+    client.on("commandStarted", capture)
+    try {
+      const grant = McpGrant.create(binding, scopes)
+      await repo.provision(grant)
+      grant.activate([scopes[0]!])
+      expect(await repo.activate(grant)).toBe(true)
+      grant.revoke()
+      await repo.revoke(grant)
+      expect(
+        (await repo.findByGrantId(grant.toPrimitives().grantId))?.toPrimitives()
+          .status
+      ).toBe(McpGrantStatus.REVOKED)
+    } finally {
+      client.off("commandStarted", capture)
+    }
+
+    const writes = commands.filter((event) =>
+      ["insert", "update"].includes(event.commandName)
+    )
+    expect(writes).toHaveLength(3)
+    for (const write of writes) {
+      expect(write.command.writeConcern).toMatchObject({
+        w: "majority",
+        j: true,
+        wtimeout: 5000,
+      })
+    }
+    const read = commands.find((event) => event.commandName === "find")
+    expect(read?.command.readConcern).toEqual({ level: "linearizable" })
+    expect(read?.command.maxTimeMS).toBe(5000)
+    // The driver omits the default primary preference from the wire command.
+    expect(read?.command.$readPreference?.mode ?? "primary").toBe("primary")
   })
 
   it("allows only one concurrent usable generation and independent tenant/client bindings", async () => {

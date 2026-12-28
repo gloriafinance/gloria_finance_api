@@ -15,7 +15,7 @@ export class AuthorizationService {
   private static instance: AuthorizationService
   private readonly logger = Logger(AuthorizationService.name)
 
-  private constructor(
+  constructor(
     private readonly userAssignmentRepository: IUserAssignmentRepository,
     private readonly rolePermissionRepository: IRolePermissionRepository,
     private readonly permissionRepository: IPermissionRepository,
