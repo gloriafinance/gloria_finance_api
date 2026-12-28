@@ -17,7 +17,12 @@ import { McpSecurity } from "@/SecuritySystem/infrastructure/oauth/McpSecurity"
 
 describe("Gloria read catalogue composition", () => {
   it("composes exactly six real immutable registrations and exact OAuth capabilities without IO", () => {
-    const connection = spyOn(MongoClientFactory, "createClient")
+    const connection = spyOn(
+      MongoClientFactory,
+      "createClient"
+    ).mockImplementation(async () => {
+      throw new Error("Unexpected Mongo connection in isolated catalogue test")
+    })
     try {
       const tools = createGloriaMcpReadCatalog()
       expect(tools.map((tool) => [tool.name, tool.requirement])).toEqual([
@@ -48,8 +53,17 @@ describe("Gloria read catalogue composition", () => {
   })
 
   it("refuses any missing tool scope before opening security or connecting to Mongo", async () => {
-    const security = spyOn(McpSecurity, "open")
-    const connection = spyOn(MongoClientFactory, "createClient")
+    const security = spyOn(McpSecurity, "open").mockImplementation(async () => {
+      throw new Error(
+        "Unexpected security initialization in isolated catalogue test"
+      )
+    })
+    const connection = spyOn(
+      MongoClientFactory,
+      "createClient"
+    ).mockImplementation(async () => {
+      throw new Error("Unexpected Mongo connection in isolated catalogue test")
+    })
     const config: McpHttpBoundaryConfig = {
       oauth: {
         mongoUri: "mongodb://127.0.0.1:1/synthetic_catalog_test",

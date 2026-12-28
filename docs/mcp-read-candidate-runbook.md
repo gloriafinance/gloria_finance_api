@@ -98,9 +98,12 @@ lecturas reales de las colecciones ERP de negocio y seguridad, rechaza
 cualquier comando no lector (incluyendo agregaciones con $out/$merge).
 Los `createIndexes` de inicialización perezosa ya existentes se
 contabilizan aparte como DDL, no como movimiento/cambio de datos.
-La prueba **no** afirma un Mongo read-only global: login/consent/token y
-disconnect escriben estado de seguridad en sus namespaces ERP de grants
-y OAuth dedicados, fuera de la ventana de observación de herramientas.
+La prueba **no** afirma un Mongo read-only global: el login actualiza
+lastLogin del usuario ERP según su CAS existente; el ciclo de grants
+escribe sus intentos/grants ERP y el proveedor mantiene sesiones,
+consentimientos, códigos y tokens en el namespace OAuth dedicado. Estas
+operaciones de login/consent/token/disconnect quedan fuera de la ventana
+de observación de herramientas.
 Los cambios intencionales del fixture para probar errores no son acciones
 de las tools. No se agrega ningún mecanismo de persistencia.
 
