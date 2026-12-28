@@ -140,3 +140,9 @@ flujo de caja histórico por símbolo obligatorio; ver
 [los contratos y corrección de aislamiento de Schedule](mcp-agenda-cash-flow-tools.md).
 Las seis lecturas se componen explícitamente, sin bootstrap ni endpoint
 productivo.
+
+DEV-04.4 aporta `createGloriaMcpReadCatalog()` y el conjunto exacto e
+inmutable `MCP_READ_OAUTH_SCOPES` para componer las seis herramientas
+reales sin montar rutas. Ver el
+[runbook del candidato local](mcp-read-candidate-runbook.md), pruebas
+integrales de ambas eras y gates de release pendientes.
