@@ -16,6 +16,18 @@ Codex CLI 0.172.0-alpha.2 en PATH. En macOS, si se usan binarios Homebrew,
 agregar a PATH los directorios `bin` de OpenSSL 3 y NSS, y el de Nginx;
 no arrancar servicios globales. Comprobar `bun --version`, `mongod --version`,
 `nginx -v`, `codex --version`, `openssl version` y `command -v certutil`.
+Si ya tienes los paquetes Homebrew pero `command -v nginx` o
+`command -v certutil` no los encuentra, ajusta solo el PATH de la terminal:
+
+```sh
+export PATH="$(brew --prefix nginx)/bin:$(brew --prefix openssl@3)/bin:$(brew --prefix nss)/bin:$PATH"
+command -v nginx openssl certutil
+```
+
+También puedes especificar la ruta absoluta de Nginx al ejecutar el piloto
+(por ejemplo añadiendo `MCP_NGINX_BIN="$(command -v nginx)"` al comando
+`env -i`). No hay instalación automática ni arranque de servicios Homebrew.
+
 No instalar estas versiones sobre servicios ERP activos. El runner usa
 puertos efímeros loopback y su propio replica set de un miembro.
 

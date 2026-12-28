@@ -152,10 +152,12 @@ async function main(): Promise<void> {
   let host: Awaited<ReturnType<typeof localCodex>> | undefined
   let login:
     ReturnType<Awaited<ReturnType<typeof localCodex>>["spawn"]> | undefined
+  const stopping = new AbortController()
   const interrupt = () => {
-    input.close()
+    stopping.abort()
     login?.kill()
   }
+  input.on("SIGINT", interrupt)
   process.on("SIGINT", interrupt)
   process.on("SIGTERM", interrupt)
   try {
@@ -328,7 +330,9 @@ async function main(): Promise<void> {
         "\nContraseña efímera: " +
         password
     )
-    await input.question("Pulsa Enter cuando tu navegador confíe en la CA: ")
+    await input.question("Pulsa Enter cuando tu navegador confíe en la CA: ", {
+      signal: stopping.signal,
+    })
     login = host.spawn([
       "mcp",
       "login",
@@ -361,7 +365,8 @@ async function main(): Promise<void> {
           url
       )
       const callback = await input.question(
-        "Pega la URL final de callback (aunque el navegador muestre conexión rechazada): "
+        "Pega la URL final de callback (aunque el navegador muestre conexión rechazada): ",
+        { signal: stopping.signal }
       )
       const target = new URL(callback)
       if (target.origin + target.pathname !== callbackUri)
@@ -469,7 +474,9 @@ async function main(): Promise<void> {
           operationId = result.structuredContent.operationId
       }
       for (;;) {
-        const line = (await input.question("gloria> ")).trim()
+        const line = (
+          await input.question("gloria> ", { signal: stopping.signal })
+        ).trim()
         if (line === "quit") break
         if (line === "list") console.log(Object.keys(service.tools).join(", "))
         else if (line === "read")
@@ -498,7 +505,15 @@ async function main(): Promise<void> {
           console.log("Comando no reconocido o falta preparar una operación")
       }
     })
+  } catch (error) {
+    if (!(
+      stopping.signal.aborted &&
+      error instanceof Error &&
+      error.name === "AbortError"
+    ))
+      throw error
   } finally {
+    input.off("SIGINT", interrupt)
     input.close()
     process.off("SIGINT", interrupt)
     process.off("SIGTERM", interrupt)
