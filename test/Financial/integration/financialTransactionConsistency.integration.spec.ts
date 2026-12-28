@@ -27,6 +27,7 @@ import { AccountsPayableMongoRepository } from "@/AccountsPayable/infrastructure
 import { AccountsReceivableMongoRepository } from "@/AccountsReceivable/infrastructure/persistence/AccountsReceivableMongoRepository"
 import { PurchaseMongoRepository } from "@/Purchases/infrastructure/persistence/PurchaseMongoRepository"
 import { ApplyFinancialRecordEffects } from "@/Financial/applications/financeRecord/ApplyFinancialRecordEffects"
+import { createApplyFinancialRecordEffects } from "@/Financial/infrastructure/factories/FinancialRecordUseCaseFactory"
 import { CreateFinancialRecord } from "@/Financial/applications/financeRecord/CreateFinancialRecord"
 import { UpdateFinancialRecord } from "@/Financial/applications/financeRecord/UpdateFinancialRecord"
 import { CancelFinancialRecord } from "@/Financial/applications/financeRecord/CancelFinancialRecord"
@@ -737,6 +738,27 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       })
       expect(await effectState()).toEqual(unchangedEffects)
     }
+    await db
+      .collection("churches")
+      .updateOne(
+        { churchId: CHURCH_ID },
+        { $set: { banks: [valid], churchId: [CHURCH_ID, "foreign"] } }
+      )
+    await expect(createFinancialRecord()).rejects.toMatchObject({
+      name: "BANK_NOT_FOUND",
+    })
+    expect(await effectState()).toEqual(unchangedEffects)
+    await db
+      .collection("churches")
+      .updateOne({ churchId: CHURCH_ID }, { $set: { churchId: CHURCH_ID } })
+    const duplicate = await db
+      .collection("churches")
+      .insertOne({ churchId: CHURCH_ID, banks: [valid] })
+    await expect(createFinancialRecord()).rejects.toMatchObject({
+      name: "BANK_NOT_FOUND",
+    })
+    expect(await effectState()).toEqual(unchangedEffects)
+    await db.collection("churches").deleteOne({ _id: duplicate.insertedId })
     // A legitimate historical bank can be inactive; its ownership still holds.
     await db
       .collection("churches")
@@ -794,6 +816,312 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
         { $set: { churchId: [CHURCH_ID, "foreign"] } }
       )
     await expect(createFinancialRecord()).rejects.toThrow()
+    expect(await effectState()).toEqual(unchangedEffects)
+  })
+
+  it("requires exact recurring ownership, reference, competence and current payment; historical retry stays idempotent", async () => {
+    const recurringPaymentId = "synthetic-recurring-a"
+    const recurringCompetence = "2026-11"
+    const bankingExternalReference =
+      "urn:recurringPayment:synthetic-recurring-a:2026-11"
+    const payment = {
+      competence: recurringCompetence,
+      externalReference: bankingExternalReference,
+      amount: 100,
+      paymentMethod: "PIX",
+      bankId: BANK_ID,
+      availabilityAccountId: ACCOUNT_BANK_ID,
+      status: "PAID",
+      updatedAt: new Date("2026-11-04T12:00:00.000Z"),
+    }
+    const own = {
+      recurringPaymentId,
+      churchId: CHURCH_ID,
+      financialConceptId: "concept-1",
+      costCenterId: COST_CENTER_ID,
+      name: "Own recurrence",
+      type: "FIXED",
+      amount: 100,
+      dayOfMonth: 10,
+      status: "ACTIVE",
+      currentPayment: payment,
+    }
+    const args = {
+      financialRecordType: FinancialRecordType.OUTGO,
+      source: FinancialRecordSource.AUTO,
+      status: FinancialRecordStatus.RECONCILED,
+      financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+      costCenter: {
+        costCenterId: COST_CENTER_ID,
+        churchId: CHURCH_ID,
+        name: "Cost Center",
+      } as never,
+      recurringPaymentId,
+      recurringCompetence,
+      reference: { type: "RECURRING_PAYMENT", entityId: recurringPaymentId },
+      bankingExternalReference,
+    }
+    // Missing recurrence must not be treated as ordinary financial history.
+    await expect(createFinancialRecord(args)).rejects.toMatchObject({
+      name: "RECURRING_PAYMENT_NOT_FOUND",
+    })
+    expect(await effectState()).toEqual(unchangedEffects)
+    await db.collection("recurringPayments").insertOne(own)
+    for (const override of [
+      { reference: undefined },
+      { recurringPaymentId: undefined },
+      { recurringCompetence: "2026-13" },
+      { reference: { type: "RECURRING_PAYMENT", entityId: "foreign" } },
+      { bankingExternalReference: "incorrect-reference" },
+      { recurringCompetence: "2026-12" },
+    ]) {
+      await expect(
+        createFinancialRecord({ ...args, ...override })
+      ).rejects.toThrow()
+      expect(await effectState()).toEqual(unchangedEffects)
+      expect(
+        (
+          await db
+            .collection("recurringPayments")
+            .findOne({ recurringPaymentId })
+        )?.currentPayment
+      ).toEqual(payment)
+    }
+    for (const currentPayment of [
+      { ...payment, availabilityAccountId: "foreign" },
+      { ...payment, bankId: "foreign" },
+      { ...payment, competence: "2026-12" },
+    ]) {
+      await db
+        .collection("recurringPayments")
+        .updateOne({ recurringPaymentId }, { $set: { currentPayment } })
+      await expect(createFinancialRecord(args)).rejects.toThrow()
+      expect(await effectState()).toEqual(unchangedEffects)
+      expect(
+        (
+          await db
+            .collection("recurringPayments")
+            .findOne({ recurringPaymentId })
+        )?.currentPayment
+      ).toEqual(currentPayment)
+    }
+    await db
+      .collection("recurringPayments")
+      .updateOne(
+        { recurringPaymentId },
+        { $set: { churchId: [CHURCH_ID, "foreign"], currentPayment: payment } }
+      )
+    await expect(createFinancialRecord(args)).rejects.toMatchObject({
+      name: "RECURRING_PAYMENT_NOT_FOUND",
+    })
+    expect(await effectState()).toEqual(unchangedEffects)
+    await db
+      .collection("recurringPayments")
+      .updateOne({ recurringPaymentId }, { $set: { churchId: CHURCH_ID } })
+    await createFinancialRecord(args)
+    const realized = {
+      balance: 900,
+      records: 1,
+      masters: 1,
+      costCenters: 1,
+      movements: 1,
+    }
+    expect(await effectState()).toEqual(realized)
+    expect(
+      (await db.collection("recurringPayments").findOne({ recurringPaymentId }))
+        ?.currentPayment
+    ).toBeUndefined()
+    // The durable record proves an equivalent retry; no active payment required.
+    await createFinancialRecord(args)
+    expect(await effectState()).toEqual(realized)
+    // Later manual competence does not require a current provider payment or
+    // an active configuration at the time an already authorized job executes.
+    await db
+      .collection("recurringPayments")
+      .updateOne({ recurringPaymentId }, { $set: { status: "INACTIVE" } })
+    await createFinancialRecord({
+      ...args,
+      financialRecordId: "urn:financialRecord:manual-recurring-a",
+      recurringCompetence: "2026-12",
+      bankingExternalReference: undefined,
+      source: FinancialRecordSource.MANUAL,
+      status: FinancialRecordStatus.CLEARED,
+    })
+    expect(await effectState()).toEqual({
+      balance: 800,
+      records: 2,
+      masters: 2,
+      costCenters: 2,
+      movements: 2,
+    })
+  })
+
+  it("does not upsert a fabricated or foreign status update; preserves persisted identity", async () => {
+    const actual = await createFinancialRecord({
+      status: FinancialRecordStatus.PENDING,
+    })
+    const real = actual.toPrimitives()
+    const updates = new UpdateFinancialRecord(
+      FinancialYearMongoRepository.getInstance(),
+      FinanceRecordMongoRepository.getInstance(),
+      AvailabilityAccountMongoRepository.getInstance(),
+      new ApplyFinancialRecordEffects(
+        AvailabilityAccountMongoRepository.getInstance(),
+        AvailabilityAccountMasterMongoRepository.getInstance(),
+        FinancialConfigurationMongoRepository.getInstance(),
+        CostCenterMasterMongoRepository.getInstance(),
+        MovementBankMongoRepository.getInstance(),
+        BankMongoRepository.getInstance()
+      )
+    )
+    const before = { ...unchangedEffects, records: 1 }
+    expect(await effectState()).toEqual(before)
+    for (const payload of [
+      { ...real, churchId: "foreign", id: actual.getId() },
+      { ...real, financialRecordId: "missing", id: actual.getId() },
+      { ...real, churchId: [CHURCH_ID, "foreign"], id: actual.getId() },
+    ]) {
+      await expect(
+        updates.execute({
+          financialRecord: payload,
+          status: FinancialRecordStatus.CLEARED,
+        })
+      ).rejects.toThrow()
+      expect(await effectState()).toEqual(before)
+      expect(
+        (await db.collection("financial_records").findOne({}))?.status
+      ).toBe(FinancialRecordStatus.PENDING)
+    }
+    await updates.execute({
+      financialRecord: {
+        ...real,
+        id: "fabricated-id",
+        amount: 90000,
+        createdBy: "forged",
+        availabilityAccount: { availabilityAccountId: "foreign" },
+      },
+      status: FinancialRecordStatus.CLEARED,
+    })
+    expect(await effectState()).toEqual({
+      ...unchangedEffects,
+      balance: 1100,
+      records: 1,
+      masters: 1,
+      movements: 1,
+    })
+    expect(await db.collection("financial_records").findOne({})).toMatchObject({
+      churchId: CHURCH_ID,
+      amount: 100,
+      createdBy: "user-1",
+      availabilityAccount: { availabilityAccountId: ACCOUNT_BANK_ID },
+      status: FinancialRecordStatus.CLEARED,
+    })
+  })
+
+  it("rolls back transfer and cancellation when an account has a foreign bank binding", async () => {
+    const foreignBank = "synthetic-bank-b"
+    await db.collection("churches").insertOne({
+      churchId: "synthetic-church-b",
+      banks: [
+        {
+          bankId: foreignBank,
+          churchId: "synthetic-church-b",
+          name: "Foreign bank",
+        },
+      ],
+    })
+    await db.collection("financial_concepts").insertOne(
+      buildConcept({
+        financialConceptId: "concept-transfer",
+        type: ConceptType.OUTGO,
+        tag: "TRANSFER_INTERNAL",
+      }).toPrimitives()
+    )
+    await db
+      .collection("availability_accounts")
+      .updateOne(
+        { availabilityAccountId: ACCOUNT_BANK_ID },
+        { $set: { source: { bankId: foreignBank } } }
+      )
+    const transfer = new CreateInternalTransfer(
+      FinancialYearMongoRepository.getInstance(),
+      FinanceRecordMongoRepository.getInstance(),
+      AvailabilityAccountMongoRepository.getInstance(),
+      FinancialConceptMongoRepository.getInstance(),
+      createApplyFinancialRecordEffects()
+    )
+    await expect(
+      transfer.execute({
+        churchId: CHURCH_ID,
+        fromAvailabilityAccountId: ACCOUNT_BANK_ID,
+        toAvailabilityAccountId: ACCOUNT_CASH_ID,
+        amount: 100,
+        date: new Date("2026-10-15T00:00:00.000Z"),
+        createdBy: "user-1",
+      })
+    ).rejects.toMatchObject({ name: "BANK_NOT_FOUND" })
+    expect(await effectState()).toEqual(unchangedEffects)
+    expect((await getAccount(ACCOUNT_CASH_ID))?.balance).toBe(1000)
+    await db
+      .collection("availability_accounts")
+      .updateOne(
+        { availabilityAccountId: ACCOUNT_BANK_ID },
+        { $set: { source: { bankId: BANK_ID } } }
+      )
+    const record = await createFinancialRecord()
+    const before = {
+      ...unchangedEffects,
+      balance: 1100,
+      records: 1,
+      masters: 1,
+      movements: 1,
+    }
+    expect(await effectState()).toEqual(before)
+    await db
+      .collection("availability_accounts")
+      .updateOne(
+        { availabilityAccountId: ACCOUNT_BANK_ID },
+        { $set: { source: { bankId: foreignBank } } }
+      )
+    const cancel = new CancelFinancialRecord(
+      FinancialYearMongoRepository.getInstance(),
+      FinanceRecordMongoRepository.getInstance(),
+      AvailabilityAccountMongoRepository.getInstance(),
+      { dispatch: jest.fn() } as unknown as IQueueService,
+      { one: jest.fn(), upsert: jest.fn() } as never,
+      createApplyFinancialRecordEffects()
+    )
+    await expect(
+      cancel.execute({
+        churchId: CHURCH_ID,
+        financialRecordId: record.getFinancialRecordId(),
+        createdBy: "user-1",
+      })
+    ).rejects.toMatchObject({ name: "BANK_NOT_FOUND" })
+    expect(await effectState()).toEqual(before)
+    expect((await db.collection("financial_records").findOne({}))?.status).toBe(
+      FinancialRecordStatus.CLEARED
+    )
+  })
+
+  it("rolls back all effects if a stored embedded cost center claims another church", async () => {
+    await db
+      .collection("churches")
+      .updateOne(
+        { churchId: CHURCH_ID, "costCenters.costCenterId": COST_CENTER_ID },
+        { $set: { "costCenters.$.churchId": "foreign" } }
+      )
+    await expect(
+      createFinancialRecord({
+        financialRecordType: FinancialRecordType.OUTGO,
+        financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+        costCenter: {
+          costCenterId: COST_CENTER_ID,
+          churchId: CHURCH_ID,
+          name: "Cost Center",
+        } as never,
+      })
+    ).rejects.toThrow()
     expect(await effectState()).toEqual(unchangedEffects)
   })
 

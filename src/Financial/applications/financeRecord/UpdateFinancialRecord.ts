@@ -60,28 +60,26 @@ export class UpdateFinancialRecord {
       financialRecordId: args.financialRecord?.financialRecordId,
     })
 
-    const incomingRecord = FinanceRecord.fromPrimitives(args.financialRecord)
-    if (args.financialRecord.id) {
-      incomingRecord.assignId(String(args.financialRecord.id))
-    }
-
-    const persistedRecord = await this.financialRecordRepository.one(
-      {
-        financialRecordId: incomingRecord.getFinancialRecordId(),
-        churchId: incomingRecord.getChurchId(),
-      },
-      { transaction }
-    )
-
+    const { financialRecordId, churchId } = args.financialRecord
     if (
-      !persistedRecord ||
-      persistedRecord.getChurchId() !== incomingRecord.getChurchId() ||
-      persistedRecord.getFinancialRecordId() !==
-        incomingRecord.getFinancialRecordId()
+      typeof financialRecordId !== "string" ||
+      !financialRecordId ||
+      typeof churchId !== "string" ||
+      !churchId
     ) {
       throw new FinancialMovementNotFound()
     }
-    const financialRecord = persistedRecord
+    const financialRecord = await this.financialRecordRepository.one(
+      { financialRecordId, churchId },
+      { transaction }
+    )
+    if (
+      !financialRecord ||
+      financialRecord.getChurchId() !== churchId ||
+      financialRecord.getFinancialRecordId() !== financialRecordId
+    ) {
+      throw new FinancialMovementNotFound()
+    }
     const previousStatus = financialRecord.getStatus()
 
     if (previousStatus === args.status) {
