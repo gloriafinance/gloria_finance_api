@@ -72,7 +72,7 @@ export class ManageMcpPurchaseOperation {
   }
 
   async confirm(userId: string, operationId: string, invoiceFile: File) {
-    const actor = await this.identity.execute(userId)
+    let actor = await this.identity.execute(userId)
     const operation = await this.operations.one({
       operationId,
       userId,
@@ -108,6 +108,15 @@ export class ManageMcpPurchaseOperation {
         .catch(() =>
           this.logger.warn("Purchase invoice cleanup failed", { operationId })
         )
+    }
+    // Upload can outlive the grant or ERP permissions. Re-resolve the
+    // current actor before entering the financial transaction.
+    try {
+      actor = await this.identity.execute(userId)
+      await this.authorization.authorizeHuman(actor, draft, this.requirement)
+    } catch (error) {
+      await cleanup()
+      throw error
     }
     this.logger.info("Confirming paid purchase", {
       operationId,

@@ -3501,12 +3501,13 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
 
   it("prepares paid purchases through the SDK and commits exactly once after original PDF confirmation", async () => {
     let uploads = 0
+    let afterUpload: (() => Promise<void>) | undefined
     const deleted: string[] = []
     const storage = spyOn(
       StorageProviderService,
       "getInstance"
     ).mockReturnValue({
-      uploadFile: async () => "synthetic-invoice-" + ++uploads,
+      uploadFile: async () => { const key = "synthetic-invoice-" + ++uploads; await afterUpload?.(); return key },
       deleteFile: async (key: string) => {
         deleted.push(key)
       },
@@ -3515,7 +3516,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       await startBoundary("purchase")
       const { date } = await seedIncomeFixture()
       const permission = MCP_PURCHASE_TOOL_POLICY.permissionsAnyOf[0]
-      await storePermissions([permission, contextPermission])
+      await storePermissions([permission])
       await RolePermissionMongoRepository.getInstance().replacePermissions(
         churchId,
         roleId,
@@ -3678,6 +3679,10 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
           3
         )
 
+        expect(await erp.collection("movement_bank").countDocuments()).toBe(1)
+        const masters = await erp.collection("availability_accounts_master").find({churchId}).toArray()
+        expect(masters.length).toBe(3)
+        expect(masters.every(m => m.totalOutput === 10)).toBe(true)
         const args = { availabilityAccountId: "income-cash-brl", financialConceptId: "outgo", costCenterId: "purchase-center", symbol: "R$", purchaseDate: date, total: 10, tax: 0, description: "Synthetic purchase", items: [{name: "Item", quantity: 1, price: 10}] }
         const makeDraft = async () => {
           const result = await sdk.callTool({name: "prepare_purchase", arguments: args})
@@ -3706,6 +3711,26 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
           expect(replay.receipt.purchaseId).toBe(receipt.purchaseId)
           expect(await erp.collection("financial_records").countDocuments()).toBe(4)
         } finally { lost.mockRestore() }
+
+        const expired = await makeDraft()
+        await erp.collection("mcp_purchase_operations").updateOne({operationId:expired}, {$set:{expiresAt:new Date(0)}})
+        expect((await (await confirm(expired)).json() as {status:string}).status).toBe("EXPIRED")
+        const foreignDraft = await makeDraft()
+        const otherLogin = await book!.login({email:financeOtherEmail,password})
+        const headers = new Headers({cookie:otherLogin.headers.getSetCookie().map(v=>v.split(";")[0]).join("; "),origin:publicOrigin,"content-type":"application/pdf"})
+        const before = uploads
+        expect((await request("/purchase-confirmation/confirm?operationId="+foreignDraft,{method:"POST",headers,body:pdf})).status).toBe(404)
+        expect(uploads).toBe(before)
+        const revoked = await makeDraft()
+        afterUpload = async () => {
+          await RolePermissionMongoRepository.getInstance().replacePermissions(churchId, roleId, [contextPermission])
+        }
+        const denied = await confirm(revoked)
+        expect(denied.status).toBe(403)
+        expect(deleted).toContain("synthetic-invoice-" + uploads)
+        expect(await erp.collection("mcp_purchase_operations").findOne({operationId:revoked})).toMatchObject({status:"PENDING"})
+        expect(await erp.collection("financial_records").countDocuments()).toBe(4)
+        afterUpload = undefined
       } finally {
         await sdk.close()
       }

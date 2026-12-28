@@ -112,6 +112,13 @@ describe("MCP paid purchase", () => {
     const html = await page.text()
     expect(html).toContain('type="file" accept="application/pdf" required')
     expect(html).toContain("&lt;script&gt;")
+    expect(html).toContain(
+      "Selecciona de nuevo una factura PDF válida de hasta 5 MiB."
+    )
+    expect(html).toContain("[400, 413, 415].includes(response.status)")
+    expect(html).toContain(
+      "busy = false; sync(); show(form.dataset.invalidInvoice)"
+    )
     expect(html).not.toContain("<script>attack()")
   })
   it("describes both preparation capabilities and personal confirmation in combined consent", async () => {

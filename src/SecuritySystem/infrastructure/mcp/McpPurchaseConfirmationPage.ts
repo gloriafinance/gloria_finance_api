@@ -14,6 +14,7 @@ const copies = {
     expired: "Rascunho expirado. Nenhum lançamento foi registrado.",
     tax: "Imposto",
     costCenter: "Centro de custo",
+    invalidInvoice: "Selecione novamente uma fatura PDF válida de até 5 MiB.",
     invoice: "Fatura original (PDF)",
     account: "Conta de disponibilidade",
     concept: "Conceito de compra",
@@ -42,6 +43,8 @@ const copies = {
     expired: "Borrador vencido. No se registró ningún movimiento.",
     tax: "Impuesto",
     costCenter: "Centro de costo",
+    invalidInvoice:
+      "Selecciona de nuevo una factura PDF válida de hasta 5 MiB.",
     invoice: "Factura original (PDF)",
     account: "Cuenta de disponibilidad",
     concept: "Concepto de compra",
@@ -70,6 +73,7 @@ const copies = {
     expired: "Draft expired. No financial record was created.",
     tax: "Tax",
     costCenter: "Cost center",
+    invalidInvoice: "Select a valid PDF invoice of up to 5 MiB again.",
     invoice: "Original invoice (PDF)",
     account: "Availability account",
     concept: "Purchase concept",
@@ -122,6 +126,10 @@ const script = `
       }
       if (login && response.status === 401) {
         busy = false; sync(); show(form.dataset.invalidCredentials); return;
+      }
+      if (operation === "confirm" && [400, 413, 415].includes(response.status)) {
+        form.elements.namedItem("invoice").value = "";
+        busy = false; sync(); show(form.dataset.invalidInvoice); return;
       }
       if (!login && response.status === 403) { show(form.dataset.denied); return; }
       if (!login && response.status === 409) { show(form.dataset.rejected); return; }
@@ -179,7 +187,7 @@ export function purchaseConfirmationPage(
         label: string,
         css: string
       ) =>
-        `<form method="post" data-operation="${operation}" data-operation-id="${escape(operationId)}" data-endpoint="${escape(pagePath + "/" + operation)}" ${common} data-denied="${escape(text.denied)}" data-rejected="${escape(text.rejected)}">${operation === "confirm" ? `<label for="invoice">${escape(text.invoice)}</label><input id="invoice" name="invoice" type="file" accept="application/pdf" required>` : ""}<button type="submit" class="${css}" disabled>${escape(label)}</button></form>`
+        `<form method="post" data-operation="${operation}" data-operation-id="${escape(operationId)}" data-endpoint="${escape(pagePath + "/" + operation)}" ${common} data-denied="${escape(text.denied)}" data-rejected="${escape(text.rejected)}" data-invalid-invoice="${escape(text.invalidInvoice)}">${operation === "confirm" ? `<label for="invoice">${escape(text.invoice)}</label><input id="invoice" name="invoice" type="file" accept="application/pdf" required>` : ""}<button type="submit" class="${css}" disabled>${escape(label)}</button></form>`
       body += `<div class="actions">${form("confirm", text.confirm, "primary")}${form("cancel", text.cancel, "secondary")}</div>`
     }
   }
