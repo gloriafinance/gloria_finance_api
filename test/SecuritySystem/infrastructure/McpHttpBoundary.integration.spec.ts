@@ -3708,6 +3708,42 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       if (!tlsEdge) throw new Error("Missing Nginx TLS fixture")
       const metadata = "/.well-known/oauth-protected-resource/mcp"
       const marker = "synthetic-sensitive-" + randomUUID()
+      // Bun fetch normalizes double slash before transmission. Node HTTPS
+      // with an explicit raw path proves the edge sees and rejects aliases.
+      const rawEdge = (
+        path: string,
+        options: {
+          method?: string
+          headers?: Record<string, string>
+          body?: string
+          localAddress?: string
+        } = {}
+      ) =>
+        new Promise<{ status: number; body: string }>((resolve, reject) => {
+          const req = httpsRequest(
+            {
+              hostname: "127.0.0.1",
+              port: Number(new URL(publicOrigin).port),
+              path,
+              ca: tlsEdge!.ca,
+              agent: false,
+              method: options.method ?? "GET",
+              headers: options.headers,
+              localAddress: options.localAddress,
+            },
+            (res) => {
+              let body = ""
+              res.setEncoding("utf8")
+              res.on("data", (chunk) => {
+                body += chunk
+              })
+              res.on("end", () => resolve({ status: res.statusCode!, body }))
+            }
+          )
+          req.on("error", reject)
+          req.end(options.body)
+        })
+
       // No TLS exceptions: without the local CA a native client rejects.
       await expect(fetch(publicOrigin + metadata)).rejects.toThrow()
       expect((await request(metadata)).status).toBe(200)
@@ -3742,7 +3778,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         "/oauth/gloria/session-preview",
         "/unexpected?secret=" + marker,
       ])
-        expect((await request(path)).status).toBe(404)
+        expect((await rawEdge(path)).status).toBe(404)
       // Direct plain HTTP cannot enter without the edge's XFP. A process on
       // the trusted loopback itself could forge XFP; isolation is a deployment gate.
       const direct = new URL(metadata, local)
@@ -3804,23 +3840,54 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
           error: "edge_payload_too_large",
         })
       }
+      // Also pass sensitive synthetic values to the actual upstream at
+      // valid sizes; access/error logs must not retain them.
+      expect((await request(metadata + "?secret=" + marker)).status).toBe(400)
+      expect(
+        (
+          await request("/mcp", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Accept: "application/json, text/event-stream",
+              Authorization: "Bearer " + marker,
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "tools/list",
+            }),
+          })
+        ).status
+      ).toBe(401)
+      const invalidRefresh = await request("/oauth/oauth2/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          client_id: clientId,
+          refresh_token: marker,
+          resource,
+        }),
+      })
+      expect([400, 401]).toContain(invalidRefresh.status)
       const counts = { forwarded: 0, limited: 0 }
       for (let i = 0; i < 12; i++) {
         const path = i % 2 === 0 ? "/oauth/gloria/login" : "/connections/login"
-        const response = await request(path, {
+        const response = await rawEdge(path, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
+            "Content-Length": "2",
             Origin: publicOrigin,
-            Connection: "close",
             "X-Forwarded-For": "198.51.100." + i,
           },
           body: "{}",
         })
-        // Each route individually stays below 10; combined credential budget
-        // still rejects despite spoofed external addresses and fresh connections.
         if (response.status === 429) {
-          expect(await response.json()).toEqual({ error: "edge_rate_limited" })
+          expect(JSON.parse(response.body)).toEqual({
+            error: "edge_rate_limited",
+          })
           counts.limited++
         } else {
           expect(response.status).toBe(400)
@@ -3830,34 +3897,16 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       expect(counts).toEqual({ forwarded: 10, limited: 2 })
       // A second real loopback source address has a distinct edge bucket; Bun
       // shares proxy peer budget and may return its separate backend 429.
-      const secondPeer = await new Promise<{ status: number; body: string }>(
-        (resolve, reject) => {
-          const req = httpsRequest(
-            publicOrigin + "/connections/login",
-            {
-              method: "POST",
-              ca: tlsEdge!.ca,
-              localAddress: "127.0.0.2",
-              agent: false,
-              headers: {
-                "Content-Type": "application/json",
-                "Content-Length": "2",
-                Origin: publicOrigin,
-              },
-            },
-            (res) => {
-              let body = ""
-              res.setEncoding("utf8")
-              res.on("data", (chunk) => {
-                body += chunk
-              })
-              res.on("end", () => resolve({ status: res.statusCode!, body }))
-            }
-          )
-          req.on("error", reject)
-          req.end("{}")
-        }
-      )
+      const secondPeer = await rawEdge("/connections/login", {
+        method: "POST",
+        localAddress: "127.0.0.2",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": "2",
+          Origin: publicOrigin,
+        },
+        body: "{}",
+      })
       expect([400, 429]).toContain(secondPeer.status)
       expect(secondPeer.body).not.toContain("edge_rate_limited")
       expect((await request(metadata)).status).toBe(200)
@@ -3875,8 +3924,9 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       // Two actual Nginx workers share the same login memory zone.
       expect(new Set(loginLines.map((line) => line.split(" ")[4])).size).toBe(2)
       expect(
-        loginLines.filter((line) => line.includes("REJECTED")).length
+        loginLines.filter((line) => line.split(" ")[5] === "REJECTED").length
       ).toBe(2)
+      expect(loginLines.at(-1)!.split(" ")[5]).toBe("PASSED")
     },
     20000
   )
@@ -3944,7 +3994,17 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       await streams[0]!.cancel().catch(() => {})
       await Bun.sleep(200)
       expect((await request(metadata)).status).toBe(200)
-      expect((await tlsEdge.logs()).access).toContain("REJECTED")
+      expect(
+        (await tlsEdge.logs()).access.split("\n").some((line) => {
+          const [route, method, status, , , , connection] = line.split(" ")
+          return (
+            route === "metadata" &&
+            method === "get" &&
+            status === "429" &&
+            connection === "REJECTED"
+          )
+        })
+      ).toBe(true)
     }
     for (const controller of controllers) controller.abort()
     await Promise.all(streams.map((reader) => reader.cancel().catch(() => {})))
