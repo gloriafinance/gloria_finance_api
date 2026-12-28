@@ -2722,7 +2722,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     async () => {
       if (!testTlsEdge) throw new Error("Codex requires real TLS edge")
       await startBoundary("catalog")
-      const { agenda } = await seedRealCatalog()
+      const { agenda, eventsA } = await seedRealCatalog()
       const scopes = [...MCP_READ_OAUTH_SCOPES]
       const callbackPort = await freeLoopbackPort()
       const callbackUri = "http://127.0.0.1:" + callbackPort + "/callback"
@@ -2742,6 +2742,11 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       )
       let browser: Awaited<ReturnType<typeof puppeteer.launch>> | undefined
       try {
+        const version = host.spawn(["--version"])
+        const versionText = await new Response(version.stdout).text()
+        await new Response(version.stderr).text()
+        expect(await version.exited).toBe(0)
+        expect(versionText.trim()).toBe("codex-cli 0.172.0-alpha.2")
         // Explicit resource plus PRM discovery is duplicated by this Codex version.
         // Keep the original request, and prove the authority rejects it.
         async function authorize(
@@ -2895,17 +2900,16 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
           child.stdin.write(observed.href + "\n")
           await child.stdin.flush()
         })
-        const grant = await erp
-          .collection(McpGrant.collectionName())
-          .findOne({
-            userId,
-            churchId,
-            clientId: registered.clientId,
-            status: "ACTIVE",
-          })
+        const grant = await erp.collection(McpGrant.collectionName()).findOne({
+          userId,
+          churchId,
+          clientId: registered.clientId,
+          status: "ACTIVE",
+        })
         expect(Boolean(grant)).toBe(true)
         expect(grant!.scopes.slice().sort()).toEqual(scopes.slice().sort())
         host.checkNetwork()
+        const control = await issue(scopes)
         console.log("Codex OAuth login succeeded")
         await codexRpc(host, async (rpc) => {
           const inventory = await rpc("mcpServerStatus/list", {
@@ -2914,8 +2918,19 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
           const list = inventory.result as {
             data?: {
               name: string
-              tools: Record<string, unknown>
+              tools: Record<
+                string,
+                {
+                  annotations?: {
+                    readOnlyHint?: boolean
+                    destructiveHint?: boolean
+                  }
+                  inputSchema: { additionalProperties?: boolean }
+                  outputSchema?: { additionalProperties?: boolean }
+                }
+              >
               authStatus: string
+              toolsError: string | null
             }[]
           }
           console.log("Codex inventory observation", {
@@ -2925,11 +2940,24 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
             authStatus: list?.data?.[0]?.authStatus,
           })
           expect(inventory.error).toBeUndefined()
+          expect(list.data).toHaveLength(1)
+          expect(list.data![0]!.name).toBe("gloria")
+          expect(list.data![0]!.authStatus).toBe("oAuth")
+          expect(list.data![0]!.toolsError).toBeNull()
           expect(Object.keys(list.data![0]!.tools).sort()).toEqual(
             [...catalogNames].sort()
           )
+          for (const tool of Object.values(list.data![0]!.tools)) {
+            expect(tool.annotations).toMatchObject({
+              readOnlyHint: true,
+              destructiveHint: false,
+            })
+            expect(tool.inputSchema.additionalProperties).toBe(false)
+            expect(tool.outputSchema?.additionalProperties).toBe(false)
+          }
           const started = await rpc("thread/start", {
             cwd: host.directory,
+            environments: [],
             ephemeral: true,
             approvalPolicy: "never",
             sandbox: "read-only",
@@ -2949,6 +2977,112 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
             [cashFlowTool]: cashArgs,
           }
           await observeCatalogReads(async () => {
+            const expected = {
+              [contextTool]: {
+                name: churchData.name,
+                effectiveLanguage: churchData.lang,
+                effectiveTimezone: churchData.timezone,
+              },
+              [accountBalancesTool]: {
+                accounts: expect.arrayContaining([expect.any(Object)]),
+                totalsByCurrency: expect.arrayContaining([
+                  { symbol: "R$", balance: 1051 },
+                  { symbol: "US$", balance: 80 },
+                ]),
+              },
+              [financialSummaryTool]: {
+                ...period,
+                resultByCurrency: expect.arrayContaining([
+                  {
+                    symbol: "R$",
+                    totalIncome: 100.25,
+                    totalExpenses: 40.25,
+                    netIncome: 60,
+                  },
+                  {
+                    symbol: "US$",
+                    totalIncome: 30,
+                    totalExpenses: 5.5,
+                    netIncome: 24.5,
+                  },
+                ]),
+                accountPeriodNetByCurrency: expect.arrayContaining([
+                  { symbol: "R$", income: 800, expenses: 300, net: 500 },
+                  { symbol: "US$", income: 30, expenses: 5, net: 25 },
+                ]),
+              },
+              [financialRecordsTool]: {
+                page: 1,
+                perPage: 2,
+                count: 7,
+                nextPag: 2,
+                rows: [
+                  {
+                    date: "2026-12-31T23:59:59.999Z",
+                    amount: 40.25,
+                    symbol: "R$",
+                    type: "OUTGO",
+                    status: "CLEARED",
+                    financialConceptName: "Synthetic expense",
+                  },
+                  {
+                    date: "2026-12-31T23:59:59.998Z",
+                    amount: 600,
+                    symbol: "R$",
+                    type: "INCOME",
+                    status: "PENDING",
+                    financialConceptName: "Synthetic offering",
+                  },
+                ],
+              },
+              [agendaTool]: {
+                ...agenda,
+                from: expect.any(String),
+                count: eventsA.length,
+                nextPag: null,
+                events: eventsA.map((event) => ({
+                  title: event.title,
+                  type: event.type,
+                  startsAt: event.startsAt.toISOString(),
+                  endsAt: event.endsAt.toISOString(),
+                  timezone: event.timezone,
+                  location: event.location,
+                })),
+              },
+              [cashFlowTool]: {
+                ...cashArgs,
+                summary: {
+                  openingBalance: 50,
+                  entries: 920,
+                  exits: 5.25,
+                  net: 914.75,
+                  closingBalance: 964.75,
+                },
+                series: [
+                  {
+                    period: "2026-11-01T00:00:00.000Z",
+                    entries: 20,
+                    exits: 0,
+                    net: 20,
+                    runningBalance: 70,
+                  },
+                  {
+                    period: "2026-11-08T00:00:00.000Z",
+                    entries: 0,
+                    exits: 5.25,
+                    net: -5.25,
+                    runningBalance: 64.75,
+                  },
+                  {
+                    period: "2026-11-29T00:00:00.000Z",
+                    entries: 900,
+                    exits: 0,
+                    net: 900,
+                    runningBalance: 964.75,
+                  },
+                ],
+              },
+            }
             for (const name of catalogNames) {
               const reply = await rpc("mcpServer/tool/call", {
                 threadId: thread!.id,
@@ -2958,13 +3092,41 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
               })
               const result = reply.result as {
                 isError?: boolean
+                content: unknown[]
                 structuredContent?: Record<string, unknown>
               }
               expect(reply.error).toBeUndefined()
               expect(result.isError).not.toBe(true)
-              expect(Boolean(result.structuredContent)).toBe(true)
+              expect(result.structuredContent).toEqual(
+                expected[name as keyof typeof expected]
+              )
+              expect(result.content).toEqual([
+                {
+                  type: "text",
+                  text: JSON.stringify(result.structuredContent),
+                },
+              ])
+              expect(
+                Buffer.byteLength(JSON.stringify(result))
+              ).toBeLessThanOrEqual(MCP_READ_RESULT_BYTES)
+              if (name === accountBalancesTool) {
+                expect(result.structuredContent!.accounts).toHaveLength(3)
+                expect(result.structuredContent!.totalsByCurrency).toHaveLength(
+                  2
+                )
+              }
+              if (name === financialSummaryTool) {
+                expect(result.structuredContent!.resultByCurrency).toHaveLength(
+                  2
+                )
+                expect(
+                  result.structuredContent!.accountPeriodNetByCurrency
+                ).toHaveLength(2)
+              }
               expect(JSON.stringify(result)).not.toContain("private-")
               expect(JSON.stringify(result)).not.toContain("churchId")
+              expect(JSON.stringify(result)).not.toContain("financialRecordId")
+              expect(JSON.stringify(result)).not.toContain("participants")
             }
           }, true)
           await book!.disconnect(registrar, grant!.grantId)
@@ -2980,6 +3142,23 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
             )
           ).toBe(true)
         })
+        expect(
+          (
+            await erp
+              .collection(McpGrant.collectionName())
+              .findOne({ grantId: grant!.grantId })
+          )?.status
+        ).toBe("REVOKED")
+        expect(
+          (
+            await mcp(
+              "Bearer " + control.access_token,
+              "tools/list",
+              {},
+              legacy
+            )
+          ).status
+        ).toBe(200)
         host.checkNetwork()
       } finally {
         await browser?.close()

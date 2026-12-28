@@ -18,6 +18,8 @@ export async function localCodex(
   const trap = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
+    // All destinations other than loopback are directed to this rejecting
+    // proxy. The inert model and ChatGPT endpoints are also local here.
     fetch: () => {
       denied++
       return new Response(null, { status: 503 })
@@ -38,7 +40,20 @@ export async function localCodex(
         "check_for_update_on_startup = false",
         'approval_policy = "never"',
         'sandbox_mode = "read-only"',
-        "openai_base_url = " + JSON.stringify(proxy + "/v1"),
+        'model_provider = "local-disabled-inference"',
+        "chatgpt_base_url = " + JSON.stringify(proxy + "/backend-api"),
+        "[model_providers.local-disabled-inference]",
+        'name = "Local disabled inference"',
+        "base_url = " + JSON.stringify(proxy + "/v1"),
+        'wire_api = "responses"',
+        "requires_openai_auth = false",
+        "supports_websockets = false",
+        "[features]",
+        "plugins = false",
+        "remote_plugin = false",
+        "plugin_sharing = false",
+        "api_key_model_discovery = false",
+        "skill_mcp_dependency_install = false",
         "[analytics]",
         "enabled = false",
         "[mcp_servers.gloria]",
@@ -72,6 +87,8 @@ export async function localCodex(
           XDG_CONFIG_HOME: directory,
           XDG_DATA_HOME: directory,
           XDG_CACHE_HOME: directory,
+          XDG_RUNTIME_DIR: directory,
+          TMPDIR: directory,
           SSL_CERT_FILE: caFile,
           HTTP_PROXY: proxy,
           HTTPS_PROXY: proxy,

@@ -142,3 +142,7 @@ distribuido multi-instancia, failover Mongo multi-node, capacidad global ni
 autenticación/registro de ChatGPT/Claude/otros hosts reales. Necesario límite
 distribuido/edge autorizado y política de balance/capacidad antes de
 despliegue multi-host; coordinar release y provenance financiera.
+
+La prueba posterior [DEV05.4-A](mcp-codex-host-local.md) verifica un host
+Codex CLI/app-server real en este mismo edge local, sin modelo ni cuenta;
+no sustituye los gates externos anteriores.
