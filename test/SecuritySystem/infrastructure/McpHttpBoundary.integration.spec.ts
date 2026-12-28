@@ -80,6 +80,7 @@ import { UserMongoRepository } from "@/SecuritySystem/infrastructure/persistence
 import { CacheProviderService } from "@/Shared/infrastructure/services/CacheProvider.service"
 
 import { request as httpsRequest } from "node:https"
+import { connect as tlsConnect } from "node:tls"
 import { McpTlsEdge, testTlsEdge } from "./fixtures/McpTlsEdge"
 
 const testUri = process.env.MONGO_TEST_URI
@@ -3871,6 +3872,71 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         }),
       })
       expect([400, 401]).toContain(invalidRefresh.status)
+      // Real incomplete TLS uploads/headers. The client timer is longer
+      // than the 5s edge/backend limit and fails the test if neither closes.
+      const incomplete = (wire: string) =>
+        new Promise<{ elapsed: number; reply: string }>((resolve, reject) => {
+          const started = Date.now()
+          let reply = "",
+            connected = false,
+            settled = false
+          const socket = tlsConnect(
+            {
+              host: "127.0.0.1",
+              port: Number(new URL(publicOrigin).port),
+              ca: tlsEdge!.ca,
+            },
+            () => {
+              connected = true
+              socket.write(wire)
+            }
+          )
+          const finish = () => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            socket.destroy()
+            if (!connected) {
+              reject(new Error("TLS handshake failed"))
+              return
+            }
+            resolve({ elapsed: Date.now() - started, reply })
+          }
+          const timer = setTimeout(() => {
+            settled = true
+            socket.destroy()
+            reject(
+              new Error("Incomplete request was not bounded by edge/backend")
+            )
+          }, 8000)
+          socket.on("data", (chunk) => {
+            reply += chunk.toString()
+          })
+          socket.on("end", finish)
+          socket.on("close", finish)
+          socket.on("error", finish)
+        })
+      const timed = await Promise.all([
+        incomplete(
+          "POST /mcp?secret=" + marker + " HTTP/1.1\r\nHost: " + host + "\r\n"
+        ),
+        incomplete(
+          "POST /mcp HTTP/1.1\r\nHost: " +
+            host +
+            "\r\nContent-Type: application/json\r\nContent-Length: " +
+            (marker.length + 20) +
+            "\r\nConnection: close\r\n\r\n" +
+            marker
+        ),
+      ])
+      for (const result of timed) {
+        expect(result.elapsed).toBeGreaterThanOrEqual(4000)
+        expect(result.elapsed).toBeLessThan(8000)
+        expect(
+          result.reply === "" || result.reply.startsWith("HTTP/1.1 408")
+        ).toBe(true)
+      }
+      expect(executions).toBe(0)
       const counts = { forwarded: 0, limited: 0 }
       for (let i = 0; i < 12; i++) {
         const path = i % 2 === 0 ? "/oauth/gloria/login" : "/connections/login"

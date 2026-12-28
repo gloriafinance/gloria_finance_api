@@ -83,10 +83,16 @@ trust store global ni se usa un host externo.
   donde la frontera existente permite; token programático no cookie.
 - 16 KiB cuerpo OAuth/UI, 64 KiB MCP, buffers header finitos; client header
   y body timeout 5 s, connect/send upstream 5 s, read/send 35 s idle;
-  Bun conserva deadline absoluto inbound 5 s y signal/idle 30 s. No
-  confundir timeouts idle con deadline total. Cache/buffering de respuesta
+  Bun conserva deadline absoluto inbound 5 s y signal/idle 30 s.
+  `client_body_timeout` limita tiempo entre lecturas sucesivas, no tiempo
+  total del cuerpo. Prueba TLS real con header y body incompletos verifica
+  408/cierre entre 4 y 8 segundos sin ejecución de herramienta; no
+  pretende distinguir quién cierra primero cuando ambos límites son 5 s.
+  Cache/buffering de respuesta
   y request buffering desactivados, proxy_redirect off, no ignore abort;
-  se comprueba progreso SSE antes de terminar, concurrencia y cancelación.
+  se comprueba progreso SSE antes de terminar, ocho streams simultáneos,
+  429 por noveno request y liberación de cupo por cancelación real.
+  El límite agregado 128 está configurado, no saturado en esta prueba.
 - Zonas `limit_req` por `$binary_remote_addr` real, no XFF; 10/min login
   OAuth y standalone **compartidos**, MCP 120/min, authorize/consent/
   disconnect 20 independientes, páginas/token 30 independientes,
