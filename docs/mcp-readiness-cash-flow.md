@@ -128,4 +128,4 @@ existing HTML adapter's APP_DIR import needs an application-entry mock.
 The wrapper prevents that mock from influencing unrelated full-suite
 controller/bootstrap tests. Run the fixture directly for its detailed
 assertion count:
-`bun test test/Reports/infrastructure/http/CashFlowContract.fixture.ts`.
+`bun test ./test/Reports/infrastructure/http/CashFlowContract.fixture.ts`.
