@@ -302,6 +302,74 @@ suite("Income statement on isolated MongoDB replica set", () => {
     ).toBe(60)
   })
 
+  it("rejects ambiguous hydrated master periods and excludes non-scalar category membership without changing valid totals", async () => {
+    const expected = await useCase.execute(period)
+    const records = db.collection("financial_records")
+    const valid = record([
+      "ambiguous",
+      "R$",
+      9999,
+      "INCOME",
+      "2026-12-15T00:00:00.000Z",
+    ])
+    await records.insertMany([
+      {
+        ...valid,
+        financialRecordId: "array-church",
+        churchId: [churchId, other],
+      },
+      { ...valid, financialRecordId: "array-status", status: ["CLEARED"] },
+      { ...valid, financialRecordId: "array-date", date: [valid.date] },
+      {
+        ...valid,
+        financialRecordId: "array-flag",
+        financialConcept: {
+          affectsResult: [true],
+          statementCategory: "REVENUE",
+        },
+      },
+    ])
+    const report = await useCase.execute(period)
+    expect(report.summary).toEqual(expected.summary)
+    expect(report.cashFlowSnapshot.availabilityAccounts.totals).toEqual(
+      expected.cashFlowSnapshot.availabilityAccounts.totals
+    )
+
+    for (const collectionName of [
+      "availability_accounts_master",
+      "cost_centers_master",
+    ]) {
+      const collection = db.collection(collectionName)
+      const master = await collection.findOne({
+        ...period,
+        ...(collectionName === "availability_accounts_master"
+          ? { "availabilityAccount.symbol": "US$" }
+          : { symbol: "US$" }),
+      })
+      expect(master).not.toBeNull()
+      for (const [field, value] of [
+        ["churchId", [churchId, other]],
+        ["year", [2026, 2027]],
+        ["month", [12, 10]],
+      ] as const) {
+        await collection.updateOne(
+          { _id: master!._id },
+          { $set: { [field]: value } }
+        )
+        try {
+          await expect(useCase.execute(period)).rejects.toMatchObject({
+            message: "Invalid income statement master period",
+          })
+        } finally {
+          await collection.updateOne(
+            { _id: master!._id },
+            { $set: { [field]: master![field] } }
+          )
+        }
+      }
+    }
+  })
+
   it("keeps an empty month genuinely empty and rejects invalid period or tenant without reading", async () => {
     const empty = await useCase.execute({ ...period, month: 1 })
     expect(empty.summary).toEqual([])

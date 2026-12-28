@@ -131,3 +131,7 @@ transporte/límites/identidad/consentimiento.
 
 No ejecutar pruebas ni migraciones contra producción; `MONGO_TEST_URI`
 apunta exclusivamente a replica set desechable.
+
+Las tres lecturas financieras de DEV-04.2 se desarrollan exclusivamente en
+integración; sus contratos y gates de aislamiento/output están en
+[DEV-04.2](mcp-financial-read-tools.md). No se montan endpoints todavía.
