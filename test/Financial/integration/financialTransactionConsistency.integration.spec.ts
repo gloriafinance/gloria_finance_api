@@ -599,6 +599,204 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     })
   }
 
+  async function effectState() {
+    return {
+      balance: (await getAccount(ACCOUNT_BANK_ID))?.balance,
+      records: await db.collection("financial_records").countDocuments({}),
+      masters: await db
+        .collection("availability_accounts_master")
+        .countDocuments({}),
+      costCenters: await db
+        .collection("cost_centers_master")
+        .countDocuments({}),
+      movements: await db.collection("movement_bank").countDocuments({}),
+    }
+  }
+
+  const unchangedEffects = {
+    balance: 1000,
+    records: 0,
+    masters: 0,
+    costCenters: 0,
+    movements: 0,
+  }
+
+  it("rejects a stored account linked to a foreign bank without any effects", async () => {
+    const foreignChurch = "synthetic-church-b"
+    const foreignBank = "synthetic-bank-b"
+    await db.collection("churches").insertOne({
+      churchId: foreignChurch,
+      banks: [
+        {
+          bankId: foreignBank,
+          churchId: foreignChurch,
+          name: "Foreign bank",
+          active: true,
+          accountType: "CHECKING",
+        },
+      ],
+    })
+    await db.collection("availability_accounts").insertOne({
+      churchId: foreignChurch,
+      availabilityAccountId: "synthetic-account-b",
+      balance: 500,
+      accountType: "BANK",
+      source: { bankId: foreignBank },
+      symbol: "R$",
+    })
+    await db
+      .collection("availability_accounts")
+      .updateOne(
+        { availabilityAccountId: ACCOUNT_BANK_ID, churchId: CHURCH_ID },
+        { $set: { source: { bankId: foreignBank } } }
+      )
+    await expect(
+      createFinancialRecord({
+        availabilityAccount: accountFrom(ACCOUNT_BANK_ID, {
+          type: AccountType.BANK,
+          symbol: "R$",
+          bankId: foreignBank,
+        }),
+      })
+    ).rejects.toMatchObject({ name: "BANK_NOT_FOUND" })
+    expect(await effectState()).toEqual(unchangedEffects)
+    expect((await getAccount("synthetic-account-b"))?.balance).toBe(500)
+  })
+
+  it("rejects a financial record linked to a foreign recurrence without any effects", async () => {
+    const foreignChurch = "synthetic-church-b"
+    const foreignRecurrence = "synthetic-recurring-b"
+    const externalReference =
+      "urn:recurringPayment:synthetic-recurring-b:2026-11"
+    const payment = {
+      competence: "2026-11",
+      externalReference,
+      amount: 100,
+      paymentMethod: "PIX",
+      bankId: "synthetic-bank-b",
+      availabilityAccountId: "synthetic-account-b",
+      status: "PAID",
+      updatedAt: new Date("2026-11-04T12:00:00.000Z"),
+    }
+    await db.collection("recurringPayments").insertOne({
+      recurringPaymentId: foreignRecurrence,
+      churchId: foreignChurch,
+      financialConceptId: "synthetic-concept-b",
+      costCenterId: "synthetic-center-b",
+      name: "Foreign recurrence",
+      type: "FIXED",
+      amount: 100,
+      dayOfMonth: 10,
+      status: "ACTIVE",
+      currentPayment: payment,
+    })
+    await expect(
+      createFinancialRecord({
+        financialRecordType: FinancialRecordType.OUTGO,
+        source: FinancialRecordSource.AUTO,
+        status: FinancialRecordStatus.RECONCILED,
+        financialConcept: buildConcept({ type: ConceptType.OUTGO }),
+        costCenter: {
+          costCenterId: COST_CENTER_ID,
+          churchId: CHURCH_ID,
+          name: "Cost Center",
+        } as never,
+        recurringPaymentId: foreignRecurrence,
+        recurringCompetence: "2026-11",
+        reference: { type: "RECURRING_PAYMENT", entityId: foreignRecurrence },
+        bankingExternalReference: externalReference,
+      })
+    ).rejects.toMatchObject({ name: "RECURRING_PAYMENT_NOT_FOUND" })
+    expect(await effectState()).toEqual(unchangedEffects)
+    const foreign = await db
+      .collection("recurringPayments")
+      .findOne({ recurringPaymentId: foreignRecurrence })
+    expect(foreign?.currentPayment).toEqual(payment)
+  })
+
+  it("rejects missing, duplicate and ambiguous embedded bank ownership with rollback", async () => {
+    const valid = {
+      bankId: BANK_ID,
+      churchId: CHURCH_ID,
+      name: "Bank",
+      active: false,
+      accountType: "CHECKING",
+    }
+    for (const banks of [
+      [],
+      [valid, valid],
+      [{ ...valid, bankId: [BANK_ID, "ambiguous"] }],
+      [{ ...valid, churchId: "foreign" }],
+      [{ ...valid, churchId: [CHURCH_ID, "foreign"] }],
+    ]) {
+      await db
+        .collection("churches")
+        .updateOne({ churchId: CHURCH_ID }, { $set: { banks } })
+      await expect(createFinancialRecord()).rejects.toMatchObject({
+        name: "BANK_NOT_FOUND",
+      })
+      expect(await effectState()).toEqual(unchangedEffects)
+    }
+    // A legitimate historical bank can be inactive; its ownership still holds.
+    await db
+      .collection("churches")
+      .updateOne({ churchId: CHURCH_ID }, { $set: { banks: [valid] } })
+    await db
+      .collection("availability_accounts")
+      .updateOne(
+        { availabilityAccountId: ACCOUNT_BANK_ID },
+        { $set: { active: false } }
+      )
+    await createFinancialRecord()
+    expect(await effectState()).toEqual({
+      ...unchangedEffects,
+      balance: 1100,
+      records: 1,
+      masters: 1,
+      movements: 1,
+    })
+    expect((await db.collection("movement_bank").findOne({}))?.churchId).toBe(
+      CHURCH_ID
+    )
+  })
+
+  it("rejects mismatched record account, concept and cost center ownership without effects", async () => {
+    const account = accountFrom(ACCOUNT_BANK_ID, {
+      type: AccountType.BANK,
+      symbol: "R$",
+      bankId: BANK_ID,
+    })
+    for (const overrides of [
+      { availabilityAccount: { ...account, churchId: "foreign" } },
+      { financialConcept: buildConcept({ churchId: "foreign" }) },
+      {
+        costCenter: {
+          costCenterId: COST_CENTER_ID,
+          churchId: "foreign",
+          name: "Foreign center",
+        } as never,
+      },
+      {
+        costCenter: {
+          costCenterId: COST_CENTER_ID,
+          churchId: [CHURCH_ID, "foreign"],
+          name: "Ambiguous center",
+        } as never,
+      },
+    ]) {
+      await expect(createFinancialRecord(overrides)).rejects.toThrow()
+      expect(await effectState()).toEqual(unchangedEffects)
+    }
+    await db
+      .collection("availability_accounts")
+      .updateOne(
+        { availabilityAccountId: ACCOUNT_BANK_ID },
+        { $set: { churchId: [CHURCH_ID, "foreign"] } }
+      )
+    await expect(createFinancialRecord()).rejects.toThrow()
+    expect(await effectState()).toEqual(unchangedEffects)
+  })
+
   it("registers an income financial record with account, master and bank movement atomically", async () => {
     await createFinancialRecord({
       amount: 200,
@@ -1019,6 +1217,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       }),
       costCenter: {
         costCenterId: COST_CENTER_ID,
+        churchId: CHURCH_ID,
         name: "Cost Center",
       } as never,
       voucher: request.invoice,
@@ -1414,6 +1613,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       financialRecordType: FinancialRecordType.OUTGO,
       costCenter: {
         costCenterId: COST_CENTER_ID,
+        churchId: CHURCH_ID,
         name: "Cost Center",
       } as never,
       date: new Date("2026-10-15T00:00:00.000Z"),
@@ -1747,6 +1947,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       financialRecordType: FinancialRecordType.OUTGO,
       costCenter: {
         costCenterId: COST_CENTER_ID,
+        churchId: CHURCH_ID,
         name: "Cost Center",
       } as never,
     })
@@ -1763,6 +1964,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       financialRecordType: FinancialRecordType.OUTGO,
       costCenter: {
         costCenterId: COST_CENTER_ID,
+        churchId: CHURCH_ID,
         name: "Cost Center",
       } as never,
     })
@@ -1872,9 +2074,11 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       }),
       costCenter: {
         costCenterId: COST_CENTER_ID,
+        churchId: CHURCH_ID,
         name: "Cost Center",
       } as never,
       recurringPaymentId: "recurring-1",
+      reference: { type: "RECURRING_PAYMENT", entityId: "recurring-1" },
       recurringCompetence: "2026-11",
       bankingExternalReference: "urn:recurringPayment:recurring-1:2026-11",
     })
@@ -1891,6 +2095,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       financialConcept: buildConcept({ type: ConceptType.OUTGO }),
       costCenter: {
         costCenterId: COST_CENTER_ID,
+        churchId: CHURCH_ID,
         name: "Cost Center",
       } as never,
     })
@@ -1962,6 +2167,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       financialRecordType: FinancialRecordType.OUTGO,
       costCenter: {
         costCenterId: COST_CENTER_ID,
+        churchId: CHURCH_ID,
         name: "Cost Center",
       } as never,
     })
@@ -1978,6 +2184,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       financialRecordType: FinancialRecordType.OUTGO,
       costCenter: {
         costCenterId: COST_CENTER_ID,
+        churchId: CHURCH_ID,
         name: "Cost Center",
       } as never,
     })
@@ -2065,6 +2272,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
             }),
             costCenter: {
               costCenterId: COST_CENTER_ID,
+              churchId: CHURCH_ID,
               name: "Cost Center",
             } as never,
           })
@@ -2226,6 +2434,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
             financialConcept: buildConcept({ type: ConceptType.OUTGO }),
             costCenter: {
               costCenterId: COST_CENTER_ID,
+              churchId: CHURCH_ID,
               name: "Cost Center",
             } as never,
           })
@@ -2253,6 +2462,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       financialConcept: buildConcept({ type: ConceptType.OUTGO }),
       costCenter: {
         costCenterId: COST_CENTER_ID,
+        churchId: CHURCH_ID,
         name: "Cost Center",
       } as never,
     })
@@ -2304,6 +2514,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       amount: 75,
       costCenter: {
         costCenterId: COST_CENTER_ID,
+        churchId: CHURCH_ID,
         name: "Cost Center",
       } as never,
     })
@@ -2367,6 +2578,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
             createdBy: `user-${index}`,
             costCenter: {
               costCenterId: COST_CENTER_ID,
+              churchId: CHURCH_ID,
               name: "Cost Center",
             } as never,
           })
@@ -2498,6 +2710,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
         financialConcept: buildConcept({ type: ConceptType.OUTGO }),
         costCenter: {
           costCenterId: COST_CENTER_ID,
+          churchId: CHURCH_ID,
           name: "Cost Center",
         } as never,
       })
@@ -2511,6 +2724,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
         financialConcept: buildConcept({ type: ConceptType.OUTGO }),
         costCenter: {
           costCenterId: COST_CENTER_ID,
+          churchId: CHURCH_ID,
           name: "Cost Center",
         } as never,
       }),
@@ -2521,6 +2735,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
         financialConcept: buildConcept({ type: ConceptType.OUTGO }),
         costCenter: {
           costCenterId: COST_CENTER_ID,
+          churchId: CHURCH_ID,
           name: "Cost Center",
         } as never,
       }),
@@ -2564,6 +2779,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       financialConcept: buildConcept({ type: ConceptType.OUTGO }),
       costCenter: {
         costCenterId: COST_CENTER_ID,
+        churchId: CHURCH_ID,
         name: "Cost Center",
       } as never,
     })
@@ -2577,6 +2793,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
           financialConcept: buildConcept({ type: ConceptType.OUTGO }),
           costCenter: {
             costCenterId: COST_CENTER_ID,
+            churchId: CHURCH_ID,
             name: "Cost Center",
           } as never,
         })
@@ -2644,6 +2861,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
         availabilityAccount: usdAccount,
         costCenter: {
           costCenterId: COST_CENTER_ID,
+          churchId: CHURCH_ID,
           name: "Cost Center",
         } as never,
       }),
@@ -2655,6 +2873,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
         availabilityAccount: usdAccount,
         costCenter: {
           costCenterId: COST_CENTER_ID,
+          churchId: CHURCH_ID,
           name: "Cost Center",
         } as never,
       }),
@@ -2708,6 +2927,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
         financialConcept: buildConcept({ type: ConceptType.OUTGO }),
         costCenter: {
           costCenterId: COST_CENTER_ID,
+          churchId: CHURCH_ID,
           name: "Cost Center",
         } as never,
       }),

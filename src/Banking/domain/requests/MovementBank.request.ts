@@ -5,5 +5,6 @@ export type MovementBankRequest = {
   bankingOperation: TypeBankingOperation
   concept: string
   bankId: string
+  churchId: string
   createdAt?: Date
 }

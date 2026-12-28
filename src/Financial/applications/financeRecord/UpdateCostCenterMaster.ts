@@ -30,7 +30,11 @@ export class UpdateCostCenterMaster {
         transaction
       )
 
-    if (!costCenter) {
+    if (
+      !costCenter ||
+      costCenter.getChurchId() !== args.churchId ||
+      costCenter.getCostCenterId() !== args.costCenterId
+    ) {
       throw new CostCenterNotFound()
     }
 

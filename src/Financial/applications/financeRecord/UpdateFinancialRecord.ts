@@ -5,6 +5,8 @@ import type { DatabaseTransactionContext } from "@/Shared/adapter"
 import { DatabaseTransaction, Logger } from "@/Shared/adapter"
 import {
   FinanceRecord,
+  FinancialMovementNotFound,
+  AvailabilityAccountNotFound,
   FinancialRecordStatus,
   ReconciledRecordCannotBeCancelled,
 } from "@/Financial/domain"
@@ -66,11 +68,20 @@ export class UpdateFinancialRecord {
     const persistedRecord = await this.financialRecordRepository.one(
       {
         financialRecordId: incomingRecord.getFinancialRecordId(),
+        churchId: incomingRecord.getChurchId(),
       },
       { transaction }
     )
 
-    const financialRecord = persistedRecord ?? incomingRecord
+    if (
+      !persistedRecord ||
+      persistedRecord.getChurchId() !== incomingRecord.getChurchId() ||
+      persistedRecord.getFinancialRecordId() !==
+        incomingRecord.getFinancialRecordId()
+    ) {
+      throw new FinancialMovementNotFound()
+    }
+    const financialRecord = persistedRecord
     const previousStatus = financialRecord.getStatus()
 
     if (previousStatus === args.status) {
@@ -140,13 +151,22 @@ export class UpdateFinancialRecord {
       {
         availabilityAccountId:
           availabilityAccountSnapshot.availabilityAccountId,
+        churchId: financialRecord.getChurchId(),
       },
       { transaction }
     )
 
+    if (
+      !availabilityAccount ||
+      availabilityAccount.getChurchId() !== financialRecord.getChurchId() ||
+      availabilityAccount.getAvailabilityAccountId() !==
+        financialRecord.getAvailabilityAccountId()
+    ) {
+      throw new AvailabilityAccountNotFound()
+    }
     await this.applyFinancialRecordEffects.applyRealization(
       financialRecord,
-      availabilityAccount ?? undefined,
+      availabilityAccount,
       transaction
     )
   }
