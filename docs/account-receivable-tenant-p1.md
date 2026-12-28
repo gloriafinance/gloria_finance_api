@@ -111,6 +111,19 @@ observe all staged effects, then rollback all; no payment notification).
 The notification adapter failure case verifies one confirmed loan, never
 a second create and no claim of delivery.
 
+## Revalidation on main 2.24.2
+
+The unchanged manual-record HTTP fixture from main 84cfc858 fails the
+same test on both the base and this candidate: `rejects inactive, corrupt
+or foreign catalog accounts and concepts before upload`, at line 441
+(expected 400, received 201 in the active-field loop). This is an
+existing main result following the independently changed controller;
+the LOAN hotfix does not touch the manual controller, middleware or
+fixture. Both executions: 9 pass, 1 fail, 88 assertions. Core finance
+transaction suite: 49 pass / 248 assertions on each exact tree.
+LOAN HTTP: 9 pass / 65 assertions, including scalar stored tenant and
+catalog IDs, numeric installment totals and all prior effects.
+
 ## Release gate
 
 No change to the valid web contract, so no mandatory paired frontend
