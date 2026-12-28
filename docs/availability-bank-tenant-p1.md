@@ -76,3 +76,22 @@ source and valid non-BANK contract are preserved. Web main
 `dashboardApiService.ts` declares source?: string (required for BANK);
 `AccountsTab.tsx` passes the selected or newly created bank ID. No web files
 were changed.
+
+## Complementary bank movement contract (child of #210)
+
+For the separate common-effect correction, the existing
+`RegisterBankMovement` receives the financial record or transfer's
+churchId and looks up its bank using the same exact tenant-bound
+`one({churchId, bankId}, {transaction})` contract. There is no second
+bank validator. The existing historical account source check rejects
+missing or non-string IDs before this lookup. If the bank does not
+belong to the operation church, the existing transaction aborts all
+staged effects, including any first transfer leg. Cancellation preserves
+the original committed record and effects on failure.
+
+No changes to other account/record/recurring invariants, existing
+status/amount semantics, external provider calls or historical data.
+The core transaction suite includes the ownership/rollback assertions
+for realization, transfer and cancellation, in addition to existing
+legitimate-path and idempotency tests. This is a child candidate only,
+not a deployment or repair of previously stored documents.

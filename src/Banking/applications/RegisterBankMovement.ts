@@ -17,7 +17,10 @@ export class RegisterBankMovement {
     args: MovementBankRequest,
     transaction: DatabaseTransactionContext
   ): Promise<void> {
-    const bank = await this.bankRepository.findById(args.bankId, transaction)
+    const bank = await this.bankRepository.one(
+      { churchId: args.churchId, bankId: args.bankId },
+      { transaction }
+    )
 
     if (!bank) {
       throw new BankNotFound()
