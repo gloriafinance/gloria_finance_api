@@ -3130,17 +3130,28 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
             }
           }, true)
           await book!.disconnect(registrar, grant!.grantId)
-          const stale = await rpc("mcpServer/tool/call", {
-            threadId: thread!.id,
-            server: "gloria",
-            tool: contextTool,
-            arguments: {},
-          })
-          expect(
-            Boolean(
-              stale.error || (stale.result as { isError?: boolean })?.isError
-            )
-          ).toBe(true)
+          const staleAudit = spyOn(mcpHttpAudit, "request")
+          try {
+            const stale = await rpc("mcpServer/tool/call", {
+              threadId: thread!.id,
+              server: "gloria",
+              tool: contextTool,
+              arguments: {},
+            })
+            expect(
+              Boolean(
+                stale.error || (stale.result as { isError?: boolean })?.isError
+              )
+            ).toBe(true)
+            // Confirm actual authority denial, not an unrelated local RPC error.
+            expect(
+              staleAudit.mock.calls.some(
+                ([event]) => event.endpoint === "mcp" && event.status === 401
+              )
+            ).toBe(true)
+          } finally {
+            staleAudit.mockRestore()
+          }
         })
         expect(
           (
@@ -3161,8 +3172,11 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         ).toBe(200)
         host.checkNetwork()
       } finally {
-        await browser?.close()
-        await host.close()
+        try {
+          await browser?.close()
+        } finally {
+          await host.close()
+        }
       }
     },
     120000
