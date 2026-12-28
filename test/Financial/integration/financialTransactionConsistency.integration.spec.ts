@@ -1,4 +1,10 @@
 import {
+  TelegramIncomeRegistration,
+  type TelegramIncomeRegistrationInput,
+  deterministicTelegramIncomeFinancialRecordId,
+} from "@/package/chatbot/services/TelegramIncomeRegistration"
+import { deterministicTelegramExpenseFinancialRecordId } from "@/package/chatbot/services/TelegramExpenseRegistration"
+import {
   afterAll,
   beforeAll,
   beforeEach,
@@ -503,6 +509,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     const storage = { deleteFile: jest.fn(async () => undefined) }
     const user = {
       isActive: true,
+      getUserId: () => "user-1",
       hasTelegramBotConnected: () => true,
       getChurchId: () => CHURCH_ID,
       getTelegramId: () => "telegram-user-1",
@@ -525,6 +532,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     }
     return {
       service: new TelegramExpenseRegistration(dependencies),
+      dependencies,
       receiptStorage,
       storage,
       uploadedVouchers,
@@ -3230,6 +3238,262 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     expect(await db.collection("movement_bank").countDocuments()).toBe(1)
   })
 
+  function incomeRegistration(create = createStandardUseCase()) {
+    const { dependencies, receiptStorage, storage, uploadedVouchers } =
+      createTelegramExpenseRegistration(create)
+    const { configuration, ...deps } = dependencies
+    return {
+      service: new TelegramIncomeRegistration(deps),
+      receiptStorage,
+      storage,
+      uploadedVouchers,
+    }
+  }
+  function incomeInput(
+    account: string,
+    sessionId = "income"
+  ): TelegramIncomeRegistrationInput {
+    const cash = account === ACCOUNT_CASH_ID
+    const { costCenterId, ...base } = telegramExpenseInput(sessionId)
+    const values = { date: "2026-10-15", amount: "200.00" }
+    return {
+      ...base,
+      action: "INCOME",
+      timezone: "America/Sao_Paulo",
+      description: "Oferta",
+      availabilityAccountId: account,
+      attachments: cash ? [] : base.attachments,
+      ...(cash
+        ? {
+            incomeMode: "CASH",
+            receivedAmount: values.amount,
+            receivedDate: values.date,
+          }
+        : { incomeMode: "BANK" }),
+      response: {
+        operationType: "INCOME",
+        requestId: "income-1",
+        status: "VALID",
+        issues: [],
+        financialConcept: {
+          status: "MATCHED",
+          financialConceptId: "concept-1",
+        },
+        ...(cash ? {} : { income: values }),
+      },
+      requestedFinancialConcepts: [
+        { financialConceptId: "concept-1", name: "Concept" },
+      ],
+    }
+  }
+  async function seedIncome() {
+    await db
+      .collection("financial_concepts")
+      .insertOne(buildConcept().toPrimitives())
+  }
+  async function assertIncome(account: string, count: number) {
+    expect(await db.collection("financial_records").countDocuments()).toBe(
+      count
+    )
+    expect(await getAccount(account)).toMatchObject({
+      balance: 1000 + 200 * count,
+    })
+    expect(await getMaster(account, { month: 10, year: 2026 })).toMatchObject({
+      totalInput: 200 * count,
+      totalOutput: 0,
+    })
+    expect(await db.collection("cost_centers_master").countDocuments()).toBe(0)
+    const moves = await db.collection("movement_bank").find().toArray()
+    expect(moves).toHaveLength(account === ACCOUNT_BANK_ID ? count : 0)
+    for (const move of moves)
+      expect(move).toMatchObject({ operationType: "DEPOSIT", amount: 200 })
+  }
+  it.each([ACCOUNT_CASH_ID, ACCOUNT_BANK_ID, "wallet"])(
+    "Telegram INCOME %s commits once under ten concurrent retries",
+    async (account) => {
+      await seedIncome()
+      if (account === "wallet")
+        await seedAccount(account, {
+          accountType: AccountType.WALLET,
+          balance: 1000,
+          symbol: "R$",
+        })
+      const f = incomeRegistration()
+      const input = incomeInput(account)
+      const results = await Promise.all(
+        Array.from({ length: 10 }, () => f.service.execute(input))
+      )
+      const id = deterministicTelegramIncomeFinancialRecordId(
+        CHURCH_ID,
+        input.sessionId
+      )
+      expect(
+        new Set(results.map((r) => r.financialRecord.getFinancialRecordId()))
+      ).toEqual(new Set([id]))
+      expect(id).not.toBe(
+        deterministicTelegramIncomeFinancialRecordId("other", input.sessionId)
+      )
+      expect(id).not.toBe(
+        deterministicTelegramExpenseFinancialRecordId(
+          CHURCH_ID,
+          input.sessionId
+        )
+      )
+      await assertIncome(account, 1)
+      const stored = await db
+        .collection("financial_records")
+        .findOne({ financialRecordId: id })
+      expect(stored?.status).toBe(
+        account === ACCOUNT_CASH_ID ? "RECONCILED" : "CLEARED"
+      )
+      if (account === ACCOUNT_CASH_ID) {
+        expect(f.receiptStorage.store).not.toHaveBeenCalled()
+        expect(stored?.voucher).toBeFalsy()
+      } else expect(f.uploadedVouchers).toContain(stored?.voucher)
+      expect(
+        f.storage.deleteFile.mock.calls.map(([path]) => path).sort()
+      ).toEqual(
+        f.uploadedVouchers.filter((path) => path !== stored?.voucher).sort()
+      )
+      if (account === ACCOUNT_BANK_ID) {
+        const updateUseCase = new UpdateFinancialRecord(
+          FinancialYearMongoRepository.getInstance(),
+          FinanceRecordMongoRepository.getInstance(),
+          AvailabilityAccountMongoRepository.getInstance(),
+          new ApplyFinancialRecordEffects(
+            AvailabilityAccountMongoRepository.getInstance(),
+            AvailabilityAccountMasterMongoRepository.getInstance(),
+            FinancialConfigurationMongoRepository.getInstance(),
+            CostCenterMasterMongoRepository.getInstance(),
+            MovementBankMongoRepository.getInstance(),
+            BankMongoRepository.getInstance()
+          )
+        )
+
+        await updateUseCase.execute({
+          financialRecord: { ...stored, id: stored!._id.toString() },
+          status: FinancialRecordStatus.RECONCILED,
+        })
+        expect(
+          (
+            await db
+              .collection("financial_records")
+              .findOne({ financialRecordId: id })
+          )?.status
+        ).toBe("RECONCILED")
+      }
+      await db
+        .collection("financial_months")
+        .updateOne(
+          { churchId: CHURCH_ID, month: 10, year: 2026 },
+          { $set: { closed: true } }
+        )
+      await db
+        .collection("financial_concepts")
+        .updateMany({}, { $set: { active: false } })
+      const retry = incomeRegistration()
+      await retry.service.execute(input)
+      expect(retry.receiptStorage.store).not.toHaveBeenCalled()
+      await assertIncome(account, 1)
+    }
+  )
+  it("Telegram INCOME sums two concurrent sessions", async () => {
+    await seedIncome()
+    const f = incomeRegistration()
+    await Promise.all(
+      ["one", "two"].map((id) =>
+        f.service.execute(incomeInput(ACCOUNT_BANK_ID, id))
+      )
+    )
+    await assertIncome(ACCOUNT_BANK_ID, 2)
+  })
+  it("separates Telegram INCOME across churches and EXPENSE in the same session", async () => {
+    await seedIncome()
+    await seedExpenseConcept()
+    const session = "shared"
+    const other = "church-2"
+    await seedStandardMonths(other)
+    await seedAccount("cash-2", {
+      accountType: AccountType.CASH,
+      balance: 1000,
+      symbol: "R$",
+    })
+    await db
+      .collection("availability_accounts")
+      .updateOne(
+        { availabilityAccountId: "cash-2" },
+        { $set: { churchId: other } }
+      )
+    await db.collection("financial_concepts").insertOne(
+      buildConcept({
+        churchId: other,
+        financialConceptId: "concept-2",
+      }).toPrimitives()
+    )
+    const { configuration, ...dependencies } =
+      createTelegramExpenseRegistration().dependencies
+    const user = await dependencies.users.findByUserId("user-1")
+    dependencies.users = {
+      findByUserId: async () =>
+        ({ ...user, getChurchId: () => other }) as never,
+    }
+    const second = incomeInput(ACCOUNT_CASH_ID, session)
+    second.churchId = other
+    second.availabilityAccountId = "cash-2"
+    second.requestedFinancialConcepts = [
+      { financialConceptId: "concept-2", name: "Concept" },
+    ]
+    second.response.financialConcept.financialConceptId = "concept-2"
+    await incomeRegistration().service.execute(
+      incomeInput(ACCOUNT_CASH_ID, session)
+    )
+    await new TelegramIncomeRegistration(dependencies).execute(second)
+    await createTelegramExpenseRegistration().service.execute(
+      telegramExpenseInput(session)
+    )
+    const records = await db.collection("financial_records").find().toArray()
+    expect(new Set(records.map((r) => r.financialRecordId))).toEqual(
+      new Set([
+        deterministicTelegramIncomeFinancialRecordId(CHURCH_ID, session),
+        deterministicTelegramIncomeFinancialRecordId(other, session),
+        deterministicTelegramExpenseFinancialRecordId(CHURCH_ID, session),
+      ])
+    )
+    expect(await getAccount(ACCOUNT_CASH_ID)).toMatchObject({ balance: 1200 })
+    expect(
+      await db.collection("availability_accounts").findOne({ churchId: other })
+    ).toMatchObject({ balance: 1200 })
+  })
+  it("Telegram INCOME rolls back failed effects and recovers", async () => {
+    await seedIncome()
+    const failed = incomeRegistration(
+      createUseCaseWithOverrides({
+        movementBankRepository: Object.assign(
+          Object.create(MovementBankMongoRepository.getInstance()),
+          {
+            upsert: async () => {
+              throw new Error("induced")
+            },
+          }
+        ),
+      })
+    )
+    const input = incomeInput(ACCOUNT_BANK_ID)
+    await expect(failed.service.execute(input)).rejects.toThrow(
+      "Income registration failed"
+    )
+    for (const collection of [
+      "financial_records",
+      "movement_bank",
+      "availability_accounts_master",
+      "cost_centers_master",
+    ])
+      expect(await db.collection(collection).countDocuments()).toBe(0)
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 1000 })
+    expect(failed.storage.deleteFile).not.toHaveBeenCalled()
+    await incomeRegistration().service.execute(input)
+    await assertIncome(ACCOUNT_BANK_ID, 1)
+  })
   it("registers one EXPENSE and one set of effects for ten concurrent Telegram retries", async () => {
     await seedExpenseConcept()
     const registration = createTelegramExpenseRegistration()

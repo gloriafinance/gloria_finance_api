@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util"
+import { isIncomeDate, parseIncomeAmount } from "../types/TelegramIncomeValues"
 import type Redis from "ioredis"
 import type {
   GloriaAssistanceFinancialConcept,
@@ -36,7 +38,7 @@ export type TelegramAssistanceFailureCategory =
 
 export type TelegramPurchaseRegistrationStatus = "REGISTERED" | "FAILED"
 
-export type TelegramPurchaseRegistrationState = {
+export type TelegramRegistrationState = {
   status: TelegramPurchaseRegistrationStatus
   category?:
     | "document"
@@ -52,9 +54,10 @@ export type TelegramAssistanceSuccessState = {
   version: 4
   kind: "SUCCESS"
   result: GloriaAssistanceResponse
+  incomeSessionKey?: string
   financialConcepts: GloriaAssistanceFinancialConcept[]
   pendingOperation?: TelegramPendingOperation
-  registration?: TelegramPurchaseRegistrationState
+  registration?: TelegramRegistrationState
   notification: TelegramNotification
 }
 
@@ -95,6 +98,35 @@ return 1
 
 export const TELEGRAM_ASSISTANCE_STATE_TTL_SECONDS = 172800
 const NOTIFICATION_STATUS_CAS_ATTEMPTS = 3
+const SELECTION_EVIDENCE_CAS_ATTEMPTS = 3
+
+export function telegramAssistanceStateKey(target: {
+  churchId: string
+  userId: string
+  sessionId: string
+}): string {
+  return (
+    "telegram:assistance:state:v4" +
+    ":" +
+    [target.churchId, target.userId, target.sessionId]
+      .map(encodeURIComponent)
+      .join(":")
+  )
+}
+
+export function incomeSelectionOptionsAreValid(
+  originalOptions: readonly { id: string }[],
+  currentOptions: readonly { id: string }[],
+  selectedId: string
+): boolean {
+  const originalIds = new Set(originalOptions.map((option) => option.id))
+  const currentIds = currentOptions.map((option) => option.id)
+  return (
+    new Set(currentIds).size === currentIds.length &&
+    currentIds.every((id) => originalIds.has(id)) &&
+    currentIds.includes(selectedId)
+  )
+}
 
 export async function replaceTelegramAssistanceState(
   cache: TelegramAssistanceCache,
@@ -169,6 +201,116 @@ export async function markTelegramNotificationStatus(
   return false
 }
 
+export async function persistTelegramResolvedSelection(
+  cache: TelegramAssistanceCache,
+  key: string,
+  operation: TelegramPendingOperation
+): Promise<void> {
+  if (
+    operation.status !== "RESOLVED" ||
+    !operation.selectedFinancialConcept?.id.trim() ||
+    !operation.selectedFinancialConcept.name.trim()
+  ) {
+    throw new Error("Telegram resolved selection is incomplete")
+  }
+
+  for (let attempt = 0; attempt < SELECTION_EVIDENCE_CAS_ATTEMPTS; attempt++) {
+    const raw = await cache.get(key)
+    if (!raw) throw new Error("Telegram Assistance state is missing")
+
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      throw new Error("Telegram Assistance state is invalid")
+    }
+    const state = parseTelegramAssistanceState(parsed)
+    if (!state || state.kind !== "SUCCESS" || !isRecord(parsed)) {
+      throw new Error("Telegram Assistance state is invalid")
+    }
+    if (state.registration) return
+    if (state.notification.deliveryType !== "MANUAL_CONCEPT_PROMPT") {
+      throw new Error("Telegram Assistance state does not require selection")
+    }
+
+    const candidate = state.pendingOperation
+    if (
+      !candidate ||
+      candidate.sessionId !== operation.sessionId ||
+      candidate.requestId !== operation.requestId ||
+      candidate.operationType !== operation.operationType ||
+      candidate.churchId !== operation.churchId ||
+      candidate.userId !== operation.userId ||
+      candidate.chatId !== operation.chatId ||
+      candidate.telegramUserId !== operation.telegramUserId ||
+      (candidate.memberId ?? undefined) !== (operation.memberId ?? undefined) ||
+      !isDeepStrictEqual(
+        candidate.assistanceResponse,
+        operation.assistanceResponse
+      ) ||
+      (candidate.operationType === "INCOME" &&
+        operation.operationType === "INCOME" &&
+        (candidate.incomeMode !== operation.incomeMode ||
+          candidate.country !== operation.country))
+    ) {
+      throw new Error("Telegram Assistance selection evidence is inconsistent")
+    }
+    if (
+      !isDeepStrictEqual(
+        candidate.options.map((option) => option.id),
+        state.financialConcepts.map((concept) => concept.financialConceptId)
+      ) ||
+      !incomeSelectionOptionsAreValid(
+        candidate.options,
+        operation.options,
+        operation.selectedFinancialConcept.id
+      ) ||
+      !state.financialConcepts.some(
+        (concept) =>
+          concept.financialConceptId === operation.selectedFinancialConcept?.id
+      )
+    ) {
+      throw new Error(
+        "Telegram selected concept is not in the original catalog"
+      )
+    }
+
+    if (candidate.status === "RESOLVED") {
+      if (
+        candidate.selectedFinancialConcept?.id !==
+          operation.selectedFinancialConcept.id ||
+        candidate.selectedFinancialConcept?.name !==
+          operation.selectedFinancialConcept.name ||
+        candidate.revision !== operation.revision ||
+        candidate.page !== operation.page
+      ) {
+        throw new Error("Telegram resolved selection cannot be changed")
+      }
+      return
+    }
+
+    const nextState = {
+      ...parsed,
+      pendingOperation: {
+        ...candidate,
+        status: "RESOLVED",
+        selectedFinancialConcept: {
+          id: operation.selectedFinancialConcept.id,
+          name: operation.selectedFinancialConcept.name,
+        },
+        revision: operation.revision,
+        page: operation.page,
+        updatedAt: operation.updatedAt ?? Date.now(),
+      },
+    }
+    if (await replaceTelegramAssistanceState(cache, key, raw, nextState)) {
+      return
+    }
+  }
+
+  throw new Error("Telegram selection evidence could not be persisted")
+}
+
 function parseSuccessState(
   value: VersionedRecord
 ): ParsedTelegramAssistanceSuccessState | undefined {
@@ -182,7 +324,28 @@ function parseSuccessState(
   const pendingOperation = isPendingOperation(value.pendingOperation)
     ? value.pendingOperation
     : undefined
-  const registration = isPurchaseRegistrationState(value.registration)
+  if (notification.action === "INCOME") {
+    if (
+      !isNonEmptyString(value.incomeSessionKey) ||
+      !isRecord(value.result) ||
+      value.result.operationType !== "INCOME" ||
+      !financialConcepts.length ||
+      new Set(financialConcepts.map((c) => c.financialConceptId)).size !==
+        financialConcepts.length
+    )
+      return undefined
+    if (
+      pendingOperation &&
+      (!isDeepStrictEqual(pendingOperation.assistanceResponse, value.result) ||
+        pendingOperation.requestId !== value.result.requestId ||
+        !isDeepStrictEqual(
+          pendingOperation.options.map((o) => o.id),
+          financialConcepts.map((c) => c.financialConceptId)
+        ))
+    )
+      return undefined
+  }
+  const registration = isRegistrationState(value.registration)
     ? value.registration
     : undefined
   if (value.registration !== undefined && !registration) return undefined
@@ -211,12 +374,25 @@ function parseSuccessState(
   ) {
     return undefined
   }
+  if (
+    pendingOperation?.status === "RESOLVED" &&
+    !financialConcepts.some(
+      (concept) =>
+        concept.financialConceptId ===
+        pendingOperation.selectedFinancialConcept?.id
+    )
+  ) {
+    return undefined
+  }
 
   return {
     version: TELEGRAM_ASSISTANCE_STATE_VERSION,
     kind: "SUCCESS",
     result: value.result,
     financialConcepts,
+    ...(isNonEmptyString(value.incomeSessionKey)
+      ? { incomeSessionKey: value.incomeSessionKey }
+      : {}),
     ...(pendingOperation !== undefined ? { pendingOperation } : {}),
     ...(registration !== undefined ? { registration } : {}),
     notification,
@@ -380,9 +556,9 @@ function isFailureCategory(
   )
 }
 
-function isPurchaseRegistrationState(
+function isRegistrationState(
   value: unknown
-): value is TelegramPurchaseRegistrationState {
+): value is TelegramRegistrationState {
   if (!isRecord(value)) return false
   const category = value.category
   return (
@@ -425,20 +601,7 @@ function isPendingOperation(value: unknown): value is TelegramPendingOperation {
   const options = value.options
   const operationType = value.operationType
   const assistanceResponse = value.assistanceResponse
-  return (
-    isNonEmptyString(value.sessionId) &&
-    isNonEmptyString(value.requestId) &&
-    (operationType === "PURCHASE" || operationType === "EXPENSE") &&
-    isNonEmptyString(value.churchId) &&
-    isNonEmptyString(value.userId) &&
-    isNonEmptyString(value.chatId) &&
-    isNonEmptyString(value.telegramUserId) &&
-    (value.memberId === undefined || isNonEmptyString(value.memberId)) &&
-    isNonEmptyString(value.costCenterId) &&
-    isNonEmptyString(value.availabilityAccountId) &&
-    isNonEmptyString(value.description) &&
-    isRecord(assistanceResponse) &&
-    assistanceResponse.operationType === operationType &&
+  const optionsValid =
     Array.isArray(options) &&
     options.every(
       (option) =>
@@ -447,7 +610,47 @@ function isPendingOperation(value: unknown): value is TelegramPendingOperation {
         isNonEmptyString(option.label) &&
         (option.description === undefined ||
           typeof option.description === "string")
-    ) &&
+    )
+  const selected = value.selectedFinancialConcept
+  const selectedValid =
+    isRecord(selected) &&
+    isNonEmptyString(selected.id) &&
+    isNonEmptyString(selected.name)
+  const pending = value.status === "PENDING"
+  const resolved = operationType === "INCOME" && value.status === "RESOLVED"
+  return (
+    isNonEmptyString(value.sessionId) &&
+    isNonEmptyString(value.requestId) &&
+    (operationType === "INCOME"
+      ? !("costCenterId" in value) &&
+        isNonEmptyString(value.country) &&
+        Array.isArray(attachments) &&
+        isRecord(assistanceResponse) &&
+        (value.incomeMode === "CASH"
+          ? attachments.length === 0 &&
+            !("income" in assistanceResponse) &&
+            isNonEmptyString(value.receivedAmount) &&
+            parseIncomeAmount(value.receivedAmount, "en") ===
+              value.receivedAmount &&
+            isNonEmptyString(value.receivedDate) &&
+            isIncomeDate(value.receivedDate)
+          : value.incomeMode === "BANK" &&
+            attachments.length === 1 &&
+            "income" in assistanceResponse &&
+            !("receivedDate" in value) &&
+            !("receivedAmount" in value))
+      : (operationType === "PURCHASE" || operationType === "EXPENSE") &&
+        isNonEmptyString(value.costCenterId)) &&
+    isNonEmptyString(value.churchId) &&
+    isNonEmptyString(value.userId) &&
+    isNonEmptyString(value.chatId) &&
+    isNonEmptyString(value.telegramUserId) &&
+    (value.memberId === undefined || isNonEmptyString(value.memberId)) &&
+    isNonEmptyString(value.availabilityAccountId) &&
+    isNonEmptyString(value.description) &&
+    isRecord(assistanceResponse) &&
+    assistanceResponse.operationType === operationType &&
+    optionsValid &&
     Array.isArray(attachments) &&
     attachments.every(
       (attachment) =>
@@ -459,7 +662,13 @@ function isPendingOperation(value: unknown): value is TelegramPendingOperation {
           (typeof attachment.fileSize === "number" &&
             Number.isFinite(attachment.fileSize)))
     ) &&
-    value.status === "PENDING" &&
+    (pending || resolved) &&
+    (resolved
+      ? selectedValid &&
+        (options as Array<Record<string, unknown>>).some(
+          (option) => option.id === (selected as Record<string, unknown>).id
+        )
+      : value.selectedFinancialConcept === undefined) &&
     typeof value.revision === "number" &&
     Number.isInteger(value.revision) &&
     value.revision >= 0 &&

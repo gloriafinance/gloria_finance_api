@@ -13,7 +13,7 @@ import type {
 
 import type { AssistanceIncomeMode } from "../AssistanceContract"
 
-function incomeModeForAccount(
+export function incomeModeForAccount(
   type: AccountType
 ): AssistanceIncomeMode | undefined {
   switch (type) {
@@ -25,6 +25,28 @@ function incomeModeForAccount(
     default:
       return undefined
   }
+}
+
+export function incomeModeForAvailabilityAccount(
+  account: Pick<
+    Awaited<ReturnType<IAvailabilityAccountRepository["many"]>>[number],
+    "getType" | "getSource"
+  >
+): AssistanceIncomeMode | undefined {
+  const type = account.getType()
+  const incomeMode = incomeModeForAccount(type)
+  if (incomeMode !== "BANK" || type !== AccountType.BANK) {
+    return incomeMode
+  }
+
+  const source: unknown = account.getSource()
+  const bankId =
+    source && typeof source === "object"
+      ? (source as { bankId?: unknown }).bankId
+      : undefined
+  return typeof bankId === "string" && bankId.trim().length > 0
+    ? incomeMode
+    : undefined
 }
 
 export interface TelegramFinancialCatalogs {
@@ -64,7 +86,7 @@ export class FinancialTools implements TelegramFinancialCatalogs {
         })
         if (action === "INCOME") {
           return accounts.flatMap((account) => {
-            const incomeMode = incomeModeForAccount(account.getType())
+            const incomeMode = incomeModeForAvailabilityAccount(account)
             return incomeMode ? [{ ...optionFor(account), incomeMode }] : []
           })
         }
