@@ -46,3 +46,13 @@ export type ScheduleEventDTO = {
 }
 
 export type ScheduleEventPrimitives = ScheduleEventDTO
+
+/** Public agenda projection, independent of event assignments and actors. */
+export type UpcomingScheduleEventDTO = {
+  type: ScheduleEventType
+  title: string
+  startsAt: Date
+  endsAt: Date
+  timezone: string
+  location: ScheduleLocationDTO
+}
