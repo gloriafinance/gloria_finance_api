@@ -3560,11 +3560,12 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         expect((await action("confirm",next)).status).toBe(200)
       }
       expect(await erp.collection("financial_records").countDocuments({type:"OUTGO",source:"MANUAL",status:"CLEARED",churchId})).toBe(3)
+      const period = {churchId, year:new Date(date).getUTCFullYear(), month:new Date(date).getUTCMonth()+1}
       for(const availabilityAccountId of [args.availabilityAccountId,"expense-wallet","expense-bank"]) {
-        expect((await erp.collection("availability_accounts").findOne({availabilityAccountId}))?.balance).toBe(89.75)
-        expect((await erp.collection("availability_accounts_master").findOne({availabilityAccountId}))?.totalOutput).toBe(10.25)
+        expect((await erp.collection("availability_accounts").findOne({churchId,availabilityAccountId}))?.balance).toBe(89.75)
+        expect((await erp.collection("availability_accounts_master").findOne({...period,"availabilityAccount.availabilityAccountId":availabilityAccountId,"availabilityAccount.symbol":"R$"}))?.totalOutput).toBe(10.25)
       }
-      expect((await erp.collection("cost_centers_master").findOne({churchId,costCenterId:"expense-center"}))?.total).toBe(30.75)
+      expect((await erp.collection("cost_centers_master").findOne({...period,"costCenter.costCenterId":"expense-center",symbol:"R$"}))?.total).toBe(30.75)
       expect(await erp.collection("movement_bank").countDocuments({churchId,bankId:"expense-bank-id",amount:10.25})).toBe(1)
       const cancel=await prepare()
       expect((await action("cancel",cancel)).status).toBe(200)
