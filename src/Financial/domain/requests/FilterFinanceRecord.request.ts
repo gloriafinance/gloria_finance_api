@@ -7,8 +7,8 @@ export type FilterFinanceRecordRequest = {
   referenceType?: string
   referenceEntityId?: string
   churchId: string
-  startDate?: Date
-  endDate?: Date
+  startDate?: string
+  endDate?: string
   page: number
   perPage: number
 }

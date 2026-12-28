@@ -816,8 +816,8 @@ describe("Financial reporting consistency", () => {
 
     const request: FinanceRecordReportRequest = {
       churchId: "church-001",
-      startDate: new Date("2025-10-01T00:00:00.000Z"),
-      endDate: new Date("2025-10-31T23:59:59.999Z"),
+      startDate: "2025-10-01",
+      endDate: "2025-10-31",
       format: "pdf",
       page: 1,
       perPage: 100,
@@ -921,8 +921,8 @@ describe("Financial reporting consistency", () => {
 
     const financeRequest: FinanceRecordReportRequest = {
       churchId: "church-001",
-      startDate: new Date("2025-10-01T00:00:00.000Z"),
-      endDate: new Date("2025-10-31T23:59:59.999Z"),
+      startDate: "2025-10-01",
+      endDate: "2025-10-31",
       format: "pdf",
       page: 1,
       perPage: 100,

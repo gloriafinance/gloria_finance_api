@@ -81,6 +81,31 @@ import {
 } from "@/Shared/adapter"
 import { promises as fs } from "node:fs"
 
+type FinanceRecordListQuery = Omit<
+  FilterFinanceRecordRequest,
+  "churchId" | "page" | "perPage"
+> & { page: string; perPage: string }
+
+type FinanceRecordExportQuery = Omit<
+  FinanceRecordListQuery,
+  "page" | "perPage"
+> & {
+  page?: string
+  perPage?: string
+  format?: FinanceRecordReportFormat
+}
+
+const parsePageNumber = (value: string): number => {
+  if (typeof value !== "string" || !/^[1-9]\d*$/.test(value)) {
+    throw new GenericException("Invalid financial records pagination")
+  }
+  const parsed = Number(value)
+  if (!Number.isSafeInteger(parsed)) {
+    throw new GenericException("Invalid financial records pagination")
+  }
+  return parsed
+}
+
 const DEFAULT_PAGE = 1
 const DEFAULT_PER_PAGE = 1000
 
@@ -283,17 +308,23 @@ export class FinancialRecordController {
   @Get("/export")
   @Use([PermissionMiddleware, Can("financial_records", "reports")])
   async export(
-    @Query() params: FinanceRecordReportRequest,
+    @Query() params: FinanceRecordExportQuery,
     @Res() res: ServerResponse,
     @Req() req: AuthenticatedRequest
   ) {
     try {
-      const normalizedRequest: FinanceRecordReportRequest = {
+      const normalizedRequest: Omit<FinanceRecordReportRequest, "lang"> = {
         ...params,
         churchId: req.auth.churchId,
         format: sanitizeFormat(params.format),
-        page: params.page ?? DEFAULT_PAGE,
-        perPage: params.perPage ?? DEFAULT_PER_PAGE,
+        page:
+          params.page === undefined
+            ? DEFAULT_PAGE
+            : parsePageNumber(params.page),
+        perPage:
+          params.perPage === undefined
+            ? DEFAULT_PER_PAGE
+            : parsePageNumber(params.perPage),
       }
 
       this.logger.info("Processando solicitação de relatório financeiro", {
@@ -333,12 +364,17 @@ export class FinancialRecordController {
   @Get("/")
   @Use([PermissionMiddleware, Can("financial_records", "read")])
   async fetching(
-    @Query() q: FilterFinanceRecordRequest,
+    @Query() q: FinanceRecordListQuery,
     @Res() res: ServerResponse,
     @Req() req: AuthenticatedRequest
   ) {
     try {
-      const filter = { ...q, churchId: req.auth.churchId }
+      const filter: FilterFinanceRecordRequest = {
+        ...q,
+        churchId: req.auth.churchId,
+        page: parsePageNumber(q.page),
+        perPage: parsePageNumber(q.perPage),
+      }
       this.logger.info(
         `Filtering financial records with: ${JSON.stringify(filter)}`
       )
