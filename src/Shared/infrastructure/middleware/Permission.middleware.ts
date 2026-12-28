@@ -11,6 +11,7 @@ import type {
   ServerResponse,
 } from "bun-platform-kit"
 import { Logger } from "@/Shared/adapter/CustomLogger"
+import { HttpStatus } from "@/Shared/domain"
 
 const authorizationService = AuthorizationService.getInstance(
   UserAssignmentMongoRepository.getInstance(),
@@ -46,6 +47,15 @@ export const PermissionMiddleware = async (
       return res.status(403).send({
         message: "Token payload missing scope information.",
       })
+    }
+
+    if (
+      typeof payload.churchId !== "string" ||
+      payload.churchId.trim() !== payload.churchId ||
+      typeof payload?.userId !== "string" ||
+      payload.userId.trim() !== payload.userId
+    ) {
+      return res.status(HttpStatus.FORBIDDEN).send({ message: "Invalid actor" })
     }
 
     const { roles, permissions } =
