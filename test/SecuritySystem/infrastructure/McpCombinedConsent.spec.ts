@@ -1,0 +1,52 @@
+import { describe, expect, it } from "bun:test"
+import { interactionPage } from "@/SecuritySystem/infrastructure/mcp/McpInteractionPage"
+import { MCP_INCOME_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpIncomeToolPolicy"
+import { MCP_EXPENSE_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpExpenseToolPolicy"
+
+describe("MCP combined income and expense consent", () => {
+  it.each([
+    [
+      "pt-BR",
+      "Autorizar acesso e preparação de receitas e despesas",
+      "Preparar receitas ou despesas não registra dinheiro",
+      "A confirmação pessoal",
+    ],
+    [
+      "es",
+      "Autorizar acceso y preparación de ingresos y gastos",
+      "Preparar ingresos o gastos no registra dinero",
+      "La confirmación personal",
+    ],
+    [
+      "en",
+      "Authorize access and income and expense preparation",
+      "Preparing income or expenses does not record money",
+      "Personal confirmation",
+    ],
+  ])(
+    "discloses both requested preparations in %s",
+    async (language, title, note, confirmation) => {
+      const response = interactionPage(
+        {
+          kind: "consent",
+          clientName: "Synthetic host",
+          churchName: "Synthetic church",
+          scopes: [MCP_INCOME_TOOL_POLICY.scope, MCP_EXPENSE_TOOL_POLICY.scope],
+        },
+        language,
+        "/oauth",
+        "/consent"
+      )
+      expect(response.status).toBe(200)
+      const html = await response.text()
+      expect(html).toContain("<h1>" + title + "</h1>")
+      expect(html).toContain(note)
+      expect(html).toContain(confirmation)
+      for (const scope of [
+        MCP_INCOME_TOOL_POLICY.scope,
+        MCP_EXPENSE_TOOL_POLICY.scope,
+      ])
+        expect(html).toContain('name="scope" value="' + scope + '"')
+    }
+  )
+})

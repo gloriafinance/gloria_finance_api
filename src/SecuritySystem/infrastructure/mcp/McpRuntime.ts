@@ -9,6 +9,7 @@ import {
   mcpOAuthConfigSchema,
   type McpOAuthConfig,
 } from "../oauth/McpOAuthConfig"
+import { MCP_EXPENSE_TOOL_POLICY } from "./McpExpenseToolPolicy"
 import { MCP_PURCHASE_TOOL_POLICY } from "./McpPurchaseToolPolicy"
 import { MCP_INCOME_TOOL_POLICY } from "./McpIncomeToolPolicy"
 import {
@@ -69,6 +70,8 @@ export function readMcpOAuthConfig(): McpOAuthConfig {
   const scopes = [...MCP_READ_OAUTH_SCOPES]
   if (readFlag("MCP_INCOME_ENABLED", false))
     scopes.push(MCP_INCOME_TOOL_POLICY.scope)
+  if (readFlag("MCP_EXPENSE_ENABLED", false))
+    scopes.push(MCP_EXPENSE_TOOL_POLICY.scope)
   if (readFlag("MCP_PURCHASE_ENABLED", false))
     scopes.push(MCP_PURCHASE_TOOL_POLICY.scope)
   const erpMongoUri = required("MONGO_URI")
@@ -109,6 +112,9 @@ export function readMcpRuntimeConfig(): McpHttpBoundaryConfig | undefined {
     connectionsPage: publicOrigin + "/connections",
     ...(oauth.scopes.includes(MCP_INCOME_TOOL_POLICY.scope) && {
       incomeConfirmationPage: publicOrigin + "/income-confirmation",
+    }),
+    ...(oauth.scopes.includes(MCP_EXPENSE_TOOL_POLICY.scope) && {
+      expenseConfirmationPage: publicOrigin + "/expense-confirmation",
     }),
     ...(oauth.scopes.includes(MCP_PURCHASE_TOOL_POLICY.scope) && {
       purchaseConfirmationPage: publicOrigin + "/purchase-confirmation",

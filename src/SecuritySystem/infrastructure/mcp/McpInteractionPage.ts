@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs"
 import logoPath from "./gloria-finance-logo-horizontal.png" with { type: "file" }
 import type { McpInteractionPreview } from "../oauth/McpOAuthProvider"
 import { interactionCopy } from "./McpInteractionCopy"
+import { MCP_EXPENSE_TOOL_POLICY } from "./McpExpenseToolPolicy"
 import { MCP_PURCHASE_TOOL_POLICY } from "./McpPurchaseToolPolicy"
 import { MCP_INCOME_TOOL_POLICY } from "./McpIncomeToolPolicy"
 
@@ -185,23 +186,33 @@ export function interactionPage(
   const preparesIncome =
     preview.kind === "consent" &&
     preview.scopes.includes(MCP_INCOME_TOOL_POLICY.scope)
+  const preparesExpense =
+    preview.kind === "consent" &&
+    preview.scopes.includes(MCP_EXPENSE_TOOL_POLICY.scope)
   const preparesPurchase =
     preview.kind === "consent" &&
     preview.scopes.includes(MCP_PURCHASE_TOOL_POLICY.scope)
+  const preparesBoth = preparesIncome && preparesExpense
   const title = login
     ? copy.loginTitle
     : preparesPurchase
       ? copy.purchaseConsentTitle
-      : preparesIncome
-        ? copy.incomeConsentTitle
-        : copy.consentTitle
+      : preparesBoth
+        ? copy.combinedConsentTitle
+        : preparesExpense
+          ? copy.expenseConsentTitle
+          : preparesIncome
+            ? copy.incomeConsentTitle
+            : copy.consentTitle
   const intro = login
     ? copy.loginIntro
-    : preparesIncome || preparesPurchase
+    : preparesIncome || preparesExpense || preparesPurchase
       ? copy.incomeConsentIntro
       : copy.consentIntro
   const choose =
-    preparesIncome || preparesPurchase ? copy.incomeChoose : copy.choose
+    preparesIncome || preparesExpense || preparesPurchase
+      ? copy.incomeChoose
+      : copy.choose
   const endpoint = issuerPath + (login ? "/gloria/login" : "/oauth2/consent")
   const details = `<dl><dt>${escapeHtml(copy.client)}</dt><dd>${escapeHtml(preview.clientName)}</dd>
     ${preview.kind === "consent" ? `<dt>${escapeHtml(copy.church)}</dt><dd>${escapeHtml(preview.churchName)}</dd>` : ""}</dl>`
@@ -222,7 +233,7 @@ export function interactionPage(
         })
         .join(
           ""
-        )}</fieldset><p class="muted">${escapeHtml(preparesPurchase ? copy.purchaseNote : preparesIncome ? copy.incomeNote : copy.readOnly)}</p>`
+        )}</fieldset><p class="muted">${escapeHtml(preparesPurchase ? copy.purchaseNote : preparesBoth ? copy.combinedNote : preparesExpense ? copy.expenseNote : preparesIncome ? copy.incomeNote : copy.readOnly)}</p>`
   }
   const content = `<h1>${escapeHtml(title)}</h1><p>${escapeHtml(intro)}</p>${details}
     <form id="interaction" method="post" data-kind="${preview.kind}" data-endpoint="${escapeHtml(endpoint)}" data-consent-path="${escapeHtml(consentPath)}" data-working="${escapeHtml(copy.working)}" data-restart="${escapeHtml(copy.restart)}" data-invalid-credentials="${escapeHtml(copy.invalidCredentials)}" data-choose="${escapeHtml(choose)}">

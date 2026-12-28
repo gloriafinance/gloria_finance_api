@@ -103,21 +103,19 @@ tenant. No se usan el nombre, las etiquetas comerciales ni coincidencias de text
 existencia de `source.bankId` por sí sola tampoco bloquea una cuenta: una BANK manual
 activa y propia de la iglesia es elegible.
 
-Una cuenta BANK o WALLET vinculada a un banco con `isConnectedProvider()` queda fuera del
-catálogo y se vuelve a rechazar antes de descargar comprobantes, antes de llamar a
-Assistance y antes de crear el registro financiero. Hoy esa condición cubre Asaas a
-través de `Bank.provider`; también cubre cualquier proveedor conectado que el modelo
-admita en el futuro. BANK sin vínculo válido, banco inactivo o banco de otra iglesia
-queda bloqueado. El rechazo se registra como `telegram.income.account_rejected` con
-motivo `automatic_provider_credit` cuando corresponde.
+Una cuenta BANK o WALLET vinculada a un banco con `isConnectedProvider()` también puede
+recibir ingresos externos al flujo de cobro online. Por eso una cuenta Asaas activa,
+propia de la iglesia y con `source.bankId` válido aparece en el catálogo INCOME y se
+revalida de la misma forma antes de descargar comprobantes y crear el registro
+financiero. BANK sin vínculo válido, banco inexistente, inactivo o de otra iglesia
+queda bloqueado.
 
 Asaas busca la disponibilidad por `source.bankId` del evento, sin filtrar el tipo en esa
-consulta. Por eso se excluyen tanto BANK como WALLET que puedan recibir abonos
-automáticos. Un PIX registrado por webhook con identidad del proveedor y
-`bankingExternalReference` puede volver a registrarse por Telegram. La idempotencia por
-sesión evita repetir efectos de la misma sesión, pero no impide que un usuario registre
-voluntariamente el mismo comprobante en dos sesiones distintas. No se deduplica por
-importe, fecha o concepto y no se modifica el webhook ni el reconciliador.
+consulta. Un comprobante de ingreso externo puede registrarse por Telegram incluso en
+una cuenta conectada a Asaas; esto no modifica el webhook ni el reconciliador. La
+idempotencia por sesión evita repetir efectos de la misma sesión, pero no detecta
+duplicidades entre un registro manual de Telegram y un pago que ya fue contabilizado
+por webhook. Tampoco deduplica entre sesiones por importe, fecha o concepto.
 
 La conciliación automática busca candidatos PENDING o CLEARED por iglesia, cuenta,
 dirección, importe y fecha ±1 día. También existe vinculación manual. Pasar de
@@ -148,7 +146,7 @@ comprobante.
 | E2E-04 VE BANK | Repetir E2E-03 en una iglesia VE con comprobante real. | Mismos resultados financieros, moneda de la cuenta sin conversión y evidencia equivalente para VE. | PENDIENTE |
 | E2E-05 CASH manual | Preparar una respuesta `VALID + UNDEFINED/ERROR` y seleccionar un concepto INCOME mostrado. | No se llama Assistance por segunda vez; RESOLVED, evidencia Redis, registro `RECONCILED` una vez y recuperación idempotente tras repetir el job. | PENDIENTE |
 | E2E-06 BANK manual | Cuenta BANK elegible, comprobante válido y clasificación `VALID + UNDEFINED/ERROR`; seleccionar concepto permitido. | RESOLVED antes de la continuación; voucher, `CLEARED`, un `DEPOSIT`, sin duplicar saldos/maestros al repetir. | PENDIENTE |
-| E2E-07 cuenta con abono automático | Seleccionar una BANK/WALLET cuyo banco tiene `isConnectedProvider()` (Asaas). | La cuenta no aparece en el catálogo; si se fuerza el callback, se rechaza antes de descarga/Assistance/registro y aparece `automatic_provider_credit` en logs. | PENDIENTE |
+| E2E-07 ingreso externo en Asaas | Seleccionar una BANK/WALLET activa y propia cuyo banco tiene `isConnectedProvider()` (Asaas), adjuntar un comprobante de ingreso externo al cobro online, escribir el motivo y finalizar. | La cuenta aparece en el catálogo; Assistance recibe el comprobante y el registro INCOME se crea como `CLEARED` con el voucher original. Repetir el mismo job conserva la idempotencia por sesión. Comprobar que un pago ya contabilizado por webhook no se detecta como duplicado automáticamente. | PENDIENTE |
 
 Para E2E-05/E2E-06 también probar catálogo reducido o reordenado, callback obsoleto,
 cancelación y permiso revocado durante la selección. Para todos los casos comprobar

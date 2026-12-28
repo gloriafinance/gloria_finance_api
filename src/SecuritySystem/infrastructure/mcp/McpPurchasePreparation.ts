@@ -3,7 +3,7 @@ import type {
   AuthorizeMcpTool,
   McpToolRequirement,
 } from "@/SecuritySystem/applications/mcp/AuthorizeMcpTool"
-import { DatabaseTransaction, Logger } from "@/Shared/adapter"
+import { Logger } from "@/Shared/adapter"
 import { DomainException } from "@/Shared/domain/exceptions/domain-exception"
 import { GenericException } from "@/Shared/domain"
 import { StorageProviderService } from "@/Shared/infrastructure"
@@ -19,6 +19,8 @@ import {
   FinancialConceptMongoRepository,
   FinancialConfigurationMongoRepository,
 } from "@/FinanceConfig/infrastructure/presistence"
+import { Purchase } from "@/Purchases/domain"
+import { PurchaseMongoRepository } from "@/Purchases/infrastructure/persistence/PurchaseMongoRepository"
 import { createRecordPurchase } from "@/Purchases/infrastructure/factories/PurchaseUseCaseFactory"
 import { preparePurchasePayload } from "@/Purchases/infrastructure/services/PreparePurchasePayload.service"
 import type { McpPurchaseSelection } from "../../domain/McpPurchaseOperation"
@@ -45,7 +47,32 @@ export class McpPurchasePreparation {
       "accountName" | "accountType" | "financialConceptName" | "costCenterName"
     >
   ) {
-    const { churchId } = reference
+    const { account, concept, costCenter } = await this.select(
+      reference.churchId,
+      request
+    )
+    const operation = McpPurchaseOperation.create(
+      reference,
+      {
+        ...request,
+        accountName: account.getAccountName(),
+        accountType: account.getType(),
+        financialConceptName: concept.getName(),
+        costCenterName: costCenter.getCostCenterName(),
+      },
+      new Date()
+    )
+    await this.operations.create(operation)
+    return operation
+  }
+
+  private async select(
+    churchId: string,
+    request: Pick<
+      McpPurchaseSelection,
+      "availabilityAccountId" | "financialConceptId" | "costCenterId" | "symbol"
+    >
+  ) {
     const [account, concept, costCenter] = await Promise.all([
       new SearchAvailabilityAccount(
         AvailabilityAccountMongoRepository.getInstance()
@@ -68,19 +95,7 @@ export class McpPurchasePreparation {
       costCenter.toPrimitives().active !== true
     )
       throw new GenericException("Purchase selection unavailable")
-    const operation = McpPurchaseOperation.create(
-      reference,
-      {
-        ...request,
-        accountName: account.getAccountName(),
-        accountType: account.getType(),
-        financialConceptName: concept.getName(),
-        costCenterName: costCenter.getCostCenterName(),
-      },
-      new Date()
-    )
-    await this.operations.create(operation)
-    return operation
+    return { account, concept, costCenter }
   }
 
   async status(reference: McpGrantReference, operationId: string) {
@@ -133,9 +148,9 @@ export class McpPurchasePreparation {
     }
   }
 
-  async confirm(userId: string, operationId: string, invoiceFile: File) {
+  async confirm(userId: string, operationId: string, invoiceFile?: File) {
     let actor = await this.identity.execute(userId)
-    const operation = await this.operations.one({
+    let operation = await this.operations.one({
       operationId,
       userId,
       churchId: actor.churchId,
@@ -143,26 +158,6 @@ export class McpPurchasePreparation {
     if (!operation)
       throw new McpPurchaseOperationError("MCP_PURCHASE_NOT_FOUND")
     const draft = operation.toPrimitives()
-    if (operation.statusAt(new Date()) !== McpPurchaseOperationStatus.PENDING)
-      return purchaseOperationStatus(operation)
-    await this.authorization.authorizeHuman(actor, draft, this.requirement)
-    // External storage is outside the Mongo transaction. The unique object
-    // is removed only when the transaction definitely did not reference it.
-    const request = await preparePurchasePayload(
-      {
-        availabilityAccountId: draft.availabilityAccountId,
-        financialConceptId: draft.financialConceptId,
-        costCenterId: draft.costCenterId,
-        purchaseDate: draft.purchaseDate,
-        total: draft.total,
-        tax: draft.tax,
-        description: draft.description,
-        items: draft.items,
-      },
-      actor,
-      [invoiceFile]
-    )
-    const invoice = request.invoice
     const filter = {
       operationId,
       userId,
@@ -170,78 +165,140 @@ export class McpPurchasePreparation {
       clientId: draft.clientId,
       grantId: draft.grantId,
     }
-    const cleanup = async () => {
+    const current = () => this.operations.one(filter).catch(() => null)
+    const status = operation.statusAt(new Date())
+    if (
+      status !== McpPurchaseOperationStatus.PENDING &&
+      status !== McpPurchaseOperationStatus.CONFIRMING
+    )
+      return purchaseOperationStatus(operation)
+    await this.authorization.authorizeHuman(actor, draft, this.requirement)
+    const payload = {
+      availabilityAccountId: draft.availabilityAccountId,
+      financialConceptId: draft.financialConceptId,
+      costCenterId: draft.costCenterId,
+      purchaseDate: draft.purchaseDate,
+      total: draft.total,
+      tax: draft.tax,
+      description: draft.description,
+      items: draft.items,
+    }
+    const cleanup = async (invoice: string) => {
       await StorageProviderService.getInstance()
         .deleteFile(invoice)
         .catch(() =>
           this.logger.warn("Purchase invoice cleanup failed", { operationId })
         )
     }
-    // Upload can outlive the grant or ERP permissions. Re-resolve the
-    // current actor before entering the financial transaction.
-    try {
-      actor = await this.identity.execute(userId)
-      await this.authorization.authorizeHuman(actor, draft, this.requirement)
-    } catch (error) {
-      await cleanup()
-      throw error
+    if (status === McpPurchaseOperationStatus.PENDING) {
+      if (!invoiceFile)
+        throw new GenericException("Original invoice is required")
+      // Manual payload preparation validates the period before storage.
+      const { invoice } = await preparePurchasePayload(payload, actor, [
+        invoiceFile,
+      ])
+      try {
+        // An upload may outlive the grant. Re-resolve prior to the protocol claim.
+        actor = await this.identity.execute(userId)
+        await this.authorization.authorizeHuman(actor, draft, this.requirement)
+        await this.select(actor.churchId, draft)
+      } catch (error) {
+        await cleanup(invoice)
+        throw error
+      }
+      try {
+        await this.operations.beginConfirmation(operation, invoice, new Date())
+      } catch {
+        // Read the durable claim: a failed acknowledgement is not proof of failure.
+      }
+      const observed = await current()
+      if (!observed)
+        throw new McpPurchaseOperationError("MCP_PURCHASE_OUTCOME_UNKNOWN")
+      operation = observed
+      const state = operation.toPrimitives()
+      if (state.status === McpPurchaseOperationStatus.CONFIRMING) {
+        if (state.invoice !== invoice) await cleanup(invoice)
+      } else if (state.status === McpPurchaseOperationStatus.CONFIRMED) {
+        if (state.receipt.invoice !== invoice) await cleanup(invoice)
+        return purchaseOperationStatus(operation)
+      } else if (
+        operation.statusAt(new Date()) !== McpPurchaseOperationStatus.PENDING
+      ) {
+        await cleanup(invoice)
+        return purchaseOperationStatus(operation)
+      } else {
+        // Unknown claim outcome. Do not delete a potentially selected invoice.
+        throw new McpPurchaseOperationError("MCP_PURCHASE_OUTCOME_UNKNOWN")
+      }
     }
+    const claimed = operation.toPrimitives()
+    if (claimed.status !== McpPurchaseOperationStatus.CONFIRMING)
+      return purchaseOperationStatus(operation)
+    const sessionId = "mcp:" + operationId
+    const purchaseId = Purchase.deterministicPurchaseId(
+      draft.churchId,
+      sessionId
+    )
+    const purchases = PurchaseMongoRepository.getInstance()
+    const request = {
+      ...payload,
+      sessionId,
+      churchId: draft.churchId,
+      createdBy: actor.name,
+      invoice: claimed.invoice,
+    }
+    // Like Telegram, replay uses the existing deterministic purchase identity
+    // and its exact invoice. RecordPurchase performs the transactional validation.
+    const existing = await purchases.one({
+      purchaseId,
+      churchId: draft.churchId,
+    })
+    if (existing && existing.getInvoiceFile() !== claimed.invoice)
+      throw new GenericException(
+        "Purchase operation conflicts with stored invoice"
+      )
+    if (!existing && status === McpPurchaseOperationStatus.CONFIRMING)
+      await this.select(actor.churchId, draft)
     this.logger.info("Confirming paid purchase", {
       operationId,
       churchId: actor.churchId,
     })
+    const record = createRecordPurchase()
+    let purchase: Purchase
     try {
-      const result = await DatabaseTransaction.run(async (tx) => {
-        const current = await this.operations.one(filter, { transaction: tx })
-        if (!current)
-          throw new McpPurchaseOperationError("MCP_PURCHASE_NOT_FOUND")
-        if (current.statusAt(new Date()) !== McpPurchaseOperationStatus.PENDING)
-          return current
-        const purchase = await createRecordPurchase().execute(
-          { ...request, createdBy: actor.name },
-          tx
-        )
-        // CAS after the existing case; failure rolls back the purchase AND all ledger effects.
-        if (
-          !(await this.operations.confirmPending(
-            operation,
-            new Date(),
-            purchase.getPurchaseId(),
-            invoice,
-            tx
-          ))
-        )
-          throw new McpPurchaseOperationError("MCP_PURCHASE_SELECTION_CHANGED")
-        const committed = await this.operations.one(filter, { transaction: tx })
-        if (!committed)
-          throw new McpPurchaseOperationError("MCP_PURCHASE_OUTCOME_UNKNOWN")
-        return committed
-      })
-      const data = result.toPrimitives()
-      if (
-        data.status !== McpPurchaseOperationStatus.CONFIRMED ||
-        data.receipt.invoice !== invoice
-      )
-        await cleanup()
-      return purchaseOperationStatus(result)
+      purchase = await record.execute(request)
     } catch (error) {
-      const observed = await this.operations.one(filter).catch(() => null)
-      const state = observed?.toPrimitives()
-      if (state?.status === McpPurchaseOperationStatus.CONFIRMED && observed) {
-        if (state.receipt.invoice !== invoice) await cleanup()
-        return purchaseOperationStatus(observed)
+      const winner = await purchases
+        .one({ purchaseId, churchId: draft.churchId })
+        .catch(() => null)
+      if (winner && winner.getInvoiceFile() === claimed.invoice) {
+        // The accounting commit may have succeeded before the caller received its response.
+        // Existing RecordPurchase replay verifies the purchase and matching ledger.
+        try {
+          purchase = await record.execute(request)
+        } catch (replayError) {
+          if (replayError instanceof DomainException) throw replayError
+          throw new McpPurchaseOperationError("MCP_PURCHASE_OUTCOME_UNKNOWN")
+        }
+      } else {
+        if (error instanceof DomainException) throw error
+        throw new McpPurchaseOperationError("MCP_PURCHASE_OUTCOME_UNKNOWN")
       }
-      // Domain rejection aborts the callback before commit. Unknown commit
-      // outcome is not proof that the invoice is unreferenced.
-      if (
-        error instanceof DomainException &&
-        error.name !== "MCP_PURCHASE_OUTCOME_UNKNOWN"
-      ) {
-        await cleanup()
-        throw error
-      }
-      throw new McpPurchaseOperationError("MCP_PURCHASE_OUTCOME_UNKNOWN")
     }
+    try {
+      await this.operations.completeConfirmation(
+        operation,
+        new Date(),
+        purchase.getPurchaseId(),
+        purchase.getInvoiceFile()
+      )
+    } catch {
+      // The purchase is durable. Recover its receipt from the same operation on retry.
+    }
+    const completed = await current()
+    if (!completed)
+      throw new McpPurchaseOperationError("MCP_PURCHASE_OUTCOME_UNKNOWN")
+    return purchaseOperationStatus(completed)
   }
 
   async cancel(userId: string, operationId: string) {

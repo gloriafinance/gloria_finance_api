@@ -55,7 +55,6 @@ type IncomeAvailabilityAccount = Pick<
 type IncomeBank = {
   getChurchId(): string
   isActive(): boolean
-  isConnectedProvider(): boolean
 }
 
 export function incomeBankIdForAvailabilityAccount(
@@ -88,7 +87,7 @@ export function isIncomeAvailabilityAccountEligible(
   const bankId = incomeBankIdForAvailabilityAccount(account)
 
   // A WALLET without a bank source is manual. If it carries source.bankId,
-  // the link must be a valid bank owned by this church and not provider-owned.
+  // the link must be a valid bank owned by this church.
   if (account.getType() === AccountType.WALLET && !bankId) {
     return (
       !hasBankId ||
@@ -102,8 +101,7 @@ export function isIncomeAvailabilityAccountEligible(
     bankId &&
     bank &&
     bank.getChurchId() === account.getChurchId() &&
-    bank.isActive() &&
-    !bank.isConnectedProvider()
+    bank.isActive()
   )
 }
 
@@ -160,9 +158,7 @@ export class FinancialTools implements TelegramFinancialCatalogs {
               this.logger.warn("telegram.income.account_rejected", {
                 churchId,
                 availabilityAccountId: account.getAvailabilityAccountId(),
-                reason: bank?.isConnectedProvider()
-                  ? "automatic_provider_credit"
-                  : "invalid_or_unowned_bank_link",
+                reason: "invalid_or_unowned_bank_link",
               })
               return []
             }

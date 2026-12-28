@@ -18,26 +18,26 @@ export type TelegramCatalogOptions = {
 const CATALOGS_OPTS: Record<TelegramLinkReplyLocale, TelegramCatalogOptions> = {
   "pt-BR": {
     options: [
-      { action: "PURCHASE", text: "🛒Registrar uma compra" },
-      { action: "EXPENSE", text: "💸 Registrar despesa" },
-      { action: "HELP", text: "❔ Ajuda" },
       { action: "INCOME", text: "💰 Registrar receita" },
+      { action: "EXPENSE", text: "💸 Registrar despesa" },
+      { action: "PURCHASE", text: "🛒 Registrar uma compra" },
+      { action: "HELP", text: "❓ Ajuda" },
     ],
   },
   es: {
     options: [
-      { action: "PURCHASE", text: "🛒Registrar una compra" },
-      { action: "EXPENSE", text: "💸 Registrar gasto" },
-      { action: "HELP", text: "❔ Ayuda" },
       { action: "INCOME", text: "💰 Registrar ingreso" },
+      { action: "EXPENSE", text: "💸 Registrar gasto" },
+      { action: "PURCHASE", text: "🛒 Registrar una compra" },
+      { action: "HELP", text: "❓ Ayuda" },
     ],
   },
   en: {
     options: [
-      { action: "PURCHASE", text: "🛒Register purchase" },
-      { action: "EXPENSE", text: "💸 Register expense" },
-      { action: "HELP", text: "❔ Help" },
       { action: "INCOME", text: "💰 Register income" },
+      { action: "EXPENSE", text: "💸 Register expense" },
+      { action: "PURCHASE", text: "🛒 Register purchase" },
+      { action: "HELP", text: "❓ Help" },
     ],
   },
 }

@@ -9,6 +9,7 @@ import type { McpGrantReference } from "./McpGrant"
 
 export enum McpPurchaseOperationStatus {
   PENDING = "PENDING",
+  CONFIRMING = "CONFIRMING",
   CANCELLED = "CANCELLED",
   CONFIRMED = "CONFIRMED",
   EXPIRED = "EXPIRED",
@@ -46,6 +47,10 @@ type McpPurchaseOperationPrimitives = McpGrantReference &
         status:
           | McpPurchaseOperationStatus.PENDING
           | McpPurchaseOperationStatus.CANCELLED
+      }
+    | {
+        status: McpPurchaseOperationStatus.CONFIRMING
+        invoice: string
       }
     | {
         status: McpPurchaseOperationStatus.CONFIRMED

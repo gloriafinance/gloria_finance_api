@@ -1,7 +1,7 @@
 import type { PurchaseItem } from "../types/PurchaseItem.type"
 
 export type RecordPurchaseRequest = {
-  /** Present only for purchases initiated by Gloria Assistance. */
+  /** Internal idempotency identity for Gloria Assistance or MCP purchase confirmation. */
   sessionId?: string
   costCenterId: string
   financialConceptId: string

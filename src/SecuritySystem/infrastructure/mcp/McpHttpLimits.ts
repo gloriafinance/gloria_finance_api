@@ -13,6 +13,9 @@ export type McpEndpoint =
   | "connections-page"
   | "connections-login"
   | "connections-disconnect"
+  | "expense-page"
+  | "expense-confirm"
+  | "expense-cancel"
   | "purchase-page"
   | "purchase-confirm"
   | "purchase-cancel"
@@ -32,6 +35,9 @@ const LIMITS: Record<McpEndpoint, number> = {
   "connections-page": 30,
   "connections-login": 10,
   "connections-disconnect": 20,
+  "expense-page": 30,
+  "expense-confirm": 20,
+  "expense-cancel": 20,
   "purchase-page": 30,
   "purchase-confirm": 20,
   "purchase-cancel": 20,

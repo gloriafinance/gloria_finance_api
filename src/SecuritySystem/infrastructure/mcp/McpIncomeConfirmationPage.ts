@@ -122,15 +122,22 @@ const script = `
 })();
 `
 
-export function incomeConfirmationPage(
-  preview: Awaited<ReturnType<ManageMcpIncomeOperation["preview"]>> | null,
+export function financialConfirmationPage(
+  preview:
+    | (Omit<
+        Awaited<ReturnType<ManageMcpIncomeOperation["preview"]>>,
+        "status"
+      > & { status: "PENDING" | "CONFIRMED" | "CANCELLED" | "EXPIRED" })
+    | null,
   acceptLanguage: string | null,
   pagePath: string,
   loginPath: string,
-  operationId: string
+  operationId: string,
+  text: { [K in keyof typeof copies.en]: string },
+  extraRows: readonly [string, string][] = [],
+  stateId = "income-state"
 ): Response {
-  const { language, copy } = interactionCopy(acceptLanguage)
-  const text = copies[language]
+  const { copy } = interactionCopy(acceptLanguage)
   const escape = escapeHtml
   const common = `data-working="${escape(copy.working)}" data-unknown="${escape(text.unknown)}"`
   let body: string
@@ -150,9 +157,10 @@ export function incomeConfirmationPage(
     }[preview.status]
     const row = (label: string, value: string) =>
       `<dt>${escape(label)}</dt><dd>${escape(value)}</dd>`
-    body = `<p id="income-state">${escape(statusText)}</p><dl>
+    body = `<p id="${escape(stateId)}">${escape(statusText)}</p><dl>
       ${row(text.account, preview.accountName)}
       ${row(text.concept, preview.financialConceptName)}
+      ${extraRows.map(([label, value]) => row(label, value)).join("")}
       ${row(text.amount, String(preview.amount) + " " + preview.symbol)}
       ${row(text.date, preview.date)}
       ${preview.description === undefined ? "" : row(text.description, preview.description)}
@@ -176,5 +184,22 @@ export function incomeConfirmationPage(
     `<h1>${escape(text.title)}</h1>${body}<p id="message" role="status" aria-live="polite" tabindex="-1"></p><a href="${escape(page)}">${escape(text.reload)}</a><noscript><p>${escape(copy.noScript)}</p></noscript>`,
     200,
     script
+  )
+}
+
+export function incomeConfirmationPage(
+  preview: Awaited<ReturnType<ManageMcpIncomeOperation["preview"]>> | null,
+  acceptLanguage: string | null,
+  pagePath: string,
+  loginPath: string,
+  operationId: string
+): Response {
+  return financialConfirmationPage(
+    preview,
+    acceptLanguage,
+    pagePath,
+    loginPath,
+    operationId,
+    copies[interactionCopy(acceptLanguage).language]
   )
 }

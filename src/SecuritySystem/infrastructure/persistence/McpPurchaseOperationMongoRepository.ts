@@ -1,7 +1,4 @@
-import {
-  MongoRepository,
-  MongoTransaction,
-} from "@abejarano/ts-mongodb-criteria"
+import { MongoRepository } from "@abejarano/ts-mongodb-criteria"
 import type { Collection } from "mongodb"
 import {
   McpPurchaseOperation,
@@ -34,19 +31,14 @@ export class McpPurchaseOperationMongoRepository
     operation.assignId(result.insertedId.toString())
   }
 
-  async confirmPending(
+  async beginConfirmation(
     operation: McpPurchaseOperation,
-    confirmedAt: Date,
-    purchaseId: string,
     invoice: string,
-    transaction: MongoTransaction
+    now: Date
   ): Promise<boolean> {
     const collection = await this.collection()
     const { operationId, userId, churchId, clientId, grantId } =
       operation.toPrimitives()
-    const session = MongoTransaction.sessionFor(transaction)
-    if (!session)
-      throw new Error("Purchase confirmation requires a Mongo transaction")
     const result = await collection.updateOne(
       {
         operationId,
@@ -55,15 +47,39 @@ export class McpPurchaseOperationMongoRepository
         clientId,
         grantId,
         status: McpPurchaseOperationStatus.PENDING,
-        expiresAt: { $gt: confirmedAt },
+        expiresAt: { $gt: now },
+      },
+      { $set: { status: McpPurchaseOperationStatus.CONFIRMING, invoice } }
+    )
+    return result.modifiedCount === 1
+  }
+
+  async completeConfirmation(
+    operation: McpPurchaseOperation,
+    confirmedAt: Date,
+    purchaseId: string,
+    invoice: string
+  ): Promise<boolean> {
+    const collection = await this.collection()
+    const { operationId, userId, churchId, clientId, grantId } =
+      operation.toPrimitives()
+    const result = await collection.updateOne(
+      {
+        operationId,
+        userId,
+        churchId,
+        clientId,
+        grantId,
+        status: McpPurchaseOperationStatus.CONFIRMING,
+        invoice,
       },
       {
         $set: {
           status: McpPurchaseOperationStatus.CONFIRMED,
           receipt: { purchaseId, invoice, confirmedAt },
         },
-      },
-      { session }
+        $unset: { invoice: "" },
+      }
     )
     return result.modifiedCount === 1
   }

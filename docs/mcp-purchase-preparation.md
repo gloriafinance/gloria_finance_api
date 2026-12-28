@@ -12,10 +12,13 @@ La selección reutiliza SearchAvailabilityAccountByChurchId,
 SearchCostCenterByChurchId, FindFinancialConceptsByChurchIdAndTypeConcept
 y los finders exactos ya existentes. La preparación del archivo comparte
 preparePurchasePayload con el controlador manual (merge, mes y almacenamiento).
-RecordPurchase.execute acepta la transacción de confirmación para que el
-registro y el recibo MCP se comprometan juntos. El camino normal sigue abriendo
-su propia transacción y mantiene el replay de Assistance antes de validar
-catálogos. No se usa sessionId de Assistance como identidad MCP.
+RecordPurchase.execute(request) conserva exactamente su transacción existente.
+MCP usa la identidad interna determinística mcp:<operationId> en sessionId;
+no simula una sesión de Assistance ni expone ese campo al agente o REST.
+La confirmación personal persiste el comprobante elegido y estado CONFIRMING
+antes de registrar. El reintento usa el mismo archivo e identidad; no se puede
+cancelar ni expirar un registro iniciado como si no se hubiera ejecutado.
+El caso de uso verifica el replay y el recibo se recupera de su compra real.
 
 Probar con el runner existente: bun test test/SecuritySystem/infrastructure/McpPurchase.spec.ts
 y la prueba SDK/Mongo sintética existente

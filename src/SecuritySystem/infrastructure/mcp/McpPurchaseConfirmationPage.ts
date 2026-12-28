@@ -9,6 +9,8 @@ const copies = {
     login: "Entre na sua conta para revisar a preparação.",
     pending:
       "Este é apenas um rascunho. Nenhum lançamento ou saldo foi alterado. Confirme somente se a compra já foi paga e anexe a fatura. O acesso e os dados serão verificados novamente.",
+    confirming:
+      "Confirmação iniciada. Retome para verificar o registro com o comprovante selecionado.",
     confirmed: "Compra registrada.",
     cancelled: "Rascunho cancelado. Nenhum lançamento foi registrado.",
     expired: "Rascunho expirado. Nenhum lançamento foi registrado.",
@@ -39,6 +41,8 @@ const copies = {
     login: "Ingresa a tu cuenta para revisar la preparación.",
     pending:
       "Este es solo un borrador. No se ha registrado ningún movimiento ni modificado saldos. Confirma únicamente si la compra ya fue pagada y adjunta la factura. Volveremos a verificar el acceso y los datos.",
+    confirming:
+      "Confirmación iniciada. Reanuda para verificar el registro con el comprobante seleccionado.",
     confirmed: "Compra registrada.",
     cancelled: "Borrador cancelado. No se registró ningún movimiento.",
     expired: "Borrador vencido. No se registró ningún movimiento.",
@@ -69,6 +73,8 @@ const copies = {
     login: "Sign in to your account to review the preparation.",
     pending:
       "This is only a draft. No financial record or balance has changed. Confirm only if the purchase is already paid and attach the original invoice. Access and details will be checked again.",
+    confirming:
+      "Confirmation started. Resume to verify the record with the selected invoice.",
     confirmed: "Purchase recorded.",
     cancelled: "Draft cancelled. No financial record was created.",
     expired: "Draft expired. No financial record was created.",
@@ -116,7 +122,7 @@ const script = `
     if (login) form.elements.namedItem("password").value = "";
     busy = true; sync(); show(form.dataset.working);
     try {
-      const invoice = operation === "confirm" ? form.elements.namedItem("invoice").files[0] : null;
+      const invoice = operation === "confirm" ? form.elements.namedItem("invoice")?.files[0] : null;
       const attachment = invoice ? new FormData() : null;
       if (attachment) {
         attachment.append("file", invoice);
@@ -134,7 +140,7 @@ const script = `
         busy = false; sync(); show(form.dataset.invalidCredentials); return;
       }
       if (operation === "confirm" && [400, 413, 415].includes(response.status)) {
-        form.elements.namedItem("invoice").value = "";
+        if (form.elements.namedItem("invoice")) form.elements.namedItem("invoice").value = "";
         busy = false; sync(); show(form.dataset.invalidInvoice); return;
       }
       if (!login && response.status === 403) { show(form.dataset.denied); return; }
@@ -169,6 +175,7 @@ export function purchaseConfirmationPage(
   } else {
     const statusText = {
       [McpPurchaseOperationStatus.PENDING]: text.pending,
+      [McpPurchaseOperationStatus.CONFIRMING]: text.confirming,
       [McpPurchaseOperationStatus.CONFIRMED]: text.confirmed,
       [McpPurchaseOperationStatus.CANCELLED]: text.cancelled,
       [McpPurchaseOperationStatus.EXPIRED]: text.expired,
@@ -187,14 +194,17 @@ export function purchaseConfirmationPage(
       ${row(text.expires, preview.expiresAt)}
       ${preview.receipt === undefined ? "" : row(text.receipt, preview.receipt.purchaseId + " · " + preview.receipt.confirmedAt)}
       </dl>`
-    if (preview.status === McpPurchaseOperationStatus.PENDING) {
+    if (
+      preview.status === McpPurchaseOperationStatus.PENDING ||
+      preview.status === McpPurchaseOperationStatus.CONFIRMING
+    ) {
       const form = (
         operation: "confirm" | "cancel",
         label: string,
         css: string
       ) =>
-        `<form method="post" data-operation="${operation}" data-operation-id="${escape(operationId)}" data-endpoint="${escape(pagePath + "/" + operation)}" ${common} data-denied="${escape(text.denied)}" data-rejected="${escape(text.rejected)}" data-invalid-invoice="${escape(text.invalidInvoice)}">${operation === "confirm" ? `<label for="invoice">${escape(text.invoice)}</label><input id="invoice" name="invoice" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp" required>` : ""}<button type="submit" class="${css}" disabled>${escape(label)}</button></form>`
-      body += `<div class="actions">${form("confirm", text.confirm, "primary")}${form("cancel", text.cancel, "secondary")}</div>`
+        `<form method="post" data-operation="${operation}" data-operation-id="${escape(operationId)}" data-endpoint="${escape(pagePath + "/" + operation)}" ${common} data-denied="${escape(text.denied)}" data-rejected="${escape(text.rejected)}" data-invalid-invoice="${escape(text.invalidInvoice)}">${operation === "confirm" && preview.status === McpPurchaseOperationStatus.PENDING ? `<label for="invoice">${escape(text.invoice)}</label><input id="invoice" name="invoice" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp" required>` : ""}<button type="submit" class="${css}" disabled>${escape(label)}</button></form>`
+      body += `<div class="actions">${form("confirm", text.confirm, "primary")}${preview.status === McpPurchaseOperationStatus.PENDING ? form("cancel", text.cancel, "secondary") : ""}</div>`
     }
   }
   const page = pagePath + "?operationId=" + encodeURIComponent(operationId)
