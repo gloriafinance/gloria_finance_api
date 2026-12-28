@@ -6,7 +6,6 @@ import {
 import type { IBankRepository } from "@/Banking/domain/interfaces/BankRepository.interface"
 import { Bank } from "@/Banking/domain/Bank"
 import { Collection } from "mongodb"
-import { GenericException } from "@/Shared/domain"
 
 export class BankMongoRepository
   extends MongoRepository<Bank>
@@ -43,40 +42,21 @@ export class BankMongoRepository
   // A Bank is embedded in a Church. The inherited one() would hydrate the
   // root as a bank; support the exact tenant-bound bank lookup instead.
   override async one(
-    filter: object,
-    options?: MongoReadOptions
+    { churchId, bankId }: { churchId: string; bankId: string },
+    options?: Pick<MongoReadOptions, "transaction">
   ): Promise<Bank | null> {
-    if (
-      !filter ||
-      typeof filter !== "object" ||
-      Reflect.ownKeys(filter).length !== 2 ||
-      !("churchId" in filter) ||
-      !("bankId" in filter) ||
-      typeof filter.churchId !== "string" ||
-      !filter.churchId ||
-      filter.churchId.trim() !== filter.churchId ||
-      typeof filter.bankId !== "string" ||
-      !filter.bankId ||
-      filter.bankId.trim() !== filter.bankId ||
-      options?.relations?.length ||
-      options?.joins?.length
-    ) {
-      throw new GenericException("An exact church and bank are required")
-    }
-    const { churchId, bankId } = filter
     const session = MongoTransaction.sessionFor(options?.transaction)
     const collection = await this.collection()
-    const roots = await collection
+    const [root, duplicateRoot] = await collection
       .find(
         { churchId, "banks.bankId": bankId },
         { projection: { _id: 1, churchId: 1, banks: 1 }, session }
       )
       .limit(2)
       .toArray()
-    const root = roots[0]
     if (
-      roots.length !== 1 ||
       !root ||
+      duplicateRoot ||
       root.churchId !== churchId ||
       !Array.isArray(root.banks)
     )
@@ -84,23 +64,21 @@ export class BankMongoRepository
 
     // Mongo equality also matches array values. Reject ambiguous ID matches,
     // duplicate embedded banks and conflicting explicit embedded ownership.
-    const matches = root.banks.filter(
+    const [bank, duplicateBank] = root.banks.filter(
       (bank) =>
         bank?.bankId === bankId ||
         (Array.isArray(bank?.bankId) && bank.bankId.includes(bankId))
     )
-    if (matches.length !== 1) return null
-    const bank = matches[0]
     if (
+      !bank ||
+      duplicateBank ||
       bank.bankId !== bankId ||
       (bank.churchId !== undefined && bank.churchId !== churchId)
     )
       return null
 
     const result = Bank.fromPrimitives({ ...bank, churchId })
-    if (result.getChurchId() !== churchId || result.getBankId() !== bankId)
-      return null
-    return result
+    return result.getChurchId() === churchId ? result : null
   }
 
   async findById(

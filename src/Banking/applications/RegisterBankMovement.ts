@@ -22,11 +22,7 @@ export class RegisterBankMovement {
       { transaction }
     )
 
-    if (
-      !bank ||
-      bank.getChurchId() !== args.churchId ||
-      bank.getBankId() !== args.bankId
-    ) {
+    if (!bank) {
       throw new BankNotFound()
     }
 

@@ -814,7 +814,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       .collection("availability_accounts")
       .updateOne(
         { availabilityAccountId: ACCOUNT_BANK_ID },
-        { $set: { churchId: [CHURCH_ID, "foreign"] } }
+        { $set: { churchId: "foreign" } }
       )
     await expect(createFinancialRecord()).rejects.toThrow()
     expect(await effectState()).toEqual(unchangedEffects)
@@ -910,7 +910,7 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       .collection("recurringPayments")
       .updateOne(
         { recurringPaymentId },
-        { $set: { churchId: [CHURCH_ID, "foreign"], currentPayment: payment } }
+        { $set: { churchId: "foreign", currentPayment: payment } }
       )
     await expect(createFinancialRecord(args)).rejects.toMatchObject({
       name: "RECURRING_PAYMENT_NOT_FOUND",
@@ -1239,7 +1239,51 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       amount: 200,
       operationType: "DEPOSIT",
       bankId: BANK_ID,
+      churchId: CHURCH_ID,
     })
+  })
+
+  async function seedBankFromAnotherChurch() {
+    const bankId = "bank-other-church"
+    await db.collection("churches").insertOne({
+      churchId: "church-other",
+      banks: [{ churchId: "church-other", bankId, name: "Other bank" }],
+    })
+    return bankId
+  }
+
+  it("rolls back realization when the bank source is not owned by the record church", async () => {
+    const otherBank = await seedBankFromAnotherChurch()
+    for (const bankId of [otherBank, "missing-bank", [BANK_ID]]) {
+      const source = { bankId }
+      await db
+        .collection("availability_accounts")
+        .updateOne(
+          { availabilityAccountId: ACCOUNT_BANK_ID },
+          { $set: { source } }
+        )
+      await expect(
+        createFinancialRecord({
+          availabilityAccount: {
+            ...accountFrom(ACCOUNT_BANK_ID, {
+              type: AccountType.BANK,
+              symbol: "R$",
+            }),
+            source,
+          },
+        })
+      ).rejects.toThrow(
+        typeof bankId === "string" ? "Bank not found" : "has no bank source"
+      )
+      expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 1000 })
+      for (const collection of [
+        "financial_records",
+        "availability_accounts_master",
+        "movement_bank",
+      ]) {
+        expect(await db.collection(collection).countDocuments()).toBe(0)
+      }
+    }
   })
 
   it("registers an outgo financial record without a cost center and with a decimal amount", async () => {
@@ -1956,6 +2000,62 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     expect(await db.collection("movement_bank").countDocuments()).toBe(1)
   })
 
+  it("rolls back both transfer legs when the destination bank source is unavailable to the church", async () => {
+    const otherBank = await seedBankFromAnotherChurch()
+    await db
+      .collection("financial_concepts")
+      .insertOne(
+        buildConcept({
+          financialConceptId: "concept-transfer",
+          tag: "TRANSFER_INTERNAL",
+        }).toPrimitives()
+      )
+    await db
+      .collection("availability_accounts")
+      .updateOne(
+        { availabilityAccountId: ACCOUNT_CASH_ID },
+        {
+          $set: {
+            accountType: AccountType.BANK,
+            source: { bankId: otherBank },
+          },
+        }
+      )
+    const transfer = new CreateInternalTransfer(
+      FinancialYearMongoRepository.getInstance(),
+      FinanceRecordMongoRepository.getInstance(),
+      AvailabilityAccountMongoRepository.getInstance(),
+      FinancialConceptMongoRepository.getInstance(),
+      new ApplyFinancialRecordEffects(
+        AvailabilityAccountMongoRepository.getInstance(),
+        AvailabilityAccountMasterMongoRepository.getInstance(),
+        FinancialConfigurationMongoRepository.getInstance(),
+        CostCenterMasterMongoRepository.getInstance(),
+        MovementBankMongoRepository.getInstance(),
+        BankMongoRepository.getInstance()
+      )
+    )
+    await expect(
+      transfer.execute({
+        churchId: CHURCH_ID,
+        fromAvailabilityAccountId: ACCOUNT_BANK_ID,
+        toAvailabilityAccountId: ACCOUNT_CASH_ID,
+        amount: 250,
+        date: new Date("2026-10-15T00:00:00.000Z"),
+        createdBy: "user-1",
+      })
+    ).rejects.toThrow("Bank not found")
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 1000 })
+    expect(await getAccount(ACCOUNT_CASH_ID)).toMatchObject({ balance: 1000 })
+    for (const collection of [
+      "financial_records",
+      "availability_accounts_master",
+      "movement_bank",
+    ]) {
+      expect(await db.collection(collection).countDocuments()).toBe(0)
+    }
+  })
+
   it("reverses an internal transfer in one transaction and is idempotent on re-execution", async () => {
     const transferConcept = buildConcept({
       financialConceptId: "concept-transfer",
@@ -2078,6 +2178,62 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
         status: FinancialRecordStatus.VOID,
       })
     ).toBe(1)
+  })
+
+  it("preserves the original record and its effects if cancellation's bank is not owned", async () => {
+    await createFinancialRecord({ amount: 100 })
+    const otherBank = await seedBankFromAnotherChurch()
+    await db
+      .collection("availability_accounts")
+      .updateOne(
+        { availabilityAccountId: ACCOUNT_BANK_ID },
+        { $set: { source: { bankId: otherBank } } }
+      )
+    const queue = { dispatch: jest.fn() }
+    const cancel = new CancelFinancialRecord(
+      FinancialYearMongoRepository.getInstance(),
+      FinanceRecordMongoRepository.getInstance(),
+      AvailabilityAccountMongoRepository.getInstance(),
+      queue as unknown as IQueueService,
+      { one: jest.fn(), upsert: jest.fn() } as never,
+      new ApplyFinancialRecordEffects(
+        AvailabilityAccountMongoRepository.getInstance(),
+        AvailabilityAccountMasterMongoRepository.getInstance(),
+        FinancialConfigurationMongoRepository.getInstance(),
+        CostCenterMasterMongoRepository.getInstance(),
+        MovementBankMongoRepository.getInstance(),
+        BankMongoRepository.getInstance()
+      )
+    )
+    await expect(
+      cancel.execute({
+        financialRecordId: "urn:financialRecord:record-1",
+        churchId: CHURCH_ID,
+        createdBy: "user-1",
+      })
+    ).rejects.toThrow("Bank not found")
+    expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 1100 })
+    expect(await db.collection("financial_records").countDocuments()).toBe(1)
+    expect(await db.collection("financial_records").findOne({})).toMatchObject({
+      financialRecordId: "urn:financialRecord:record-1",
+      status: FinancialRecordStatus.CLEARED,
+    })
+    expect(
+      await db.collection("availability_accounts_master").countDocuments()
+    ).toBe(1)
+    expect(
+      await getMaster(ACCOUNT_BANK_ID, { year: 2026, month: 10 })
+    ).toMatchObject({
+      totalInput: 100,
+      totalOutput: 0,
+    })
+    expect(await db.collection("movement_bank").countDocuments()).toBe(1)
+    expect(await db.collection("movement_bank").findOne({})).toMatchObject({
+      churchId: CHURCH_ID,
+      bankId: BANK_ID,
+      amount: 100,
+    })
+    expect(queue.dispatch).not.toHaveBeenCalled()
   })
 
   it("settles an account payable and its financial record atomically", async () => {

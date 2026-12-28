@@ -5,39 +5,29 @@ import {
   type IAvailabilityAccountRepository,
 } from "@/FinanceConfig/domain"
 import { Logger } from "@/Shared/adapter"
+import type { IBankRepository } from "@/Banking/domain/interfaces/BankRepository.interface"
 import { GenericException } from "@/Shared/domain"
 import { AvailabilityAccountAlreadyExists } from "@/FinanceConfig/domain/exceptions/AvailabilityAccountAlreadyExists.exception.ts"
 
 type CreateAvailabilityAccountRequest = Pick<
   AvailabilityAccountRequest,
-  | "churchId"
-  | "accountName"
-  | "active"
-  | "accountType"
-  | "symbol"
-  | "source"
-  | "balance"
->
+  "churchId" | "accountName" | "active" | "accountType" | "symbol" | "balance"
+> & { source?: unknown }
 
 export class CreateAvailabilityAccount {
   private logger = Logger(CreateAvailabilityAccount.name)
 
   constructor(
-    private readonly availabilityAccountRepository: IAvailabilityAccountRepository
+    private readonly availabilityAccountRepository: IAvailabilityAccountRepository,
+    private readonly bankRepository: IBankRepository
   ) {}
 
   async execute(
     requestAvailabilityAccount: CreateAvailabilityAccountRequest
   ): Promise<void> {
-    this.logger.info(
-      `Creating availability account`,
-      requestAvailabilityAccount
-    )
+    this.logger.info("Creating availability account")
 
-    await this.validateSource(
-      requestAvailabilityAccount.source,
-      requestAvailabilityAccount.accountType
-    )
+    const source = await this.resolveSource(requestAvailabilityAccount)
 
     const availabilityAccount = AvailabilityAccount.create(
       requestAvailabilityAccount.churchId,
@@ -45,7 +35,7 @@ export class CreateAvailabilityAccount {
       requestAvailabilityAccount.active,
       requestAvailabilityAccount.accountType,
       requestAvailabilityAccount.symbol,
-      requestAvailabilityAccount.source,
+      source,
       requestAvailabilityAccount.balance
     )
 
@@ -53,26 +43,30 @@ export class CreateAvailabilityAccount {
     this.logger.info(`Finished creating availability account`)
   }
 
-  private async validateSource(
-    source: any,
-    accountType: AccountType
-  ): Promise<void> {
-    if (accountType !== AccountType.BANK) {
-      return
+  private async resolveSource({
+    churchId,
+    accountType,
+    source,
+  }: CreateAvailabilityAccountRequest): Promise<unknown> {
+    if (accountType !== AccountType.BANK) return source
+
+    if (typeof source !== "string" || !source || source.trim() !== source) {
+      throw new GenericException("An exact bank ID is required")
     }
 
-    if (!source) {
-      throw new GenericException(
-        "The source field is mandatory for BANK account type."
-      )
+    const bank = await this.bankRepository.one({ churchId, bankId: source })
+    if (!bank) {
+      throw new GenericException("Bank not found")
     }
 
     const account = await this.availabilityAccountRepository.one({
-      "source.bankId": source.bankId,
+      "source.bankId": source,
     })
 
     if (account) {
-      throw new AvailabilityAccountAlreadyExists(source.name)
+      throw new AvailabilityAccountAlreadyExists(bank.getBankName())
     }
+
+    return bank
   }
 }

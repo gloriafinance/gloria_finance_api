@@ -9,7 +9,10 @@ export interface IBankRepository {
 
   all(churchId: string): Promise<Bank[]>
 
-  one(filter: object, options?: MongoReadOptions): Promise<Bank | null>
+  one(
+    filter: { churchId: string; bankId: string },
+    options?: Pick<MongoReadOptions, "transaction">
+  ): Promise<Bank | null>
 
   findById(
     bankId: string,
