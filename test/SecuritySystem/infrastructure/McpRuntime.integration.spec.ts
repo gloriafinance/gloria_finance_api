@@ -27,6 +27,7 @@ import { preregisterMcpClient } from "../../../scripts/mcp-preregister"
 const keys = [
   "MCP_ENABLED",
   "MCP_INCOME_ENABLED",
+  "MCP_EXPENSE_ENABLED",
   "MCP_PUBLIC_ORIGIN",
   "MCP_OAUTH_SECRET",
   "MCP_OPERATOR_USER_IDS",
@@ -95,6 +96,13 @@ describe("MCP production environment", () => {
     process.env.MCP_INCOME_ENABLED = "1"
     expect(() => readMcpRuntimeConfig()).toThrow("MCP_INCOME_ENABLED")
     process.env.MCP_INCOME_ENABLED = "false"
+    expect(readMcpRuntimeConfig()!.expenseConfirmationPage).toBeUndefined()
+    process.env.MCP_EXPENSE_ENABLED = "true"
+    expect(readMcpRuntimeConfig()!.oauth.scopes).toContain("mcp:expense:prepare")
+    expect(readMcpRuntimeConfig()!.expenseConfirmationPage).toBe(origin + "/expense-confirmation")
+    process.env.MCP_EXPENSE_ENABLED = "1"
+    expect(() => readMcpRuntimeConfig()).toThrow("MCP_EXPENSE_ENABLED")
+    process.env.MCP_EXPENSE_ENABLED = "false"
     process.env.MCP_BROWSER_ORIGINS = "https://browser.example.test/"
     expect(() => readMcpRuntimeConfig()).toThrow("MCP_BROWSER_ORIGINS")
     delete process.env.MCP_BROWSER_ORIGINS

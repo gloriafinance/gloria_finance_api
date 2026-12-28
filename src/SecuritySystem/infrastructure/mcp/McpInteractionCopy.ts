@@ -1,4 +1,5 @@
 import { MCP_READ_TOOL_POLICIES } from "./McpReadToolPolicy"
+import { MCP_EXPENSE_TOOL_POLICY } from "./McpExpenseToolPolicy"
 import { MCP_INCOME_TOOL_POLICY } from "./McpIncomeToolPolicy"
 
 type Language = "pt-BR" | "es" | "en"
@@ -20,6 +21,10 @@ type InteractionCopy = {
   permit: string
   deny: string
   readOnly: string
+  combinedConsentTitle: string
+  combinedNote: string
+  expenseConsentTitle: string
+  expenseNote: string
   incomeConsentTitle: string
   incomeConsentIntro: string
   incomeChoose: string
@@ -55,6 +60,13 @@ const copies: Record<Language, InteractionCopy> = {
     deny: "Negar acesso",
     readOnly:
       "Nenhuma destas permissões permite criar ou alterar registros. O acesso também depende das suas permissões atuais na igreja.",
+    combinedConsentTitle:
+      "Autorizar acesso e preparação de receitas e despesas",
+    combinedNote:
+      "Preparar receitas ou despesas não registra dinheiro, não efetua pagamentos nem modifica saldos. A confirmação pessoal no Gloria Finance é obrigatória. O acesso depende das suas permissões atuais.",
+    expenseConsentTitle: "Autorizar acesso e preparação de despesas",
+    expenseNote:
+      "Preparar um lançamento não modifica saldos. Confirmação pessoal obrigatória.",
     incomeConsentTitle: "Autorizar acesso e preparação de receitas",
     incomeConsentIntro:
       "Escolha quais consultas ou preparações o aplicativo poderá fazer em nome da sua igreja.",
@@ -95,6 +107,11 @@ const copies: Record<Language, InteractionCopy> = {
         detail:
           "Consultar entradas, saídas e saldo do fluxo histórico por moeda.",
       },
+      [MCP_EXPENSE_TOOL_POLICY.scope]: {
+        label: "Preparar despesas já pagas",
+        detail:
+          "Consultar opções e preparar despesas; não efetua pagamentos. Requer confirmação pessoal.",
+      },
       [MCP_INCOME_TOOL_POLICY.scope]: {
         label: "Preparar receitas em caixa",
         detail:
@@ -127,6 +144,12 @@ const copies: Record<Language, InteractionCopy> = {
     deny: "Denegar acceso",
     readOnly:
       "Ninguno de estos permisos permite crear ni cambiar registros. El acceso también depende de tus permisos actuales en la iglesia.",
+    combinedConsentTitle: "Autorizar acceso y preparación de ingresos y gastos",
+    combinedNote:
+      "Preparar ingresos o gastos no registra dinero, no ejecuta pagos ni modifica saldos. La confirmación personal en Gloria Finance es obligatoria. El acceso depende de tus permisos actuales.",
+    expenseConsentTitle: "Autorizar acceso y preparación de gastos",
+    expenseNote:
+      "Preparar un registro no modifica saldos. Es obligatoria la confirmación personal.",
     incomeConsentTitle: "Autorizar acceso y preparación de ingresos",
     incomeConsentIntro:
       "Elige qué consultas o preparaciones podrá realizar la aplicación en nombre de tu iglesia.",
@@ -166,6 +189,11 @@ const copies: Record<Language, InteractionCopy> = {
         detail:
           "Consultar entradas, salidas y saldo del flujo histórico por moneda.",
       },
+      [MCP_EXPENSE_TOOL_POLICY.scope]: {
+        label: "Preparar gastos ya pagados",
+        detail:
+          "Consultar opciones y preparar gastos; no ejecuta pagos. Requiere confirmación personal.",
+      },
       [MCP_INCOME_TOOL_POLICY.scope]: {
         label: "Preparar ingresos en efectivo",
         detail:
@@ -198,6 +226,12 @@ const copies: Record<Language, InteractionCopy> = {
     deny: "Deny access",
     readOnly:
       "None of these permissions allow creating or changing records. Access also depends on your current permissions in the church.",
+    combinedConsentTitle: "Authorize access and income and expense preparation",
+    combinedNote:
+      "Preparing income or expenses does not record money, make payments or change balances. Personal confirmation in Gloria Finance is required. Access depends on your current permissions.",
+    expenseConsentTitle: "Authorize access and expense preparation",
+    expenseNote:
+      "Preparing a record does not change balances. Personal confirmation is required.",
     incomeConsentTitle: "Authorize access and income preparation",
     incomeConsentIntro:
       "Choose which queries or preparations the application can perform on behalf of your church.",
@@ -237,6 +271,11 @@ const copies: Record<Language, InteractionCopy> = {
         label: "Realized cash flow",
         detail:
           "Read historical cash inflows, outflows and flow balance by currency.",
+      },
+      [MCP_EXPENSE_TOOL_POLICY.scope]: {
+        label: "Prepare already-paid expenses",
+        detail:
+          "List options and prepare expenses; does not make payments. Requires personal confirmation.",
       },
       [MCP_INCOME_TOOL_POLICY.scope]: {
         label: "Prepare received cash income",
