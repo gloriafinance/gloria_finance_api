@@ -328,31 +328,11 @@ suite("Availability BANK tenant HTTP on isolated Mongo replica set", () => {
       uploads: 0,
     })
   }
-  it("rejects a foreign bank link before manual record can create a foreign movement", async () => {
+  it("rejects a foreign bank link without any account or financial effects", async () => {
     expect(
       (await accountPost(bankB.getBankId(), {}, noPermissionToken)).status
     ).toBe(403)
     const result = await accountPost(bankB.getBankId())
-    const linked = await createdAccount()
-    const manual = linked
-      ? await post({
-          ...valid,
-          availabilityAccountId: linked.availabilityAccountId,
-        })
-      : undefined
-    const movement = await db.collection("movement_bank").findOne({})
-    const record = await db.collection("financial_records").findOne({})
-    const current = linked ? await createdAccount() : undefined
-    console.log("Synthetic foreign bank link observation", {
-      status: result.status,
-      owner: linked?.churchId,
-      sourceOwner: linked?.source?.churchId,
-      manualStatus: manual?.status,
-      recordOwner: record?.churchId,
-      movementOwner: movement?.churchId,
-      movementAmount: movement?.amount,
-      linkedBalance: current?.balance,
-    })
     expect(result.status).toBe(400)
     await expectNoEffects()
   })

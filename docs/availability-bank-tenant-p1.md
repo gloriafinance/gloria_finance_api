@@ -69,4 +69,8 @@ Other banking mutations/reads are outside scope.
 Main push auto deploys API and runs migrations. Retain DRAFT NO MERGE;
 no production release without explicit operator approval and the relevant
 preflight. No mandatory paired web release, since existing BANK string
-source and valid non-BANK contract are preserved.
+source and valid non-BANK contract are preserved. Web main
+`6deed18407d8bf0228d146cc7b21648c43c75e5a`:
+`dashboardApiService.ts` declares source?: string (required for BANK);
+`AccountsTab.tsx` passes the selected or newly created bank ID. No web files
+were changed.
