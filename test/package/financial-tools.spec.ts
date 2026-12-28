@@ -42,7 +42,7 @@ describe("FinancialTools", () => {
       type: ConceptType.INCOME,
     })
   })
-  it("excludes BANK accounts without a usable bankId only from INCOME catalogs", async () => {
+  it("includes provider-connected BANK and WALLET accounts in INCOME catalogs", async () => {
     const account = (id: string, type: AccountType, source: unknown) => ({
       getChurchId: () => "church-1",
       getAvailabilityAccountId: () => id,
@@ -54,7 +54,7 @@ describe("FinancialTools", () => {
     })
     const accounts = [
       account("bank-ok", AccountType.BANK, { bankId: "bank-1" }),
-      account("bank-provider", AccountType.BANK, { bankId: "bank-2" }),
+      account("bank-asaas", AccountType.BANK, { bankId: "bank-2" }),
       account("bank-missing", AccountType.BANK, {}),
       account("bank-empty", AccountType.BANK, { bankId: "" }),
       account("bank-blank", AccountType.BANK, { bankId: "   " }),
@@ -63,7 +63,7 @@ describe("FinancialTools", () => {
       account("bank-no-source", AccountType.BANK, undefined),
       account("cash", AccountType.CASH, undefined),
       account("wallet", AccountType.WALLET, {}),
-      account("wallet-provider", AccountType.WALLET, { bankId: "bank-2" }),
+      account("wallet-asaas", AccountType.WALLET, { bankId: "bank-2" }),
       account("investment", AccountType.INVESTMENT, { bankId: "bank-2" }),
     ]
     const banks = [
@@ -96,6 +96,11 @@ describe("FinancialTools", () => {
         incomeMode: "BANK",
       },
       {
+        id: "bank-asaas",
+        label: "bank-asaas (R$)",
+        incomeMode: "BANK",
+      },
+      {
         id: "cash",
         label: "cash (R$)",
         incomeMode: "CASH",
@@ -103,6 +108,11 @@ describe("FinancialTools", () => {
       {
         id: "wallet",
         label: "wallet (R$)",
+        incomeMode: "BANK",
+      },
+      {
+        id: "wallet-asaas",
+        label: "wallet-asaas (R$)",
         incomeMode: "BANK",
       },
     ])

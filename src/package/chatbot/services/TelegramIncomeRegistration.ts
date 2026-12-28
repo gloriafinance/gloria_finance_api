@@ -224,9 +224,7 @@ export class TelegramIncomeRegistration {
       this.logger.warn("telegram.income.account_rejected", {
         churchId: input.churchId,
         availabilityAccountId: input.availabilityAccountId,
-        reason: bank?.isConnectedProvider()
-          ? "automatic_provider_credit"
-          : "invalid_or_unowned_bank_link",
+        reason: "invalid_or_unowned_bank_link",
       })
       throw this.failure("catalog", "Availability account is not eligible")
     }

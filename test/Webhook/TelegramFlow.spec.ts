@@ -224,9 +224,12 @@ function fixture(
   }
 }
 
-const purchaseLabel = () => getTelegramMainMenuOptions("es").options[0]!.text
-const expenseLabel = (lang = "es") =>
-  getTelegramMainMenuOptions(lang).options[1]!.text
+const menuLabel = (action: TelegramAction, lang = "es") =>
+  getTelegramMainMenuOptions(lang).options.find(
+    (option) => option.action === action
+  )!.text
+const purchaseLabel = () => menuLabel("PURCHASE")
+const expenseLabel = (lang = "es") => menuLabel("EXPENSE", lang)
 
 async function selectCostCenterAndAccount(
   f: ReturnType<typeof fixture>
@@ -485,27 +488,53 @@ describe("Telegram financial conversation", () => {
   })
 
   it("offers and recognizes EXPENSE in every supported menu locale", async () => {
-    const labels = {
-      es: "💸 Registrar gasto",
-      "pt-BR": "💸 Registrar despesa",
-      en: "💸 Register expense",
+    const menus = {
+      es: [
+        ["INCOME", "💰 Registrar ingreso"],
+        ["EXPENSE", "💸 Registrar gasto"],
+        ["PURCHASE", "🛒 Registrar una compra"],
+        ["HELP", "❓ Ayuda"],
+      ],
+      "pt-BR": [
+        ["INCOME", "💰 Registrar receita"],
+        ["EXPENSE", "💸 Registrar despesa"],
+        ["PURCHASE", "🛒 Registrar uma compra"],
+        ["HELP", "❓ Ajuda"],
+      ],
+      en: [
+        ["INCOME", "💰 Register income"],
+        ["EXPENSE", "💸 Register expense"],
+        ["PURCHASE", "🛒 Register purchase"],
+        ["HELP", "❓ Help"],
+      ],
     } as const
 
-    for (const [lang, label] of Object.entries(labels)) {
+    for (const [lang, menu] of Object.entries(menus)) {
       const options = getTelegramMainMenuOptions(lang).options
-      expect(options.map((option) => option.action)).toEqual([
-        "PURCHASE",
-        "EXPENSE",
-        "HELP",
-        "INCOME",
-      ])
-      expect(options[1]?.text).toBe(label)
-      expect(resolveTelegramMenuAction(label, lang)).toBe("EXPENSE")
+      expect(options.map(({ action, text }) => [action, text])).toEqual(menu)
+      for (const [action, text] of menu) {
+        expect(resolveTelegramMenuAction(text, lang)).toBe(action)
+      }
     }
 
     const f = incomeFixture(AccountType.CASH)
     await f.send({ text: "💰 Registrar receita" })
     expect(f.session?.action).toBe("INCOME")
+  })
+
+  it("continues to recognize the previous purchase and help labels", () => {
+    const previousLabels = [
+      ["PURCHASE", "🛒Registrar uma compra"],
+      ["PURCHASE", "🛒Registrar una compra"],
+      ["PURCHASE", "🛒Register purchase"],
+      ["HELP", "❔ Ajuda"],
+      ["HELP", "❔ Ayuda"],
+      ["HELP", "❔ Help"],
+    ] as const
+
+    for (const [action, label] of previousLabels) {
+      expect(resolveTelegramMenuAction(label, "es")).toBe(action)
+    }
   })
 
   it("renders operation-specific expense prompts without changing purchase prompts", async () => {

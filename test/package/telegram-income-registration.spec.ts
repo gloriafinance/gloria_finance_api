@@ -167,17 +167,17 @@ describe("Telegram income", () => {
     "whitespace bank": (f) => (f.account.getSource = () => ({ bankId: "   " })),
     "non-string bank": (f) => (f.account.getSource = () => ({ bankId: 42 })),
     "missing bank source": (f) => (f.account.getSource = () => undefined),
-    "automatic provider bank": (f) =>
+    "inactive bank": (f) =>
       (f.deps.banks.one = jest.fn(async () => ({
         getChurchId: () => "church-1",
-        isActive: () => true,
-        isConnectedProvider: () => true,
+        isActive: () => false,
       })) as never),
+    "missing bank record": (f) =>
+      (f.deps.banks.one = jest.fn(async () => undefined) as never),
     "foreign bank": (f) =>
       (f.deps.banks.one = jest.fn(async () => ({
         getChurchId: () => "other",
         isActive: () => true,
-        isConnectedProvider: () => false,
       })) as never),
     "invalid timezone": (f) => (f.input.timezone = "America/SaoPaulo"),
     "blank timezone": (f) => (f.input.timezone = "   "),
@@ -211,6 +211,19 @@ describe("Telegram income", () => {
       f.financialRecord.isSettled = () => false
     },
   }
+  it("registers an external income in a provider-connected BANK account", async () => {
+    const f = fixture()
+    f.deps.banks.one = jest.fn(async () => ({
+      getChurchId: () => "church-1",
+      isActive: () => true,
+      isConnectedProvider: () => true,
+    })) as never
+
+    await f.service.execute(f.input)
+
+    expect(f.execute).toHaveBeenCalledTimes(1)
+  })
+
   it.each(Object.keys(mutations))("rejects %s before upload", async (key) => {
     const f = fixture()
     mutations[key]!(f)
