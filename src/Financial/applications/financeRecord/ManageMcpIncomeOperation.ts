@@ -74,9 +74,14 @@ export class ManageMcpIncomeOperation {
   }
 
   async confirm(userId: string, operationId: string) {
-    // The session supplies userId. The immutable operation supplies the grant,
-    // client and church. The fresh admission resolves the current user/church.
-    const operation = await this.operations.one({ operationId, userId })
+    // Resolve the current actor once before reading the person's own church
+    // draft. Only that persisted draft supplies the grant and client.
+    const actor = await this.identity.execute(userId)
+    const operation = await this.operations.one({
+      operationId,
+      userId,
+      churchId: actor.churchId,
+    })
     if (!operation) throw new McpIncomeOperationError("MCP_INCOME_NOT_FOUND")
     const draft = operation.toPrimitives()
     const filter = {
@@ -89,15 +94,9 @@ export class ManageMcpIncomeOperation {
     if (operation.statusAt(new Date()) !== McpIncomeOperationStatus.PENDING) {
       // Terminal replays and receipts belong to the person's current church,
       // even if the originating app has since been disconnected.
-      const identity = await this.identity.execute(userId)
-      if (identity.churchId !== draft.churchId)
-        throw new McpIncomeOperationError("MCP_INCOME_NOT_FOUND")
       return incomeOperationStatus(operation)
     }
-    const actor = await this.authorization.authorizeHuman(
-      draft,
-      this.requirement
-    )
+    await this.authorization.authorizeHuman(actor, draft, this.requirement)
     this.logger.info("Confirming received CASH income", {
       operationId,
       churchId: actor.churchId,

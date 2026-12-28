@@ -80,20 +80,35 @@ export class AuthorizeMcpTool {
   // First-party user session plus a server-owned persisted reference. No
   // OAuth token is manufactured; scope comes exclusively from the policy.
   async authorizeHuman(
-    reference: McpGrantReference,
+    actor: McpIdentity,
+    binding: Pick<McpGrantReference, "grantId" | "clientId">,
     requirement: McpToolRequirement
-  ): Promise<McpIdentity> {
-    return this.authorize(reference, [requirement.scope], requirement)
+  ): Promise<void> {
+    await this.authorize(
+      {
+        userId: actor.userId,
+        churchId: actor.churchId,
+        grantId: binding.grantId,
+        clientId: binding.clientId,
+      },
+      [requirement.scope],
+      requirement,
+      actor
+    )
   }
 
   private async authorize(
     reference: McpGrantReference,
     scopes: readonly string[],
-    requirement: McpToolRequirement
+    requirement: McpToolRequirement,
+    actor?: McpIdentity
   ): Promise<McpIdentity> {
-    const { identity, decisions } = await this.evaluate(reference, scopes, [
-      requirement,
-    ])
+    const { identity, decisions } = await this.evaluate(
+      reference,
+      scopes,
+      [requirement],
+      actor
+    )
     if (decisions[0] === "scope")
       throw new McpAuthorizationError("MCP_SCOPE_NOT_GRANTED")
     if (decisions[0] !== "allowed")
@@ -113,7 +128,8 @@ export class AuthorizeMcpTool {
   private async evaluate(
     reference: McpGrantReference,
     scopes: readonly string[],
-    requirements: readonly McpToolRequirement[]
+    requirements: readonly McpToolRequirement[],
+    actor?: McpIdentity
   ): Promise<{ identity: McpIdentity; decisions: McpToolDecision[] }> {
     const grant = await this.grants.one({ grantId: reference.grantId })
     if (!grant || !grant.isActive() || !grant.matches(reference)) {
@@ -122,8 +138,8 @@ export class AuthorizeMcpTool {
     if (!grant.hasScopes(scopes)) {
       throw new McpAuthorizationError("MCP_SCOPE_NOT_GRANTED")
     }
-    const identity = await this.identity.execute(reference.userId)
-    if (identity.churchId !== reference.churchId) {
+    const identity = actor ?? (await this.identity.execute(reference.userId))
+    if (!actor && identity.churchId !== reference.churchId) {
       throw new McpAuthorizationError("MCP_IDENTITY_NOT_ALLOWED")
     }
     const permissions = requirements.some((requirement) =>

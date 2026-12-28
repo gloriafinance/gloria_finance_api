@@ -3432,7 +3432,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         .collection(User.collectionName())
         .updateOne({ userId }, { $set: { churchId: financeOtherChurch } })
       expect((await request(pageUrl, { headers: cookie })).status).toBe(404)
-      expect((await action("confirm", id, cookie)).status).toBe(403)
+      expect((await action("confirm", id, cookie)).status).toBe(404)
       await erp
         .collection(User.collectionName())
         .updateOne({ userId }, { $set: { churchId } })

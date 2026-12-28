@@ -191,16 +191,16 @@ describe("MCP grant and trusted authorization", () => {
       clientId: active.clientId,
       grantId: active.grantId,
     }
-    expect(await f.authorize.authorizeHuman(reference, requirement)).toEqual({
-      userId: binding.userId,
-      churchId: binding.churchId,
-      name: "Synthetic actor",
-    })
-    await expect(f.authorize.authorizeHuman(reference, { ...requirement, scope: otherScope })).rejects.toMatchObject({
+    f.users.one.mockClear()
+    const actor = await f.identity.execute(reference.userId)
+    expect(actor.name).toBe("Synthetic actor")
+    await expect(f.authorize.authorizeHuman(actor, reference, requirement)).resolves.toBeUndefined()
+    expect(f.users.one).toHaveBeenCalledTimes(1)
+    await expect(f.authorize.authorizeHuman(actor, reference, { ...requirement, scope: otherScope })).rejects.toMatchObject({
       name: "MCP_SCOPE_NOT_GRANTED",
     })
     await f.revoke.execute(reference)
-    await expect(f.authorize.authorizeHuman(reference, requirement)).rejects.toMatchObject({
+    await expect(f.authorize.authorizeHuman(actor, reference, requirement)).rejects.toMatchObject({
       name: "MCP_INVALID_GRANT",
     })
   })
