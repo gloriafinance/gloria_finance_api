@@ -1419,11 +1419,12 @@ describe("TelegramAssistanceJob", () => {
     }
     return { ...f, state, resolved, continuation }
   }
-  it("keeps INCOME disabled in production", async () => {
-    const f = fixture()
+  it("honors an explicitly disabled INCOME before downloading or calling Assistance", async () => {
+    const f = fixture({ actionAvailable: () => false })
     await f.job.handle(income("BANK").data)
     expect(f.messages.at(-1)).toBe(telegramFlowText("es").notAvailable)
     expect(f.generate).not.toHaveBeenCalled()
+    expect(f.downloadFile).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -2292,7 +2293,8 @@ describe("TelegramAssistanceJob", () => {
       const tools = new FinancialTools(
         {} as never,
         { many: jest.fn(async () => [accountFor(source)]) } as never,
-        { search: jest.fn(async () => []) } as never
+        { search: jest.fn(async () => []) } as never,
+        { all: jest.fn(async () => []) } as never
       )
       const f = income("BANK", "MATCHED", { catalogs: tools })
 
@@ -2317,6 +2319,16 @@ describe("TelegramAssistanceJob", () => {
             getFinancialConceptId: () => "concept-1",
             getName: () => "Oferta",
             getDescription: () => undefined,
+          },
+        ]),
+      } as never,
+      {
+        all: jest.fn(async () => [
+          {
+            getBankId: () => "bank-1",
+            getChurchId: () => "church-1",
+            isActive: () => true,
+            isConnectedProvider: () => false,
           },
         ]),
       } as never

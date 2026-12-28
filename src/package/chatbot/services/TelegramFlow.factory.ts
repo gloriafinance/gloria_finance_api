@@ -15,6 +15,7 @@ import {
   ChurchMongoRepository,
   MemberMongoRepository,
 } from "@/Church/infrastructure"
+import { BankMongoRepository } from "@/Banking/infrastructure/persistence/BankMongoRepository"
 import {
   AvailabilityAccountMongoRepository,
   FinancialConfigurationMongoRepository,
@@ -84,7 +85,8 @@ export const buildTelegramCatalogs = () =>
   new FinancialTools(
     FinancialConfigurationMongoRepository.getInstance(),
     AvailabilityAccountMongoRepository.getInstance(),
-    FinancialConceptMongoRepository.getInstance()
+    FinancialConceptMongoRepository.getInstance(),
+    BankMongoRepository.getInstance()
   )
 
 export function buildTelegramPurchaseRegistration(): TelegramPurchaseRegistration {
@@ -137,6 +139,7 @@ export function buildTelegramIncomeRegistration(): TelegramIncomeRegistration {
     access: buildTelegramAccess(),
     users: UserMongoRepository.getInstance(),
     accounts: AvailabilityAccountMongoRepository.getInstance(),
+    banks: BankMongoRepository.getInstance(),
     concepts: FinancialConceptMongoRepository.getInstance(),
     financialRecords: FinanceRecordMongoRepository.getInstance(),
     financialMonth: new FinancialMonthValidator(

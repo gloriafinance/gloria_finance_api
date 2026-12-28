@@ -29,9 +29,11 @@ selección manual usa la misma continuación antes de confirmar el movimiento.
 - Ingreso en efectivo → cuenta → importe → hoy en la zona de la iglesia u otra fecha → motivo.
 - Ingreso bancario → cuenta BANK o WALLET → una foto JPEG/PNG del comprobante → motivo.
 
-`TELEGRAM_AVAILABLE_ACTIONS` solo habilita PURCHASE y EXPENSE. **INCOME sigue
-deshabilitado hasta ERP INCOME 04**. Productor, worker, callbacks y entrega
-diferida comprueban la disponibilidad. Las pruebas la inyectan sin alterar el menú.
+`TELEGRAM_AVAILABLE_ACTIONS` habilita PURCHASE, EXPENSE e INCOME en esta rama.
+La disponibilidad efectiva en producción queda condicionada a la aprobación del PR,
+la validación E2E y la autorización explícita del propietario. Productor, worker,
+callbacks y entrega diferida comprueban la disponibilidad; no existe un feature flag
+adicional ni una segunda etiqueta de menú.
 
 La descripción de la operación es texto libre del usuario: 3–160 caracteres, sin
 comandos ni etiquetas del menú. El bot la pide como «¿Para qué fue la compra?» y muestra
@@ -47,9 +49,10 @@ símbolo de la cuenta, concepto y cuenta del registro confirmado. El worker vuel
 a consultar la región y la zona de la iglesia y comprueba la modalidad contra la
 cuenta activa. Una zona IANA inválida se rechaza antes de descargar comprobantes o
 llamar a Assistance. Las cuentas BANK solo entran al catálogo si tienen un
-`source.bankId` no vacío y de tipo string; CASH y WALLET no requieren ese campo.
-Se exige vinculación Telegram vigente y `financial_records:create` según la
-política RBAC del ERP.
+`source.bankId` no vacío y de tipo string y si el `Bank` activo pertenece a la
+iglesia. CASH no requiere banco. WALLET sin `source.bankId` es manual; una WALLET
+con ese campo debe resolver un banco manual válido. Se exige vinculación Telegram
+vigente y `financial_records:create` según la política RBAC del ERP.
 
 El [contrato INCOME](https://github.com/gloriafinance/gloria-assistance/blob/main/docs/INCOME_CONTRACT.md)
 recibe motivo y catálogo original de 1 a 200 conceptos activos con IDs literales.
@@ -93,22 +96,81 @@ el movimiento cuando corresponde en una sola transacción, sin centro de costo.
   de MongoDB. Solo se limpia el archivo propio descartado con seguridad. Un commit
   incierto puede dejar un archivo sin referencia y requiere verificación.
 
-### Condición pendiente para ERP INCOME 04
+### Política de cuentas con abonos automáticos
 
-**Bloquear la habilitación en cuentas con abonos automáticos hasta decidir qué
-canal registra cada ingreso.** Asaas busca la disponibilidad por `source.bankId`
-del evento, sin filtrar el tipo en esa consulta. Hay que identificar en cada
-iglesia las BANK o WALLET asociadas a esas integraciones. Un PIX registrado por
-webhook con identidad del proveedor y `bankingExternalReference` puede volver a
-registrarse por Telegram. Assistance no proporciona un identificador bancario
-inequívoco. La identidad por sesión tampoco cubre dos sesiones distintas.
+INCOME resuelve `source.bankId` mediante el repositorio de bancos, con la iglesia como
+tenant. No se usan el nombre, las etiquetas comerciales ni coincidencias de texto. La
+existencia de `source.bankId` por sí sola tampoco bloquea una cuenta: una BANK manual
+activa y propia de la iglesia es elegible.
+
+Una cuenta BANK o WALLET vinculada a un banco con `isConnectedProvider()` queda fuera del
+catálogo y se vuelve a rechazar antes de descargar comprobantes, antes de llamar a
+Assistance y antes de crear el registro financiero. Hoy esa condición cubre Asaas a
+través de `Bank.provider`; también cubre cualquier proveedor conectado que el modelo
+admita en el futuro. BANK sin vínculo válido, banco inactivo o banco de otra iglesia
+queda bloqueado. El rechazo se registra como `telegram.income.account_rejected` con
+motivo `automatic_provider_credit` cuando corresponde.
+
+Asaas busca la disponibilidad por `source.bankId` del evento, sin filtrar el tipo en esa
+consulta. Por eso se excluyen tanto BANK como WALLET que puedan recibir abonos
+automáticos. Un PIX registrado por webhook con identidad del proveedor y
+`bankingExternalReference` puede volver a registrarse por Telegram. La idempotencia por
+sesión evita repetir efectos de la misma sesión, pero no impide que un usuario registre
+voluntariamente el mismo comprobante en dos sesiones distintas. No se deduplica por
+importe, fecha o concepto y no se modifica el webhook ni el reconciliador.
 
 La conciliación automática busca candidatos PENDING o CLEARED por iglesia, cuenta,
 dirección, importe y fecha ±1 día. También existe vinculación manual. Pasar de
 CLEARED a RECONCILED conserva los efectos ya aplicados. Ninguna de estas vías
-impide crear dos registros por canales distintos. Antes de activar se deben excluir
-las cuentas afectadas o definir una vinculación inequívoca. No se deduplica por
-importe, fecha ni concepto.
+impide crear dos registros por canales distintos. No se deduplica por importe, fecha ni
+concepto.
+
+### Validación E2E de ERP INCOME 04
+
+Estas pruebas requieren una iglesia de prueba en BR o VE, un usuario Telegram vinculado
+con `financial_records:create`, conceptos INCOME activos y cuentas aisladas. Registrar
+los valores iniciales antes de cada caso: saldo de disponibilidad `1.000,00`, maestro
+mensual `0,00` y cero registros/movimientos del caso. Después de un ingreso de `200,00`,
+el saldo esperado es `1.200,00` y el maestro `200,00`. Repetir el mismo job debe conservar
+ambos valores; dos sesiones distintas de `200,00` deben producir `2` registros y `400,00`.
+
+En cada caso conservar el `requestId`, `correlationId`, `sessionId`, `jobId`,
+`availabilityAccountId`, `financialConceptId`, `financialRecordId`, estados de extracción
+y clasificación, estado financiero, importe/fecha, duración y resultado de notificación.
+No guardar Base64, tokens, credenciales, descripción libre ni datos sensibles del
+comprobante.
+
+| Caso | Precondiciones y pasos | Resultado/evidencia | Estado |
+| --- | --- | --- | --- |
+| E2E-01 BR CASH, Hoy | Cuenta CASH activa. Elegir Registrar ingreso → cuenta → `200,00` → Hoy → motivo → finalizar. | `images: []`; Assistance recibe motivo y catálogo, sin importe/fecha/moneda. Registro INCOME `RECONCILED`, sin voucher, centro de costo ni movimiento; saldo `1.200,00`, maestro `200,00`. | PENDIENTE |
+| E2E-02 BR CASH, otra fecha | Repetir CASH con una fecha pasada válida de la zona horaria de la iglesia. | Fecha del registro igual a la sesión; mismos efectos de E2E-01 y sin comprobante. | PENDIENTE |
+| E2E-03 BR BANK | Cuenta BANK manual activa, propia y no conectada a proveedor. Enviar un único JPEG/PNG real, escribir motivo y finalizar. | Fecha/importe exclusivamente de Assistance; voucher original almacenado, estado `CLEARED`, un `DEPOSIT`, sin centro de costo; saldo `1.200,00`, maestro `200,00`. | PENDIENTE |
+| E2E-04 VE BANK | Repetir E2E-03 en una iglesia VE con comprobante real. | Mismos resultados financieros, moneda de la cuenta sin conversión y evidencia equivalente para VE. | PENDIENTE |
+| E2E-05 CASH manual | Preparar una respuesta `VALID + UNDEFINED/ERROR` y seleccionar un concepto INCOME mostrado. | No se llama Assistance por segunda vez; RESOLVED, evidencia Redis, registro `RECONCILED` una vez y recuperación idempotente tras repetir el job. | PENDIENTE |
+| E2E-06 BANK manual | Cuenta BANK elegible, comprobante válido y clasificación `VALID + UNDEFINED/ERROR`; seleccionar concepto permitido. | RESOLVED antes de la continuación; voucher, `CLEARED`, un `DEPOSIT`, sin duplicar saldos/maestros al repetir. | PENDIENTE |
+| E2E-07 cuenta con abono automático | Seleccionar una BANK/WALLET cuyo banco tiene `isConnectedProvider()` (Asaas). | La cuenta no aparece en el catálogo; si se fuerza el callback, se rechaza antes de descarga/Assistance/registro y aparece `automatic_provider_credit` en logs. | PENDIENTE |
+
+Para E2E-05/E2E-06 también probar catálogo reducido o reordenado, callback obsoleto,
+cancelación y permiso revocado durante la selección. Para todos los casos comprobar
+permisos, iglesia, región, configuración temporal y notificación posterior al commit.
+La eventual transición `CLEARED → RECONCILED` debe conservar los efectos y no incrementar
+de nuevo el saldo ni el maestro.
+
+### Evidencia técnica de esta rama
+
+- Suite afectada de Telegram: `169 pass`, incluyendo CASH, BANK, WALLET, permisos,
+  selección manual, callbacks y regresiones de PURCHASE/EXPENSE.
+- Redis real aislado (`REDIS_TEST_URL`, contenedor local no productivo): `3 pass`,
+  incluyendo RESOLVED + evidencia CAS, desaparición de la operación pendiente,
+  recuperación, idempotencia y notificación antigua.
+- MongoDB real aislado en replica set local (`MONGO_TEST_URI`): `58 pass`, incluyendo
+  atomicidad, rollback, concurrencia, idempotencia, saldos, maestros y movimientos.
+- TypeScript: sin errores nuevos frente a `origin/main` (366 existentes en ambas bases).
+
+La funcionalidad queda habilitada en esta rama, pero los siete escenarios reales con
+Telegram, comprobantes y Gloria Assistance siguen PENDIENTES hasta que el propietario
+los ejecute y aporte la evidencia. No se considera aprobada la disponibilidad en
+producción, no se despliega y no se hace merge como parte de esta entrega.
 
 ## Idioma y región
 

@@ -2561,7 +2561,10 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
       createTelegramExpenseRegistration(create)
     const { configuration, ...deps } = dependencies
     return {
-      service: new TelegramIncomeRegistration(deps),
+      service: new TelegramIncomeRegistration({
+        ...deps,
+        banks: BankMongoRepository.getInstance(),
+      }),
       receiptStorage,
       storage,
       uploadedVouchers,
@@ -2765,7 +2768,10 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     await incomeRegistration().service.execute(
       incomeInput(ACCOUNT_CASH_ID, session)
     )
-    await new TelegramIncomeRegistration(dependencies).execute(second)
+    await new TelegramIncomeRegistration({
+      ...dependencies,
+      banks: BankMongoRepository.getInstance(),
+    }).execute(second)
     await createTelegramExpenseRegistration().service.execute(
       telegramExpenseInput(session)
     )

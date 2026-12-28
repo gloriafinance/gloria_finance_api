@@ -497,15 +497,15 @@ describe("Telegram financial conversation", () => {
         "PURCHASE",
         "EXPENSE",
         "HELP",
+        "INCOME",
       ])
       expect(options[1]?.text).toBe(label)
       expect(resolveTelegramMenuAction(label, lang)).toBe("EXPENSE")
     }
 
-    const f = fixture()
-    await f.send({ text: "💰Registrar ingreso" })
-    expect(f.session).toBeUndefined()
-    expect(f.menu.at(-1)).toBe(telegramFlowText("pt-BR").welcome)
+    const f = incomeFixture(AccountType.CASH)
+    await f.send({ text: "💰 Registrar receita" })
+    expect(f.session?.action).toBe("INCOME")
   })
 
   it("renders operation-specific expense prompts without changing purchase prompts", async () => {
@@ -681,7 +681,17 @@ function incomeFixture(
     catalogs: new FinancialTools(
       {} as never,
       { many } as unknown as IAvailabilityAccountRepository,
-      {} as never
+      {} as never,
+      {
+        all: async () => [
+          {
+            getBankId: () => "bank-1",
+            getChurchId: () => actor.churchId,
+            isActive: () => true,
+            isConnectedProvider: () => false,
+          },
+        ],
+      } as never
     ),
   })
   return {
@@ -1029,25 +1039,10 @@ describe("Telegram INCOME conversation", () => {
     expect(f.session).toBeUndefined()
   })
 
-  it("keeps INCOME out of the production menu and rejects it before production queue access", async () => {
-    const f = fixture()
+  it("rejects INCOME when the action is explicitly unavailable", async () => {
+    const f = fixture({ actionAvailable: () => false })
     await f.send({ text: incomeLabel })
     expect(f.session).toBeUndefined()
     expect(f.menu.at(-1)).toBe(telegramFlowText("pt-BR").notAvailable)
-    for (const lang of ["es", "pt-BR", "en"]) {
-      expect(
-        getTelegramMainMenuOptions(lang).options.some(
-          ({ action }) => action === "INCOME"
-        )
-      ).toBe(false)
-    }
-
-    const income = incomeFixture(AccountType.BANK)
-    await income.selectAccount()
-    await income.send({ messageId: receipt.messageId, attachment: receipt })
-    await income.send({ text: "Oferta do culto" })
-    await expect(
-      dispatchTelegramAssistance(income.dispatched[0]!)
-    ).rejects.toThrow("Telegram INCOME dispatch is unavailable")
   })
 })

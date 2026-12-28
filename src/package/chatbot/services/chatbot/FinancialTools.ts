@@ -5,6 +5,8 @@ import {
   type IFinancialConfigurationRepository,
   type IFinancialConceptRepository,
 } from "@/FinanceConfig/domain"
+import type { IBankRepository } from "@/Banking/domain"
+import { Logger } from "@/Shared/adapter"
 import type {
   CatalogStep,
   TelegramAction,
@@ -39,14 +41,70 @@ export function incomeModeForAvailabilityAccount(
     return incomeMode
   }
 
-  const source: unknown = account.getSource()
-  const bankId =
-    source && typeof source === "object"
-      ? (source as { bankId?: unknown }).bankId
-      : undefined
+  const bankId = incomeBankIdForAvailabilityAccount(account)
   return typeof bankId === "string" && bankId.trim().length > 0
     ? incomeMode
     : undefined
+}
+
+type IncomeAvailabilityAccount = Pick<
+  Awaited<ReturnType<IAvailabilityAccountRepository["many"]>>[number],
+  "getChurchId" | "getType" | "getSource"
+>
+
+type IncomeBank = {
+  getChurchId(): string
+  isActive(): boolean
+  isConnectedProvider(): boolean
+}
+
+export function incomeBankIdForAvailabilityAccount(
+  account: Pick<IncomeAvailabilityAccount, "getSource">
+): string | undefined {
+  const source: unknown = account.getSource()
+  if (!source || typeof source !== "object") return undefined
+  const bankId = (source as { bankId?: unknown }).bankId
+  return typeof bankId === "string" && bankId.trim().length > 0
+    ? bankId
+    : undefined
+}
+
+export function isIncomeAvailabilityAccountEligible(
+  account: IncomeAvailabilityAccount,
+  bank?: IncomeBank
+): boolean {
+  const mode = incomeModeForAvailabilityAccount(account)
+  if (!mode) return false
+  if (account.getType() === AccountType.CASH) return true
+
+  const source: unknown = account.getSource()
+  const hasBankId =
+    source !== null &&
+    typeof source === "object" &&
+    Object.hasOwn(source, "bankId")
+  const rawBankId = hasBankId
+    ? (source as { bankId?: unknown }).bankId
+    : undefined
+  const bankId = incomeBankIdForAvailabilityAccount(account)
+
+  // A WALLET without a bank source is manual. If it carries source.bankId,
+  // the link must be a valid bank owned by this church and not provider-owned.
+  if (account.getType() === AccountType.WALLET && !bankId) {
+    return (
+      !hasBankId ||
+      rawBankId === undefined ||
+      rawBankId === null ||
+      rawBankId === ""
+    )
+  }
+
+  return Boolean(
+    bankId &&
+    bank &&
+    bank.getChurchId() === account.getChurchId() &&
+    bank.isActive() &&
+    !bank.isConnectedProvider()
+  )
 }
 
 export interface TelegramFinancialCatalogs {
@@ -58,10 +116,13 @@ export interface TelegramFinancialCatalogs {
 }
 
 export class FinancialTools implements TelegramFinancialCatalogs {
+  private readonly logger = Logger(FinancialTools.name)
+
   constructor(
     private readonly configuration: IFinancialConfigurationRepository,
     private readonly accounts: IAvailabilityAccountRepository,
-    private readonly concepts: IFinancialConceptRepository
+    private readonly concepts: IFinancialConceptRepository,
+    private readonly banks: Pick<IBankRepository, "all">
   ) {}
 
   async list(
@@ -80,6 +141,12 @@ export class FinancialTools implements TelegramFinancialCatalogs {
           }))
       case "AVAILABILITY_ACCOUNT": {
         const accounts = await this.accounts.many({ churchId, active: true })
+        const banks = action === "INCOME" ? await this.banks.all(churchId) : []
+        const banksById = new Map(
+          banks
+            .filter((bank) => bank.getChurchId() === churchId)
+            .map((bank) => [bank.getBankId(), bank] as const)
+        )
         const optionFor = (account: (typeof accounts)[number]) => ({
           id: account.getAvailabilityAccountId(),
           label: account.getAccountName() + " (" + account.getSymbol() + ")",
@@ -87,6 +154,18 @@ export class FinancialTools implements TelegramFinancialCatalogs {
         if (action === "INCOME") {
           return accounts.flatMap((account) => {
             const incomeMode = incomeModeForAvailabilityAccount(account)
+            const bankId = incomeBankIdForAvailabilityAccount(account)
+            const bank = bankId ? banksById.get(bankId) : undefined
+            if (!isIncomeAvailabilityAccountEligible(account, bank)) {
+              this.logger.warn("telegram.income.account_rejected", {
+                churchId,
+                availabilityAccountId: account.getAvailabilityAccountId(),
+                reason: bank?.isConnectedProvider()
+                  ? "automatic_provider_credit"
+                  : "invalid_or_unowned_bank_link",
+              })
+              return []
+            }
             return incomeMode ? [{ ...optionFor(account), incomeMode }] : []
           })
         }

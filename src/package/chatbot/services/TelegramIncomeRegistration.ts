@@ -1,6 +1,8 @@
 import {
+  incomeBankIdForAvailabilityAccount,
   incomeModeForAccount,
   incomeModeForAvailabilityAccount,
+  isIncomeAvailabilityAccountEligible,
 } from "./chatbot/FinancialTools"
 import {
   isIncomeDate,
@@ -26,6 +28,7 @@ import {
 } from "@/Financial/domain"
 import type { IFinancialRecordRepository } from "@/Financial/domain/interfaces"
 import type { IUserRepository } from "@/SecuritySystem/domain"
+import type { IBankRepository } from "@/Banking/domain"
 import { DomainException } from "@/Shared/domain"
 import type { IStorageService } from "@/Shared/domain"
 import { Logger } from "@/Shared/adapter"
@@ -85,6 +88,7 @@ export type TelegramIncomeRegistrationDependencies = {
   access: Pick<TelegramAccess, "can">
   users: Pick<IUserRepository, "findByUserId">
   accounts: Pick<IAvailabilityAccountRepository, "one">
+  banks: Pick<IBankRepository, "one">
   concepts: Pick<IFinancialConceptRepository, "one">
   financialRecords: Pick<IFinancialRecordRepository, "one">
   financialMonth: Pick<FinancialMonthValidator, "validate">
@@ -201,6 +205,29 @@ export class TelegramIncomeRegistration {
         input.availabilityAccountId ||
       incomeModeForAvailabilityAccount(availabilityAccount) !== input.incomeMode
     ) {
+      throw this.failure("catalog", "Availability account is not eligible")
+    }
+
+    const bankId = incomeBankIdForAvailabilityAccount(availabilityAccount)
+    const bank = bankId
+      ? await this.deps.banks.one({
+          churchId: input.churchId,
+          bankId,
+        })
+      : undefined
+    if (
+      !isIncomeAvailabilityAccountEligible(
+        availabilityAccount,
+        bank ?? undefined
+      )
+    ) {
+      this.logger.warn("telegram.income.account_rejected", {
+        churchId: input.churchId,
+        availabilityAccountId: input.availabilityAccountId,
+        reason: bank?.isConnectedProvider()
+          ? "automatic_provider_credit"
+          : "invalid_or_unowned_bank_link",
+      })
       throw this.failure("catalog", "Availability account is not eligible")
     }
 
