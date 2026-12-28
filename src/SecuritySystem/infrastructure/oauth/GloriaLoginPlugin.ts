@@ -1,0 +1,88 @@
+import { createHash } from "node:crypto"
+import { APIError, createAuthEndpoint } from "better-auth/api"
+import { setSessionCookie } from "better-auth/cookies"
+import { z } from "zod"
+import type { AuthenticateMcpUser } from "../../applications/mcp/AuthenticateMcpUser"
+import { InvalidPassword, UserDisabled, UserNotFound } from "../../domain"
+import { McpAuthorizationError } from "../../domain/exceptions/McpAuthorizationError"
+
+export function gloriaLoginPlugin(authentication: AuthenticateMcpUser) {
+  return {
+    id: "gloria-login",
+    endpoints: {
+      gloriaLogin: createAuthEndpoint(
+        "/gloria/login",
+        {
+          method: "POST",
+          metadata: { SERVER_ONLY: true },
+          body: z.strictObject({
+            email: z.email(),
+            password: z.string().min(1),
+          }),
+        },
+        async (ctx) => {
+          let userId: string
+          try {
+            const identity = await authentication.execute(ctx.body)
+            userId = identity.userId
+          } catch (error) {
+            if (
+              error instanceof InvalidPassword ||
+              error instanceof UserDisabled ||
+              error instanceof UserNotFound ||
+              (error instanceof McpAuthorizationError &&
+                error.name === "MCP_IDENTITY_NOT_ALLOWED")
+            ) {
+              throw new APIError("UNAUTHORIZED", {
+                message: "Invalid Gloria credentials",
+              })
+            }
+            throw new APIError("SERVICE_UNAVAILABLE", {
+              message: "Gloria authentication unavailable",
+            })
+          }
+
+          // Better Auth requires a user row; the stable primary key is the
+          // Gloria userId. These mandatory name/email fields are synthetic,
+          // not a copy of mutable ERP profile data or another login identity.
+          const email = `${createHash("sha256").update(userId).digest("hex")}@gloria.invalid`
+          try {
+            let user = await ctx.context.internalAdapter.findUserById(userId)
+            if (!user) {
+              try {
+                user = await ctx.context.adapter.create({
+                  model: "user",
+                  data: {
+                    id: userId,
+                    name: "Gloria Finance",
+                    email,
+                    emailVerified: false,
+                    createdAt: new Date(),
+                    updatedAt: new Date(),
+                  },
+                  forceAllowId: true,
+                })
+              } catch {
+                // A concurrent login may have projected the same immutable ID.
+                // Only the exact existing projection is acceptable.
+                user = await ctx.context.internalAdapter.findUserById(userId)
+              }
+            }
+            if (!user || user.id !== userId || user.email !== email) {
+              throw new Error("Identity projection mismatch")
+            }
+            const session =
+              await ctx.context.internalAdapter.createSession(userId)
+            if (!session) throw new Error("Session not created")
+            await setSessionCookie(ctx, { session, user })
+            return ctx.json({ userId })
+          } catch {
+            throw new APIError("SERVICE_UNAVAILABLE", {
+              message: "Gloria session unavailable",
+            })
+          }
+        }
+      ),
+    },
+  }
+}
