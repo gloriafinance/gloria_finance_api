@@ -48,9 +48,9 @@ class MemoryGrants implements IMcpGrantRepository {
     this.records.set(data.grantId, data)
   }
 
-  async findByGrantId(id: string): Promise<McpGrant | undefined> {
-    const record = this.records.get(id)
-    return record && McpGrant.fromPrimitives(record)
+  async one(filter: { grantId: string }): Promise<McpGrant | null> {
+    const record = this.records.get(filter.grantId)
+    return record ? McpGrant.fromPrimitives(record) : null
   }
 
   async activate(grant: McpGrant): Promise<boolean> {
@@ -81,10 +81,21 @@ function fixture() {
     churchId: binding.churchId,
     status: ChurchStatus.ACTIVE,
   })
-  const identity = new ResolveMcpIdentity(
-    { findByUserId: async () => user },
-    { findById: async () => church }
-  )
+  const users = {
+    one: mock(async (filter: object) =>
+      user && "userId" in filter && user.getUserId() === filter.userId
+        ? user
+        : null
+    ),
+  }
+  const churches = {
+    one: mock(async (filter: object) =>
+      church && "churchId" in filter && church.getChurchId() === filter.churchId
+        ? church
+        : null
+    ),
+  }
+  const identity = new ResolveMcpIdentity(users, churches)
   const rbac = {
     resolveAuthorizationFresh: mock(async () => ({
       permissions: [requirement.permission],
@@ -107,6 +118,8 @@ function fixture() {
   }
   return {
     grants,
+    users,
+    churches,
     identity,
     rbac,
     create,
@@ -150,6 +163,8 @@ describe("MCP grant and trusted authorization", () => {
       userId: binding.userId,
       churchId: binding.churchId,
     })
+    expect(f.users.one).toHaveBeenCalledWith({ userId: binding.userId })
+    expect(f.churches.one).toHaveBeenCalledWith({ churchId: binding.churchId })
     expect(f.rbac.resolveAuthorizationFresh).toHaveBeenCalledWith(
       binding.churchId,
       binding.userId
@@ -202,7 +217,7 @@ describe("MCP grant and trusted authorization", () => {
       f.activate.execute({ ...old, consentedScopes: [scope] })
     ).rejects.toMatchObject({ name: "MCP_GRANT_INVALID_STATE" })
     expect(
-      (await f.grants.findByGrantId(fresh.grantId))?.toPrimitives().status
+      (await f.grants.one({ grantId: fresh.grantId }))?.toPrimitives().status
     ).toBe(McpGrantStatus.PENDING)
   })
 

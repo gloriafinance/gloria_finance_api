@@ -8,6 +8,12 @@ import {
   type McpGrantPrimitives,
 } from "@/SecuritySystem/domain/McpGrant"
 import { McpGrantMongoRepository } from "@/SecuritySystem/infrastructure/persistence/McpGrantMongoRepository"
+import { UserMongoRepository } from "@/SecuritySystem/infrastructure/persistence/UserMongoRepository"
+import { ChurchMongoRepository } from "@/Church/infrastructure/persistence/ChurchMongoRepository"
+import { User } from "@/SecuritySystem/domain/User"
+import { Church } from "@/Church/domain/Church"
+import { ChurchStatus } from "@/Church/domain/enums/ChurchStatus.enum"
+import { ResolveMcpIdentity } from "@/SecuritySystem/applications/mcp/ResolveMcpIdentity"
 
 const testMongoUri = process.env.MONGO_TEST_URI
 const suite = testMongoUri ? describe : describe.skip
@@ -85,6 +91,67 @@ suite("MCP grant persistence on an isolated MongoDB replica set", () => {
     ).rejects.toMatchObject({ code: 11000 })
   })
 
+  it("uses the exact one() contract, returns null for absence, rejects arbitrary filters/options", async () => {
+    const grant = McpGrant.create(binding, scopes)
+    const { grantId } = grant.toPrimitives()
+    expect(await repo.one({ grantId })).toBeNull()
+    await repo.provision(grant)
+    const persisted = await repo.one({ grantId })
+    expect(persisted?.toPrimitives()).toEqual(grant.toPrimitives())
+    expect(persisted?.getId()).toBeDefined()
+    const arbitraryFilters = [
+      null,
+      "not-an-object",
+      {},
+      { userId: binding.userId },
+      { grantId: "", churchId: binding.churchId },
+      { grantId, churchId: binding.churchId },
+      { grantId: { $ne: null } },
+      { grantId: " " },
+    ]
+    // Exercise the implementation's runtime boundary; public TS contract only
+    // accepts { grantId: string } and exposes no options argument.
+    for (const filter of arbitraryFilters) {
+      await expect(
+        Reflect.apply(repo.one, repo, [filter])
+      ).rejects.toMatchObject({ name: "MCP_INVALID_GRANT_INPUT" })
+    }
+    await expect(
+      Reflect.apply(repo.one, repo, [{ grantId }, {}])
+    ).rejects.toMatchObject({ name: "MCP_INVALID_GRANT_INPUT" })
+  })
+
+  it("hydrates identity from one() on the real existing user and church repositories", async () => {
+    const user = User.fromPrimitives({
+      userId: binding.userId,
+      churchId: binding.churchId,
+      isActive: true,
+      isSuperUser: false,
+    })
+    const church = Church.fromPrimitives({
+      churchId: binding.churchId,
+      status: ChurchStatus.ACTIVE,
+    })
+    await db.collection(User.collectionName()).insertOne(user.toPrimitives())
+    await db
+      .collection(Church.collectionName())
+      .insertOne(church.toPrimitives())
+    const identity = new ResolveMcpIdentity(
+      UserMongoRepository.getInstance(),
+      ChurchMongoRepository.getInstance()
+    )
+    expect(await identity.execute(binding.userId)).toEqual({
+      userId: binding.userId,
+      churchId: binding.churchId,
+    })
+    await db
+      .collection(User.collectionName())
+      .updateOne({ userId: binding.userId }, { $set: { isActive: false } })
+    await expect(identity.execute(binding.userId)).rejects.toMatchObject({
+      name: "MCP_IDENTITY_NOT_ALLOWED",
+    })
+  })
+
   it("uses journaled majority writes and primary linearizable lookup with a time bound", async () => {
     const commands: CommandStartedEvent[] = []
     const capture = (event: CommandStartedEvent) => {
@@ -102,8 +169,9 @@ suite("MCP grant persistence on an isolated MongoDB replica set", () => {
       grant.revoke()
       await repo.revoke(grant)
       expect(
-        (await repo.findByGrantId(grant.toPrimitives().grantId))?.toPrimitives()
-          .status
+        (
+          await repo.one({ grantId: grant.toPrimitives().grantId })
+        )?.toPrimitives().status
       ).toBe(McpGrantStatus.REVOKED)
     } finally {
       client.off("commandStarted", capture)
@@ -172,7 +240,9 @@ suite("MCP grant persistence on an isolated MongoDB replica set", () => {
       repo.activate(second),
     ])
     expect(results.filter(Boolean)).toHaveLength(1)
-    const persisted = (await repo.findByGrantId(record.grantId))!.toPrimitives()
+    const persisted = (await repo.one({
+      grantId: record.grantId,
+    }))!.toPrimitives()
     expect(persisted.status).toBe(McpGrantStatus.ACTIVE)
     expect(persisted.scopes).toEqual(results[0] ? [scopes[0]] : [scopes[1]])
     await expect(
@@ -246,7 +316,7 @@ suite("MCP grant persistence on an isolated MongoDB replica set", () => {
     revoked.revoke()
     await Promise.all([repo.activate(consent), repo.revoke(revoked)])
     expect(
-      (await repo.findByGrantId(record.grantId))!.toPrimitives().status
+      (await repo.one({ grantId: record.grantId }))!.toPrimitives().status
     ).toBe(McpGrantStatus.REVOKED)
     expect(await repo.activate(consent)).toBe(false)
     const fresh = McpGrant.create(binding, scopes)
@@ -256,7 +326,7 @@ suite("MCP grant persistence on an isolated MongoDB replica set", () => {
     await repo.revoke(revoked)
     expect(await repo.activate(consent)).toBe(false)
     expect(
-      (await repo.findByGrantId(fresh.toPrimitives().grantId))!.isActive()
+      (await repo.one({ grantId: fresh.toPrimitives().grantId }))!.isActive()
     ).toBe(true)
     expect(fresh.toPrimitives().grantId).not.toBe(record.grantId)
   })

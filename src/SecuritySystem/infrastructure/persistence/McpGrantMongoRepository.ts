@@ -1,4 +1,7 @@
-import { MongoRepository } from "@abejarano/ts-mongodb-criteria"
+import {
+  MongoRepository,
+  type MongoReadOptions,
+} from "@abejarano/ts-mongodb-criteria"
 import { MongoServerError, type Collection } from "mongodb"
 import {
   McpGrant,
@@ -46,7 +49,25 @@ export class McpGrantMongoRepository
     }
   }
 
-  async findByGrantId(grantId: string): Promise<McpGrant | undefined> {
+  // The base one() cannot express primary/linearizable/timeout. Keep its
+  // repository contract for the sole supported, immutable unique-key lookup.
+  override async one(
+    filter: object,
+    options?: MongoReadOptions
+  ): Promise<McpGrant | null> {
+    if (
+      options !== undefined ||
+      typeof filter !== "object" ||
+      filter === null ||
+      Reflect.ownKeys(filter).length !== 1 ||
+      !Object.hasOwn(filter, "grantId") ||
+      !("grantId" in filter) ||
+      typeof filter.grantId !== "string" ||
+      filter.grantId.trim().length === 0
+    ) {
+      throw new McpAuthorizationError("MCP_INVALID_GRANT_INPUT")
+    }
+    const grantId = filter.grantId
     const collection = await this.collection<McpGrantPrimitives>()
     const document = await collection.findOne(
       { grantId },
@@ -56,7 +77,10 @@ export class McpGrantMongoRepository
         maxTimeMS: 5000,
       }
     )
-    return document ? McpGrant.fromPrimitives(document) : undefined
+    if (!document) return null
+    const grant = McpGrant.fromPrimitives(document)
+    grant.assignId(document._id.toString())
+    return grant
   }
 
   async activate(grant: McpGrant): Promise<boolean> {
@@ -103,7 +127,7 @@ export class McpGrantMongoRepository
       // A competing revoke may have changed the local primary but not yet
       // reached majority. Confirm the exact generation durably before
       // acknowledging an idempotent no-op.
-      const current = await this.findByGrantId(grantId)
+      const current = await this.one({ grantId })
       if (
         !current ||
         !current.matches({ grantId, userId, churchId, clientId })

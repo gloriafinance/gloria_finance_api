@@ -8,7 +8,7 @@ export class RevokeMcpGrant {
   // The trusted caller authorizes disconnect; revocation is allowed even
   // when the user/church is inactive, and can never target a replacement.
   async execute(reference: McpGrantReference): Promise<void> {
-    const grant = await this.grants.findByGrantId(reference.grantId)
+    const grant = await this.grants.one({ grantId: reference.grantId })
     if (!grant || !grant.matches(reference)) {
       throw new McpAuthorizationError("MCP_INVALID_GRANT")
     }

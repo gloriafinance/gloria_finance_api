@@ -10,12 +10,12 @@ export type McpIdentity = {
 
 export class ResolveMcpIdentity {
   constructor(
-    private readonly users: Pick<IUserRepository, "findByUserId">,
-    private readonly churches: Pick<IChurchRepository, "findById">
+    private readonly users: Pick<IUserRepository, "one">,
+    private readonly churches: Pick<IChurchRepository, "one">
   ) {}
 
   async execute(userId: string): Promise<McpIdentity> {
-    const user = await this.users.findByUserId(userId)
+    const user = await this.users.one({ userId })
     if (!user || user.isActive !== true || user.getUserId() !== userId) {
       throw new McpAuthorizationError("MCP_IDENTITY_NOT_ALLOWED")
     }
@@ -24,7 +24,7 @@ export class ResolveMcpIdentity {
     if (!churchId) {
       throw new McpAuthorizationError("MCP_IDENTITY_NOT_ALLOWED")
     }
-    const church = await this.churches.findById(churchId)
+    const church = await this.churches.one({ churchId })
     if (
       !church ||
       church.getChurchId() !== churchId ||

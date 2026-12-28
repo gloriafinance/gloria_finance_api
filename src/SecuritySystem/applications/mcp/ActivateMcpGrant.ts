@@ -19,7 +19,7 @@ export class ActivateMcpGrant {
   ) {}
 
   async execute(consent: VerifiedMcpConsent): Promise<McpGrantPrimitives> {
-    const grant = await this.grants.findByGrantId(consent.grantId)
+    const grant = await this.grants.one({ grantId: consent.grantId })
     if (!grant || !grant.matches(consent)) {
       throw new McpAuthorizationError("MCP_INVALID_GRANT")
     }
