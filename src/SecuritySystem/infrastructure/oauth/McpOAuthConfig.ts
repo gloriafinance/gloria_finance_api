@@ -1,4 +1,8 @@
 import { z } from "zod"
+import {
+  RedirectUriSyntaxSchema,
+  isNativePrivateUseRedirectUri,
+} from "@better-auth/core/utils/redirect-uri"
 
 const httpsUrl = z.string().refine((value) => {
   if (!URL.canParse(value)) return false
@@ -30,9 +34,17 @@ const reservedCallbackFields = new Set([
   "session_state",
 ])
 export function isMcpRedirectUri(value: string): boolean {
-  if (!URL.canParse(value)) return false
+  if (!RedirectUriSyntaxSchema.safeParse(value).success) return false
   const url = new URL(value)
+  // Repeat the SDK's registration transport/private-use policy when reading
+  // a persisted redirect. A corrupt legacy row must not become a callback.
+  const safeTransport =
+    url.protocol === "https:" ||
+    (url.protocol === "http:" &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) ||
+    isNativePrivateUseRedirectUri(url)
   return (
+    safeTransport &&
     url.href === value &&
     !value.includes("#") &&
     !url.username &&

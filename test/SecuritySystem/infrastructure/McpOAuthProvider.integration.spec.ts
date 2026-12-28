@@ -608,6 +608,101 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
     expect(await authDb.collection("oauthClient").countDocuments()).toBe(0)
   })
 
+  it("rejects executable and reserved callback schemes for web and native registrations, while preserving native loopback", async () => {
+    const session = await login(operator.email)
+    // Use the actual operator/preregistration path to Better Auth 1.7.32;
+    // never navigate to any of these strings in a browser.
+    for (const applicationType of ["web", "native"] as const) {
+      for (const redirectUri of [
+        "javascript:alert(1)",
+        "javascript://synthetic.test/callback",
+        "data:text/plain,synthetic",
+        "data://synthetic.test/callback",
+        "file:///synthetic/callback",
+        "file://synthetic.test/callback",
+        "blob:https://synthetic.test/callback",
+        "blob://synthetic.test/callback",
+      ]) {
+        await expect(
+          provider.preregister(session, {
+            ...host,
+            applicationType,
+            redirectUris: [redirectUri],
+          })
+        ).rejects.toThrow()
+      }
+    }
+    expect(await authDb.collection("oauthClient").countDocuments()).toBe(0)
+    expect(
+      await authDb.collection("oauthClientResource").countDocuments()
+    ).toBe(0)
+    const loopback = "http://127.0.0.1:49152/oauth/callback"
+    const client = await provider.preregister(session, {
+      ...host,
+      applicationType: "native",
+      redirectUris: [loopback],
+    })
+    expect(
+      (
+        await authDb
+          .collection("oauthClient")
+          .findOne({ clientId: client.clientId })
+      )?.redirectUris
+    ).toEqual([loopback])
+    // Simulate legacy/corrupt persisted redirect configuration. Reject before
+    // allocating an attempt, and independently at the final callback guard.
+    for (const redirectUri of [
+      "javascript:alert(1)",
+      "data:text/plain,synthetic",
+      "file:///synthetic/callback",
+      "blob:https://synthetic.test/callback",
+    ]) {
+      await authDb
+        .collection("oauthClient")
+        .updateOne(
+          { clientId: client.clientId },
+          { $set: { redirectUris: [redirectUri] } }
+        )
+      const state = randomUUID()
+      const challenge = createHash("sha256")
+        .update(randomBytes(32))
+        .digest("base64url")
+      const url = new URL(config.issuer + "/oauth2/authorize")
+      url.search = new URLSearchParams({
+        response_type: "code",
+        client_id: client.clientId,
+        redirect_uri: redirectUri,
+        resource: config.resource,
+        scope: scopes.join(" "),
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        state,
+      }).toString()
+      const response = await provider.handle(new Request(url))
+      expect(response.status).toBe(400)
+      expect(response.headers.get("location")).toBeNull()
+      expect(await response.json()).toEqual({ error: "invalid_request" })
+      const expected = authorizationRequest(url.searchParams, config.resource)
+      const target = new URL(redirectUri)
+      target.searchParams.set("code", "synthetic-code")
+      target.searchParams.set("state", state)
+      target.searchParams.set("iss", config.issuer)
+      await expect(
+        callbackRedirect(
+          Response.json({ redirect: true, url: target.href }),
+          expected,
+          config.issuer,
+          true
+        )
+      ).rejects.toMatchObject({ statusCode: 400 })
+    }
+    expect(
+      await erpDb
+        .collection(McpAuthorizationAttempt.collectionName())
+        .countDocuments()
+    ).toBe(0)
+  })
+
   it("rolls back a provider client registration when its resource-link write fails", async () => {
     const session = await login(operator.email)
     await provider.preregister(session, host)

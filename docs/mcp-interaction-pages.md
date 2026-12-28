@@ -55,7 +55,22 @@ Better Auth 1.7.32, sin otra autenticación ni almacenamiento de contraseñas.
   El frontend no sigue una redirección de fetch al host: únicamente navega
   top-level a la respuesta `{redirect:true,url}` del backend ya validada por
   `interactionRedirect`/`callbackRedirect` (código o `access_denied`, estado,
-  issuer y callback registrados exactos). Fallo inesperado no reintenta una
+  issuer y callback registrados exactos). El preregistro aplica la política
+  oficial `adminCreateOAuthClient` 1.7.32: `RedirectUriSyntaxSchema` rechaza
+  javascript/data/vbscript; `validateClientRedirectUri` exige HTTPS para web
+  y, para native, HTTPS no loopback, HTTP loopback exacto o esquema privado
+  válido. `isNativePrivateUseRedirectUri` rechaza esquemas reservados como
+  file/blob. Dado que la comparación runtime del SDK contra redirects
+  persistidos permite transportes no HTTP de forma más general, Gloria
+  aplica esos dos helpers oficiales también en `isMcpRedirectUri` (hostRequest
+  y callbackRedirect) más HTTPS o HTTP loopback exacto. El paquete core ya
+  resuelto en lockfile se declara directo en la misma versión 1.7.32 para usar
+  su export público, sin incorporar otra implementación. Prueba real rechaza
+  javascript/data/file/blob tanto web como native sin persistir cliente/link,
+  aun si se corrompe la lista de callbacks en Mongo (sin crear intento ni
+  liberar callback); conserva HTTP loopback native junto con callbacks HTTPS
+  y esquemas privados probados por la suite OAuth.
+  Fallo inesperado no reintenta una
   operación potencialmente comprometida. Login 401 permite corregir las
   credenciales; se limpia la contraseña del formulario al enviar.
 - Antes del body/mutación se aplica Host/HTTPS/Origin/CSRF del boundary.
