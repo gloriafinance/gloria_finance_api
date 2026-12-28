@@ -67,13 +67,13 @@ export class AuthorizeMcpTool {
   async execute(
     token: VerifiedMcpToken,
     requirement: McpToolRequirement
-  ): Promise<McpIdentity> {
+  ): Promise<McpGrantReference> {
     const { identity, decisions } = await this.evaluate(token, [requirement])
     if (decisions[0] === "scope")
       throw new McpAuthorizationError("MCP_SCOPE_NOT_GRANTED")
     if (decisions[0] !== "allowed")
       throw new McpAuthorizationError("MCP_PERMISSION_DENIED")
-    return identity
+    return { ...identity, grantId: token.grantId, clientId: token.clientId }
   }
 
   // One fresh authorization context per set of server-defined requirements.

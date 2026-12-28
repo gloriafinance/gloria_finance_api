@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto"
 import type { McpInteractionPreview } from "../oauth/McpOAuthProvider"
 import { interactionCopy } from "./McpInteractionCopy"
+import { MCP_INCOME_TOOL_POLICY } from "./McpIncomeToolPolicy"
 
 export const escapeHtml = (value: string): string =>
   value.replace(
@@ -53,9 +54,9 @@ const script = `
   const login = form.dataset.kind === "login";
   let busy = false;
   const selected = () => boxes.filter(box => box.checked);
-  const hasRead = () => selected().some(box => box.value !== "offline_access");
+  const hasPermission = () => selected().some(box => box.value !== "offline_access");
   const sync = () => {
-    primary.disabled = busy || (!login && !hasRead());
+    primary.disabled = busy || (!login && !hasPermission());
     if (deny) deny.disabled = busy;
     for (const box of boxes) box.disabled = busy;
   };
@@ -78,7 +79,7 @@ const script = `
     } else {
       const accept = event.submitter === primary;
       if (!accept && event.submitter !== deny) return;
-      if (accept && !hasRead()) { show(form.dataset.choose, true); return; }
+      if (accept && !hasPermission()) { show(form.dataset.choose, true); return; }
       body = { accept, scope: (accept ? selected() : boxes).map(box => box.value).join(" "), oauth_query };
     }
     busy = true;
@@ -173,8 +174,11 @@ export function interactionPage(
 ): Response {
   const { copy } = interactionCopy(acceptLanguage)
   const login = preview.kind === "login"
-  const title = login ? copy.loginTitle : copy.consentTitle
-  const intro = login ? copy.loginIntro : copy.consentIntro
+  const preparesIncome = preview.kind === "consent" &&
+    preview.scopes.includes(MCP_INCOME_TOOL_POLICY.scope)
+  const title = login ? copy.loginTitle : preparesIncome ? copy.incomeConsentTitle : copy.consentTitle
+  const intro = login ? copy.loginIntro : preparesIncome ? copy.incomeConsentIntro : copy.consentIntro
+  const choose = preparesIncome ? copy.incomeChoose : copy.choose
   const endpoint = issuerPath + (login ? "/gloria/login" : "/oauth2/consent")
   const details = `<dl><dt>${escapeHtml(copy.client)}</dt><dd>${escapeHtml(preview.clientName)}</dd>
     ${preview.kind === "consent" ? `<dt>${escapeHtml(copy.church)}</dt><dd>${escapeHtml(preview.churchName)}</dd>` : ""}</dl>`
@@ -187,16 +191,16 @@ export function interactionPage(
     // Unknown scopes are not displayed as raw identifiers or silently omitted.
     if (preview.scopes.some((scope) => !Object.hasOwn(copy.scopes, scope)))
       return interactionErrorPage(acceptLanguage, 400)
-    fields = `<fieldset><legend>${escapeHtml(copy.permissions)}</legend><p class="muted">${escapeHtml(copy.choose)}</p>
+    fields = `<fieldset><legend>${escapeHtml(copy.permissions)}</legend><p class="muted">${escapeHtml(choose)}</p>
       ${preview.scopes
         .map((scope) => {
           const text = copy.scopes[scope]!
           return `<label class="option"><input type="checkbox" name="scope" value="${escapeHtml(scope)}"><span><strong>${escapeHtml(text.label)}</strong><small>${escapeHtml(text.detail)}</small></span></label>`
         })
-        .join("")}</fieldset><p class="muted">${escapeHtml(copy.readOnly)}</p>`
+        .join("")}</fieldset><p class="muted">${escapeHtml(preparesIncome ? copy.incomeNote : copy.readOnly)}</p>`
   }
   const content = `<h1>${escapeHtml(title)}</h1><p>${escapeHtml(intro)}</p>${details}
-    <form id="interaction" method="post" data-kind="${preview.kind}" data-endpoint="${escapeHtml(endpoint)}" data-consent-path="${escapeHtml(consentPath)}" data-working="${escapeHtml(copy.working)}" data-restart="${escapeHtml(copy.restart)}" data-invalid-credentials="${escapeHtml(copy.invalidCredentials)}" data-choose="${escapeHtml(copy.choose)}">
+    <form id="interaction" method="post" data-kind="${preview.kind}" data-endpoint="${escapeHtml(endpoint)}" data-consent-path="${escapeHtml(consentPath)}" data-working="${escapeHtml(copy.working)}" data-restart="${escapeHtml(copy.restart)}" data-invalid-credentials="${escapeHtml(copy.invalidCredentials)}" data-choose="${escapeHtml(choose)}">
       ${fields}<div class="actions">${login ? "" : `<button id="deny" type="submit" class="secondary" disabled>${escapeHtml(copy.deny)}</button>`}
       <button id="primary" type="submit" class="primary" disabled>${escapeHtml(login ? copy.signIn : copy.permit)}</button></div><p id="message" role="status" aria-live="polite" tabindex="-1"></p>
     </form><noscript><p>${escapeHtml(copy.noScript)}</p></noscript>`

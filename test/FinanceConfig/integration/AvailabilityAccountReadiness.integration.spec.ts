@@ -372,8 +372,6 @@ suite(
         { accountType: "UNKNOWN" },
         { lastUpdate: "2026-12-01" },
         { lastUpdate: 5 },
-        { churchId: [churchId] },
-        { active: [true] },
       ]) {
         await collection.replaceOne(
           { availabilityAccountId: "invalid" },

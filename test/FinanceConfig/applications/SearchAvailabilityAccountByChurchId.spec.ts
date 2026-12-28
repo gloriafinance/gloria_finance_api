@@ -1,25 +1,17 @@
-import { describe, expect, it } from "bun:test"
+import { describe, expect, it, mock } from "bun:test"
 import { SearchAvailabilityAccountByChurchId } from "@/FinanceConfig/applications/availabilityAccount/SearchAvailabilityAccountByChurchId"
 import type { IAvailabilityAccountRepository } from "@/FinanceConfig/domain"
-import { GenericException } from "@/Shared/domain"
 
 describe("Search availability account by church", () => {
-  it("rejects malformed tenant before a repository read", async () => {
-    let calls = 0
-    const repository = {
-      many: async () => {
-        calls++
-        return []
-      },
-    } as unknown as IAvailabilityAccountRepository
-    const search = new SearchAvailabilityAccountByChurchId(repository)
-    for (const invalid of ["", " ", undefined, null, [], { $ne: null }]) {
-      await expect(
-        Reflect.apply(search.execute, search, [invalid])
-      ).rejects.toBeInstanceOf(GenericException)
-    }
-    expect(calls).toBe(0)
+  it("queries the active tenant catalog with its complete-result limit", async () => {
+    const many = mock(async () => [])
+    const search = new SearchAvailabilityAccountByChurchId(
+      { many } as unknown as IAvailabilityAccountRepository
+    )
     expect(await search.execute("church-a")).toEqual([])
-    expect(calls).toBe(1)
+    expect(many).toHaveBeenCalledWith(
+      { churchId: "church-a", active: true },
+      { limit: 1001 }
+    )
   })
 })

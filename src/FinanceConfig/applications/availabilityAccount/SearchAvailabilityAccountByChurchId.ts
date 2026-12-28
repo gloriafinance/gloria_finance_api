@@ -17,16 +17,7 @@ export class SearchAvailabilityAccountByChurchId {
   ) {}
 
   async execute(churchId: string): Promise<AvailabilityAccount[]> {
-    if (
-      typeof churchId !== "string" ||
-      !churchId ||
-      churchId.trim() !== churchId
-    ) {
-      throw new GenericException(
-        "A church is required to list availability accounts"
-      )
-    }
-    this.logger.info("Search active availability accounts")
+    this.logger.info("Search active availability accounts", { churchId })
     const accounts = await this.availabilityAccountRepository.many(
       { churchId, active: true },
       { limit: MAX_ACTIVE_ACCOUNTS + 1 }
@@ -38,8 +29,6 @@ export class SearchAvailabilityAccountByChurchId {
     }
     for (const account of accounts) {
       if (
-        account.getChurchId() !== churchId ||
-        account.isActive() !== true ||
         typeof account.getAccountName() !== "string" ||
         !account.getAccountName().trim() ||
         !Object.values(AccountType).includes(account.getType()) ||

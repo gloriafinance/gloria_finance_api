@@ -369,6 +369,8 @@ suite("MCP security composition on real MongoDB replica set", () => {
       expect(await security.authorizeTool(verified!, requirement)).toEqual({
         userId,
         churchId,
+        grantId: verified!.grantId,
+        clientId: verified!.clientId,
       })
       for (const name of [
         User.collectionName(),
@@ -453,6 +455,8 @@ suite("MCP security composition on real MongoDB replica set", () => {
       expect(await security.authorizeTool(verified!, requirement)).toEqual({
         userId,
         churchId,
+        grantId: verified!.grantId,
+        clientId: verified!.clientId,
       })
       const church = await ChurchMongoRepository.getInstance().one({ churchId })
       church!.setStatus(ChurchStatus.DISABLED)
