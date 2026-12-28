@@ -2272,7 +2272,7 @@ describe("TelegramAssistanceJob", () => {
     }
   )
 
-  it("rejects ineligible BANK INCOME accounts before downloading or calling Assistance", async () => {
+  it("rejects invalid BANK INCOME accounts and accepts an Asaas account", async () => {
     const accountFor = (source: unknown) => ({
       getChurchId: () => "church-1",
       getAvailabilityAccountId: () => "account-1",
@@ -2328,7 +2328,7 @@ describe("TelegramAssistanceJob", () => {
             getBankId: () => "bank-1",
             getChurchId: () => "church-1",
             isActive: () => true,
-            isConnectedProvider: () => false,
+            isConnectedProvider: () => true,
           },
         ]),
       } as never
