@@ -4,6 +4,19 @@ Scope: isolated integration branch from `8e6a84ec7490c1cb309d7601591597bf0b685df
 No MCP write, no changes to CASH status, business accounting, active-state
 policy of automatic/historical flows, migrations, production or deployment.
 
+## Reconciliation with published main
+
+The historical findings below predate the published REST corrections
+#207, #210 and #209. Reconciliation takes their typed HTTP/lookup
+contracts as authoritative. Bank lookup is the same main implementation;
+callers trust the result or not-found. Shared effect ownership, the
+snapshot/current account binding, recurring reference/payment CAS and
+persisted status-update identity are preserved. Comparisons between
+separate domain snapshots or embedded owner vs root remain meaningful;
+redundant post-lookup ID getters and repeated authenticated-context
+checks are not part of the new contract. No new production release,
+historical data repair or MCP write endpoint.
+
 ## Reproduction on the exact base
 
 Two direct application-layer calls, on real local MongoDB 7.0.26 replica

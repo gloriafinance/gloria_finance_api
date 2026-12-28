@@ -211,11 +211,7 @@ export class CreateFinancialRecord {
       { recurringPaymentId, churchId },
       { transaction }
     )
-    if (
-      !recurring ||
-      recurring.getChurchId() !== churchId ||
-      recurring.getRecurringPaymentId() !== recurringPaymentId
-    ) {
+    if (!recurring) {
       throw new RecurringPaymentException("RECURRING_PAYMENT_NOT_FOUND")
     }
     if (bankingExternalReference === undefined) return undefined

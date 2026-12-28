@@ -46,13 +46,7 @@ import domainResponse from "@/Shared/helpers/domainResponse"
 import { Logger } from "@/Shared/adapter"
 import type { Paginate } from "@abejarano/ts-mongodb-criteria"
 import PayAccountReceivableValidator from "@/AccountsReceivable/infrastructure/http/validators/PayAccountReceivable.validator"
-import { CreateFinancialRecordJob } from "@/Financial/applications"
 import { createCreateFinancialRecord } from "@/Financial/infrastructure/factories/FinancialRecordUseCaseFactory"
-import { toFinancialRecordType } from "@/Financial/domain/mappers"
-import {
-  FinancialRecordSource,
-  FinancialRecordStatus,
-} from "@/Financial/domain"
 import { DateBR } from "@/Shared/helpers"
 import { Cache } from "@/Shared/decorators"
 
@@ -70,21 +64,32 @@ export class AccountReceivableController {
     @Res() res: ServerResponse
   ) {
     try {
-      const church = await new FindChurchById(
-        ChurchMongoRepository.getInstance()
-      ).execute(req.auth.churchId)
+      await new FindChurchById(ChurchMongoRepository.getInstance()).execute(
+        req.auth.churchId
+      )
 
       const account = await new CreateAccountReceivable(
         AccountsReceivableMongoRepository.getInstance(),
         FinancialConceptMongoRepository.getInstance(),
-        QueueService.getInstance()
-      ).execute({
-        ...body,
-        createdBy: req.auth.name,
-        church: church,
-        symbol: req.auth.symbolFormatMoney,
-      })
+        AvailabilityAccountMongoRepository.getInstance(),
+        createCreateFinancialRecord()
+      ).execute(
+        {
+          churchId: req.auth.churchId,
+          debtor: body.debtor,
+          description: body.description,
+          installments: body.installments,
+          type: body.type,
+          financialConceptId: body.financialConceptId,
+          availabilityAccountId: body.availabilityAccountId,
+          createdBy: req.auth.name,
+          symbol: req.auth.symbolFormatMoney,
+        },
+        req.auth.userId!
+      )
 
+      // The receivable and, for LOAN, ledger effects are committed before
+      // dispatching an external notification.
       if (
         body.type === AccountReceivableType.CONTRIBUTION ||
         body.type === AccountReceivableType.LOAN
@@ -94,40 +99,6 @@ export class AccountReceivableController {
           QueueService.getInstance()
         ).execute({
           account,
-        })
-      }
-
-      if (body.type === AccountReceivableType.LOAN) {
-        const financialConcept =
-          (await FinancialConceptMongoRepository.getInstance().one({
-            financialConceptId: body.financialConceptId,
-          }))!
-
-        const availabilityAccount =
-          await AvailabilityAccountMongoRepository.getInstance().one({
-            availabilityAccountId: body.availabilityAccountId,
-          })
-
-        let amount = 0
-        body.installments.forEach(
-          (installment) => (amount += installment.amount)
-        )
-
-        await new CreateFinancialRecordJob(
-          createCreateFinancialRecord()
-        ).handle({
-          createdBy: req.auth.userId!,
-          description: `${financialConcept.getName()}: ${body.debtor.name}`,
-          financialConcept,
-          churchId: availabilityAccount?.getChurchId()!,
-          amount,
-          date: DateBR(),
-          financialRecordType: toFinancialRecordType(
-            financialConcept.getType()
-          ),
-          availabilityAccount,
-          status: FinancialRecordStatus.CLEARED,
-          source: FinancialRecordSource.MANUAL,
         })
       }
 

@@ -1,9 +1,13 @@
 # DEV06.1 · Registro financiero manual REST
 
-**Corrección de frontera del origen financiero.** Candidato para la rama
-de integración MCP; no se monta MCP de escritura, no se ejecuta migración
-ni despliegue. El consumidor web debe actualizarse de forma coordinada
-antes del release (DEV06.1-B).
+**Corrección de frontera del origen financiero.** Backport P1 aislado a partir de main
+`f7a71ce54adbe991703dd87fe8bc955e9ab31f7a`, con cuatro archivos de código
+idénticos a #206 (`45b699d4f8523689550589511fb658e22cc4127a`) y una sola
+adaptación del controller: leer `account.toPrimitives().active` exacto,
+porque el getter `isActive()` existe en integración #195, no en main.
+No alterar el modelo ni sus timestamps. No incluye
+la integración MCP, #195/#196, dependencias ni nuevas migraciones.
+DRAFT retenido: no merge ni despliegue.
 
 ## Evidencia y alcance
 
@@ -112,7 +116,8 @@ member y no se identificó consumidor POST manual; no se acredita
 comportamiento de versiones instaladas anteriores. Controlar release y
 desencadenadores automáticos de main/PR frontend antes de activar.
 
-Prueba HTTP real aislada (ver runbook Mongo local DEV04):
+Prueba HTTP real aislada: iniciar MongoDB 7.0.26 local, puerto 38160,
+replica set `gloria-dev061` y esperar PRIMARY; no usar Mongo de producción.
 ```sh
 # No usar URI ni claves reales. Replica set local descartable.
 export MONGO_TEST_URI='mongodb://127.0.0.1:38160/gloria_synthetic?replicaSet=gloria-dev061&serverSelectionTimeoutMS=5000'
@@ -131,3 +136,57 @@ fixture al checkout exacto de base y filtrar
 `-t 'denies create-permitted|rejects mass assignment'`; ambos casos
 fallan por el 201 y persistencia arriba descritos. No ejecutar fixtures
 contra un servicio externo.
+
+## Gate de release P1 independiente (DEV06.1-C)
+
+Consumidor web aprobado técnicamente, sin PR ni despliegue:
+[compare](https://github.com/gloriafinance/gloria_finance_front/compare/main...feat/manual-financial-record-contract)
+HEAD `0e094adf1a7c451428aba4f8ee4e1d1b226132c2` (árbol
+`1c763d61b026fa41806f4092496e1d5c4ff5f162`). Contrato estricto único.
+Web viejo/caché con API nueva recibe 422 al mandar extras; web nuevo
+con API vieja deja sin actor la operación. No mezclar versiones.
+
+**No ejecutar este plan sin autorización de release del responsable.**
+- Confirmar los SHA exactos de API/web y que el diff de migraciones,
+  dependencias y workflows permanece vacío. El workflow de PR API a main
+  solo verifica; push a main ejecuta automáticamente instalación, migraciones
+  (incluidas pendientes previas) y reinicio GCP. Verificar previamente el
+  estado de migraciones pendientes y que #195 no entra; disponer de backup
+  coherente probado/recuperable y plan de rollback. PR web a main puede
+  publicar preview con configuración API productiva; no abrirlo anticipadamente.
+- Aprobado un intervalo de mantenimiento, bloquear de forma efectiva la
+  ruta POST manual antes de activar cualquiera de los dos commits y drenar
+  operaciones en vuelo; no bloquear webhooks/otros ingresos legítimos por
+  accidente. Verificar el mecanismo operativo existente, las instancias y
+  los demás consumidores antes del corte. No asumir que un aviso UI detiene
+  clientes antiguos.
+- Desplegar versiones API y web correspondientes al mismo contrato mientras
+  el POST manual está pausado. Verificar versiones/health y release de
+  assets, recargar/invalidar tabs y cachés obsoletos. Asegurar que clientes
+  de versión anterior no pueden hacer writes mientras se realiza el corte.
+  Validación previa con fixtures aisladas y procedimiento de canario
+  expresamente autorizado, no probar con iglesias reales sin permiso.
+- Reabrir el POST solo al confirmar ambas versiones y controles. Monitorear
+  errores de contrato 422/401/403 y disponibilidad sin loggear cuerpos,
+  credenciales ni información financiera. Ante error mantener el write pause;
+  si procede rollback, restaurar ambos artefactos compatibles juntos.
+  Rollback de código no revierte registros ya comprometidos; una respuesta
+  perdida es resultado incierto y requiere reconciliar el ledger antes de
+  reintentar. No restaurar DB sobre operaciones legítimas posteriores sin
+  autorización y plan específico de recuperación.
+
+**Decisión pendiente del usuario:** mantenimiento con pausa verificable y
+release coordinado, o requisito explícito de cero interrupción que obligue a
+diseñar y aprobar una transición temporal con fecha de retiro. No se incluye
+shim, alias ni compatibilidad oculta. No se ha accedido a infra/DB real ni
+realizado ningún release.
+
+
+## Reconciliation with published main
+
+The P1 manual REST contract is already published in main. Integration
+reconciliation uses main's controller, validator, auth middleware and
+typed-fixture tests (including active concept lookup), while retaining
+the separate DEV06.2 domain/transaction effects and MCP read foundation.
+The historical release plan above describes the earlier isolated P1;
+it does not authorize publication of the integration branch.

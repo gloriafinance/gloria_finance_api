@@ -16,7 +16,7 @@ export class NotifyPaymentCommitment {
 
   async execute(params: { account: AccountReceivable }): Promise<void> {
     const { account } = params
-    this.logger.info(`Queueing notification for member `, account.getDebtor())
+    this.logger.info("Queueing payment commitment notification")
 
     try {
       const member = await this.memberRepository.one({
@@ -55,16 +55,10 @@ export class NotifyPaymentCommitment {
         },
       })
 
-      this.logger.info(
-        `Notification for payment commitment queued for member`,
-        account.getDebtor()
-      )
+      this.logger.info("Payment commitment notification queued")
       return
-    } catch (e: any) {
-      this.logger.error(
-        `Error finding member with DNI ${account.getDebtor().debtorDNI}: `,
-        e
-      )
+    } catch {
+      this.logger.error("Unable to queue payment commitment notification")
       return
     }
   }

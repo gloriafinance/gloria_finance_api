@@ -169,11 +169,7 @@ export class CancelFinancialRecord {
         { transaction }
       )
 
-      if (
-        !financialRecord ||
-        financialRecord.getChurchId() !== churchId ||
-        financialRecord.getFinancialRecordId() !== financialRecordId
-      ) {
+      if (!financialRecord) {
         this.logger.error(`Movement not found`, {
           financialRecordId,
           churchId,
@@ -362,12 +358,7 @@ export class CancelFinancialRecord {
       { transaction }
     )
 
-    if (
-      !availabilityAccount ||
-      availabilityAccount.getChurchId() !== financialRecord.getChurchId() ||
-      availabilityAccount.getAvailabilityAccountId() !==
-        financialRecord.getAvailabilityAccountId()
-    ) {
+    if (!availabilityAccount) {
       throw new AvailabilityAccountNotFound()
     }
 

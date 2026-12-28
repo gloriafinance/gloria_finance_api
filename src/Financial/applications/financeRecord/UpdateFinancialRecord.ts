@@ -73,11 +73,7 @@ export class UpdateFinancialRecord {
       { financialRecordId, churchId },
       { transaction }
     )
-    if (
-      !financialRecord ||
-      financialRecord.getChurchId() !== churchId ||
-      financialRecord.getFinancialRecordId() !== financialRecordId
-    ) {
+    if (!financialRecord) {
       throw new FinancialMovementNotFound()
     }
     const previousStatus = financialRecord.getStatus()
@@ -154,12 +150,7 @@ export class UpdateFinancialRecord {
       { transaction }
     )
 
-    if (
-      !availabilityAccount ||
-      availabilityAccount.getChurchId() !== financialRecord.getChurchId() ||
-      availabilityAccount.getAvailabilityAccountId() !==
-        financialRecord.getAvailabilityAccountId()
-    ) {
+    if (!availabilityAccount) {
       throw new AvailabilityAccountNotFound()
     }
     await this.applyFinancialRecordEffects.applyRealization(

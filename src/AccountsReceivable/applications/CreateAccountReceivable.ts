@@ -1,12 +1,20 @@
 import {
   AccountReceivable,
   type AccountReceivableRequest,
+  AccountReceivableType,
   type IAccountsReceivableRepository,
 } from "@/AccountsReceivable/domain"
-import { Logger } from "@/Shared/adapter"
+import { DatabaseTransaction, Logger } from "@/Shared/adapter"
 import { GenericException } from "@/Shared/domain"
 import type { IFinancialConceptRepository } from "@/Financial/domain/interfaces"
-import { type IQueueService } from "@/package/queue/domain"
+import type { IAvailabilityAccountRepository } from "@/FinanceConfig/domain/interfaces"
+import type { CreateFinancialRecord } from "@/Financial/applications/financeRecord/CreateFinancialRecord"
+import {
+  FinancialRecordSource,
+  FinancialRecordStatus,
+} from "@/Financial/domain"
+import { toFinancialRecordType } from "@/Financial/domain/mappers"
+import { DateBR } from "@/Shared/helpers"
 
 export class CreateAccountReceivable {
   private logger = Logger(CreateAccountReceivable.name)
@@ -14,71 +22,75 @@ export class CreateAccountReceivable {
   constructor(
     private readonly accountReceivableRepository: IAccountsReceivableRepository,
     private readonly financialConceptRepository: IFinancialConceptRepository,
-    private readonly queueService: IQueueService
+    private readonly availabilityAccountRepository: IAvailabilityAccountRepository,
+    private readonly createFinancialRecord: CreateFinancialRecord
   ) {}
 
   async execute(
-    requestAccountReceivable: AccountReceivableRequest
+    request: AccountReceivableRequest,
+    actorUserId: string
   ): Promise<AccountReceivable> {
-    this.logger.info(
-      `Start Create Account Receivable`,
-      requestAccountReceivable
-    )
+    const { churchId, financialConceptId, availabilityAccountId } = request
 
-    const financialConcept = await this.financialConceptRepository.one({
-      financialConceptId: requestAccountReceivable.financialConceptId,
+    const account = await DatabaseTransaction.run(async (transaction) => {
+      const financialConcept = await this.financialConceptRepository.one(
+        { churchId, financialConceptId },
+        { transaction }
+      )
+      if (!financialConcept) {
+        throw new GenericException("Financial concept not found")
+      }
+
+      const loanAccount =
+        request.type === AccountReceivableType.LOAN
+          ? await this.availabilityAccountRepository.one(
+              { churchId, availabilityAccountId },
+              { transaction }
+            )
+          : null
+
+      if (request.type === AccountReceivableType.LOAN && !loanAccount) {
+        throw new GenericException("Availability account not found")
+      }
+
+      const receivable = AccountReceivable.create({
+        churchId,
+        debtor: request.debtor,
+        description: request.description,
+        installments: request.installments,
+        type: request.type,
+        symbol: request.symbol,
+        financialConcept,
+        createdBy: request.createdBy,
+      })
+      receivable.accountAccepted(true)
+      await this.accountReceivableRepository.upsert(receivable, transaction)
+
+      if (loanAccount) {
+        // The new receivable's total is already calculated by the domain.
+        // The loan and its ledger effects share one transaction.
+        await this.createFinancialRecord.execute(
+          {
+            createdBy: actorUserId,
+            description: `${financialConcept.getName()}: ${request.debtor.name}`,
+            financialConcept,
+            churchId,
+            amount: receivable.getAmountTotal(),
+            date: DateBR(),
+            financialRecordType: toFinancialRecordType(
+              financialConcept.getType()
+            ),
+            availabilityAccount: loanAccount,
+            status: FinancialRecordStatus.CLEARED,
+            source: FinancialRecordSource.MANUAL,
+          },
+          transaction
+        )
+      }
+      return receivable
     })
 
-    if (!financialConcept) {
-      throw new GenericException("Financial Concept not found")
-    }
-
-    const account = AccountReceivable.create({
-      ...requestAccountReceivable,
-      churchId: requestAccountReceivable.church.getChurchId(),
-      financialConcept,
-    })
-
-    account.accountAccepted(true)
-
-    // switch (requestAccountReceivable.type) {
-    //   case AccountReceivableType.CONTRIBUTION:
-    //     account.accountAccepted(true)
-    //     break
-    //   default:
-    //     //TODO refactor symbol
-    //
-    //     this.queueService.dispatch(QueueName.SendMailJob, {
-    //       to: account.getDebtor().email,
-    //       subject: "Compromisso de Pagamento",
-    //       template: TemplateEmail.PaymentCommitment,
-    //       clientName: account.getDebtor().name,
-    //
-    //       symbol: requestAccountReceivable.symbol,
-    //       amount: account.getAmountPending(),
-    //       installments: account.getInstallments(),
-    //       concept: account.getDescription(),
-    //       dueDate: account.getDueDate(),
-    //       token: account.getToken(),
-    //       debtor: {
-    //         name: account.getDebtor().name,
-    //         email: account.getDebtor().email,
-    //         dni: account.getDebtor().debtorDNI,
-    //       },
-    //       church: {
-    //         name: requestAccountReceivable.church.getName(),
-    //         legalRepresentative: {
-    //           name: "",
-    //           role: "",
-    //         },
-    //       },
-    //     })
-    // }
-
-    await this.accountReceivableRepository.upsert(account)
-
-    this.logger.info(`CreateAccountReceivable finish`)
-
+    this.logger.info("Account receivable created")
     return account
   }
 }

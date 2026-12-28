@@ -18,6 +18,7 @@ export class FindFinancialConceptByChurchIdAndFinancialConceptId {
     const financialConcept = await this.financialConceptRepository.one({
       churchId,
       financialConceptId,
+      active: true,
     })
 
     if (!financialConcept) {

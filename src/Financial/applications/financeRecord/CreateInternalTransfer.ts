@@ -201,11 +201,7 @@ export class CreateInternalTransfer {
       { transaction }
     )
 
-    if (
-      !byTag ||
-      byTag.getChurchId() !== churchId ||
-      byTag.getTag() !== INTERNAL_TRANSFER_CONCEPT_TAG
-    ) {
+    if (!byTag) {
       throw new GenericException(
         "Internal transfer concept is not created, contact the system administrator"
       )

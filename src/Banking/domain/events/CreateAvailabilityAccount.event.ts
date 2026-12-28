@@ -6,7 +6,7 @@ type request = {
   churchId: string
   accountName: string
   accountType: AccountType
-  source: any
+  source: string
   symbol: string
 }
 export class CreateAvailabilityAccountDomainEvent implements DomainEvent {

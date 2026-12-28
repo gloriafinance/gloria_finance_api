@@ -68,13 +68,7 @@ export class ApplyFinancialRecordEffects {
     transaction: DatabaseTransactionContext
   ): Promise<void> {
     const accountId = input.account.getAvailabilityAccountId()
-    if (
-      typeof input.churchId !== "string" ||
-      !input.churchId ||
-      typeof accountId !== "string" ||
-      !accountId ||
-      input.account.getChurchId() !== input.churchId
-    ) {
+    if (input.account.getChurchId() !== input.churchId) {
       throw new GenericException("Availability account ownership mismatch")
     }
     const current = await this.availabilityAccountRepository.one(
@@ -83,8 +77,6 @@ export class ApplyFinancialRecordEffects {
     )
     if (
       !current ||
-      current.getChurchId() !== input.churchId ||
-      current.getAvailabilityAccountId() !== accountId ||
       current.getType() !== input.account.getType() ||
       (current.getType() === AccountType.BANK &&
         current.getSource()?.bankId !== input.account.getSource()?.bankId)
@@ -117,7 +109,7 @@ export class ApplyFinancialRecordEffects {
     }
 
     const bankId = input.account.getSource()?.bankId
-    if (!bankId) {
+    if (typeof bankId !== "string" || !bankId) {
       throw new GenericException(
         `Availability account ${input.account.getAvailabilityAccountId()} has no bank source`
       )
@@ -155,8 +147,7 @@ export class ApplyFinancialRecordEffects {
       concept.getChurchId() !== financialRecord.getChurchId() ||
       !availabilityAccount ||
       availabilityAccount.getAvailabilityAccountId() !==
-        financialRecord.getAvailabilityAccountId() ||
-      availabilityAccount.getChurchId() !== financialRecord.getChurchId()
+        financialRecord.getAvailabilityAccountId()
     ) {
       throw new GenericException("Financial record ownership mismatch")
     }
@@ -211,8 +202,7 @@ export class ApplyFinancialRecordEffects {
   ): Promise<void> {
     if (
       availabilityAccount.getAvailabilityAccountId() !==
-        financialRecord.getAvailabilityAccountId() ||
-      availabilityAccount.getChurchId() !== financialRecord.getChurchId()
+      financialRecord.getAvailabilityAccountId()
     ) {
       throw new GenericException("Financial record ownership mismatch")
     }
