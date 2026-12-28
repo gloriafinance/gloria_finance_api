@@ -79,9 +79,17 @@ import { RolePermissionMongoRepository } from "@/SecuritySystem/infrastructure/p
 import { UserMongoRepository } from "@/SecuritySystem/infrastructure/persistence/UserMongoRepository"
 import { CacheProviderService } from "@/Shared/infrastructure/services/CacheProvider.service"
 
+import { request as httpsRequest } from "node:https"
+import { McpTlsEdge, testTlsEdge } from "./fixtures/McpTlsEdge"
+
 const testUri = process.env.MONGO_TEST_URI
 const suite = testUri ? describe : describe.skip
-const publicOrigin = "https://gloria.example.test",
+const edgePort = testTlsEdge
+  ? Number(process.env.MCP_EDGE_PORT ?? "38443")
+  : undefined
+const publicOrigin = testTlsEdge
+    ? "https://127.0.0.1:" + edgePort
+    : "https://gloria.example.test",
   issuer = publicOrigin + "/oauth",
   resource = publicOrigin + "/mcp"
 const browserOrigin = "https://host.example.test",
@@ -136,6 +144,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     fetchFinancialRecords: FetchingFinanceRecord,
     upcoming: ListUpcomingScheduleEvents,
     cashFlow: CashFlow
+  let tlsEdge: McpTlsEdge | undefined
   let boundary: McpHttpBoundary | undefined,
     adapterServer: { close(): void } | undefined,
     local: URL,
@@ -247,6 +256,8 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
   // Explicitly select the product composition or fault-injection fixture.
   // Both reuse the same real local OAuth, Mongo and Bun listener setup.
   async function startBoundary(mode: "catalog" | "fixture") {
+    if (testTlsEdge)
+      tlsEdge = await McpTlsEdge.prepare("/login", "/consent", edgePort)
     const enabledScopes =
       mode === "catalog" ? [...MCP_READ_OAUTH_SCOPES] : scopes
     const oauth = {
@@ -314,6 +325,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     app.post("/mcp/other", (req, res) => res.json(req.body))
     adapterServer = adapter.listen(app, port, () => {})
     local = new URL(`http://127.0.0.1:${port}`)
+    await tlsEdge?.start(port)
   }
 
   function fixtureTools(): readonly McpToolRegistration[] {
@@ -430,6 +442,8 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
   }
   afterEach(async () => {
     release()
+    await tlsEdge?.close()
+    tlsEdge = undefined
     await boundary?.close()
     adapterServer?.close()
     await book?.close()
@@ -454,6 +468,10 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     if (target.origin !== publicOrigin)
       throw new Error("Unexpected synthetic origin")
     const headers = new Headers(init?.headers)
+    if (tlsEdge) {
+      headers.set("x-request-id", "client-supplied-id")
+      return tlsEdge.fetch(target, { ...init, headers })
+    }
     headers.set("host", target.host)
     headers.set("x-forwarded-proto", "https")
     headers.set("x-request-id", "client-supplied-id")
@@ -3682,55 +3700,256 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     ).toBe(503)
   }, 15000)
 
+  const edgeIt = testTlsEdge ? it : it.skip
+  edgeIt(
+    "enforces a real TLS edge path/header trust boundary, peer-shared login limits, sizes and sanitized logs",
+    async () => {
+      await startBoundary("fixture")
+      if (!tlsEdge) throw new Error("Missing Nginx TLS fixture")
+      const metadata = "/.well-known/oauth-protected-resource/mcp"
+      const marker = "synthetic-sensitive-" + randomUUID()
+      // No TLS exceptions: without the local CA a native client rejects.
+      await expect(fetch(publicOrigin + metadata)).rejects.toThrow()
+      expect((await request(metadata)).status).toBe(200)
+      expect(
+        (await request(metadata, { headers: { Host: "evil.example" } })).status
+      ).toBe(421)
+      expect(
+        (
+          await request(metadata, {
+            headers: {
+              "X-Forwarded-Proto": "http",
+              "X-Forwarded-For": "198.51.100.1",
+              "X-Forwarded-Host": "evil.example",
+              Forwarded: "for=evil;proto=http",
+              "X-Real-IP": "198.51.100.2",
+            },
+          })
+        ).status
+      ).toBe(200)
+      expect(
+        (
+          await request(metadata, {
+            headers: { Origin: "https://evil.example" },
+          })
+        ).status
+      ).toBe(403)
+      for (const path of [
+        "/mcp/other",
+        "/m%63p",
+        "//mcp",
+        "/oauth/admin",
+        "/oauth/gloria/session-preview",
+        "/unexpected?secret=" + marker,
+      ])
+        expect((await request(path)).status).toBe(404)
+      // Direct plain HTTP cannot enter without the edge's XFP. A process on
+      // the trusted loopback itself could forge XFP; isolation is a deployment gate.
+      const direct = new URL(metadata, local)
+      const host = new URL(publicOrigin).host
+      expect((await fetch(direct, { headers: { Host: host } })).status).toBe(
+        400
+      )
+      expect(
+        (
+          await fetch(direct, {
+            headers: { Host: host, "X-Forwarded-Proto": "https" },
+          })
+        ).status
+      ).toBe(200)
+      const insecure = await fetch(
+        publicOrigin.replace("https:", "http:") + metadata
+      ).catch(() => null)
+      expect(insecure === null || insecure.status !== 200).toBe(true)
+      // The genuine upstream fallback accepts this synthetic POST, but the
+      // edge exact allowlist must never forward it.
+      const fallbackBody = JSON.stringify({ synthetic: true })
+      expect(
+        (
+          await request("/mcp/other", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: fallbackBody,
+          })
+        ).status
+      ).toBe(404)
+      expect(
+        (
+          await fetch(new URL("/mcp/other", local), {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Host: host,
+              "X-Forwarded-Proto": "https",
+            },
+            body: fallbackBody,
+          })
+        ).status
+      ).toBe(200)
+      for (const [path, size, type] of [
+        ["/mcp", 64 * 1024 + 1, "application/json"],
+        [
+          "/oauth/oauth2/token",
+          16 * 1024 + 1,
+          "application/x-www-form-urlencoded",
+        ],
+      ] as const) {
+        const response = await request(path, {
+          method: "POST",
+          headers: { "Content-Type": type, Authorization: "Bearer " + marker },
+          body: marker + "x".repeat(size),
+        })
+        expect(response.status).toBe(413)
+        expect(await response.json()).toEqual({
+          error: "edge_payload_too_large",
+        })
+      }
+      const counts = { forwarded: 0, limited: 0 }
+      for (let i = 0; i < 12; i++) {
+        const path = i % 2 === 0 ? "/oauth/gloria/login" : "/connections/login"
+        const response = await request(path, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: publicOrigin,
+            Connection: "close",
+            "X-Forwarded-For": "198.51.100." + i,
+          },
+          body: "{}",
+        })
+        // Each route individually stays below 10; combined credential budget
+        // still rejects despite spoofed external addresses and fresh connections.
+        if (response.status === 429) {
+          expect(await response.json()).toEqual({ error: "edge_rate_limited" })
+          counts.limited++
+        } else {
+          expect(response.status).toBe(400)
+          counts.forwarded++
+        }
+      }
+      expect(counts).toEqual({ forwarded: 10, limited: 2 })
+      // A second real loopback source address has a distinct edge bucket; Bun
+      // shares proxy peer budget and may return its separate backend 429.
+      const secondPeer = await new Promise<{ status: number; body: string }>(
+        (resolve, reject) => {
+          const req = httpsRequest(
+            publicOrigin + "/connections/login",
+            {
+              method: "POST",
+              ca: tlsEdge!.ca,
+              localAddress: "127.0.0.2",
+              agent: false,
+              headers: {
+                "Content-Type": "application/json",
+                "Content-Length": "2",
+                Origin: publicOrigin,
+              },
+            },
+            (res) => {
+              let body = ""
+              res.setEncoding("utf8")
+              res.on("data", (chunk) => {
+                body += chunk
+              })
+              res.on("end", () => resolve({ status: res.statusCode!, body }))
+            }
+          )
+          req.on("error", reject)
+          req.end("{}")
+        }
+      )
+      expect([400, 429]).toContain(secondPeer.status)
+      expect(secondPeer.body).not.toContain("edge_rate_limited")
+      expect((await request(metadata)).status).toBe(200)
+      const logs = await tlsEdge.logs()
+      expect(logs.access + logs.error).not.toContain(marker)
+      expect(logs.access + logs.error).not.toContain("198.51.100.")
+      const loginLines = logs.access
+        .trim()
+        .split("\n")
+        .filter(
+          (line) =>
+            line.startsWith("login ") || line.startsWith("connections_login ")
+        )
+      expect(loginLines.length).toBe(13)
+      // Two actual Nginx workers share the same login memory zone.
+      expect(new Set(loginLines.map((line) => line.split(" ")[4])).size).toBe(2)
+      expect(
+        loginLines.filter((line) => line.includes("REJECTED")).length
+      ).toBe(2)
+    },
+    20000
+  )
+
   it("preserves streaming progress and aborts pending tool without buffering the response", async () => {
     await startBoundary("fixture")
     const tokens = await issue()
     hold = new Promise<void>((resolve) => {
       release = resolve
     })
-    const controller = new AbortController()
-    const pending = request("/mcp", {
-      method: "POST",
-      headers: {
-        authorization: "Bearer " + tokens.access_token,
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-        "mcp-protocol-version": modern,
-        "mcp-method": "tools/call",
-        "mcp-name": toolName,
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: {
-          name: toolName,
-          arguments: {},
-          _meta: {
-            [PROTOCOL_VERSION_META_KEY]: modern,
-            [CLIENT_CAPABILITIES_META_KEY]: {},
-            progressToken: "synthetic-progress",
+    const controllers = Array.from(
+      { length: testTlsEdge ? 8 : 1 },
+      () => new AbortController()
+    )
+    const streams = await Promise.all(
+      controllers.map(async (controller, index) => {
+        const response = await request("/mcp", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + tokens.access_token,
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            "mcp-protocol-version": modern,
+            "mcp-method": "tools/call",
+            "mcp-name": toolName,
           },
-        },
-      }),
-      signal: controller.signal,
-    })
-    const response = await pending
-    expect(response.headers.get("content-type")).toContain("text/event-stream")
-    const reader = response.body!.getReader()
-    let text = ""
-    while (!text.includes("notifications/progress")) {
-      const first = await reader.read()
-      if (first.done) throw new Error("Missing SSE progress")
-      text += new TextDecoder().decode(first.value)
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: index + 1,
+            method: "tools/call",
+            params: {
+              name: toolName,
+              arguments: {},
+              _meta: {
+                [PROTOCOL_VERSION_META_KEY]: modern,
+                [CLIENT_CAPABILITIES_META_KEY]: {},
+                progressToken: "synthetic-progress-" + index,
+              },
+            },
+          }),
+          signal: controller.signal,
+        })
+        expect(response.headers.get("content-type")).toContain(
+          "text/event-stream"
+        )
+        const reader = response.body!.getReader()
+        let text = ""
+        while (!text.includes("notifications/progress")) {
+          const item = await reader.read()
+          if (item.done) throw new Error("Missing SSE progress")
+          text += new TextDecoder().decode(item.value)
+        }
+        expect(text).toContain("synthetic-progress-" + index)
+        expect(text).not.toContain("church-synthetic-boundary")
+        return reader
+      })
+    )
+    expect(executions).toBe(controllers.length)
+    if (tlsEdge) {
+      const metadata = "/.well-known/oauth-protected-resource/mcp"
+      const crowded = await request(metadata)
+      expect(crowded.status).toBe(429)
+      expect(await crowded.json()).toEqual({ error: "edge_rate_limited" })
+      controllers[0]!.abort()
+      await streams[0]!.cancel().catch(() => {})
+      await Bun.sleep(200)
+      expect((await request(metadata)).status).toBe(200)
+      expect((await tlsEdge.logs()).access).toContain("REJECTED")
     }
-    expect(text).toContain("synthetic-progress")
-    expect(text).not.toContain("church-synthetic-boundary")
-    expect(executions).toBe(1)
-    controller.abort()
-    await reader.cancel().catch(() => {})
+    for (const controller of controllers) controller.abort()
+    await Promise.all(streams.map((reader) => reader.cancel().catch(() => {})))
     await Bun.sleep(100)
     release()
     expect(abortObserved).toBe(true)
-  }, 15000)
+  }, 30000)
 })
