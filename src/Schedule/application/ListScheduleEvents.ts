@@ -5,6 +5,7 @@ import {
   Order,
   OrderTypes,
   type Paginate,
+  type FilterInputValue,
 } from "@abejarano/ts-mongodb-criteria"
 import { Logger } from "@/Shared/adapter/CustomLogger"
 import type { IScheduleEventRepository } from "@/Schedule/domain/interfaces/ScheduleEventRepository.interface"
@@ -21,8 +22,8 @@ export class ListScheduleEvents {
   ): Promise<Paginate<ScheduleEvent>> {
     this.logger.info("Listing schedule events", request)
 
-    const filters: Array<Map<string, any>> = [
-      new Map<string, any>([
+    const filters: Array<Map<string, FilterInputValue>> = [
+      new Map<string, FilterInputValue>([
         ["field", "churchId"],
         ["operator", Operator.EQUAL],
         ["value", request.churchId],
@@ -31,7 +32,7 @@ export class ListScheduleEvents {
 
     if (request.type) {
       filters.push(
-        new Map<string, any>([
+        new Map<string, FilterInputValue>([
           ["field", "type"],
           ["operator", Operator.EQUAL],
           ["value", request.type],
@@ -41,7 +42,7 @@ export class ListScheduleEvents {
 
     if (request.visibility) {
       filters.push(
-        new Map<string, any>([
+        new Map<string, FilterInputValue>([
           ["field", "visibility"],
           ["operator", Operator.EQUAL],
           ["value", request.visibility],
@@ -51,7 +52,7 @@ export class ListScheduleEvents {
 
     if (request.status) {
       filters.push(
-        new Map<string, any>([
+        new Map<string, FilterInputValue>([
           ["field", "status"],
           ["operator", Operator.EQUAL],
           ["value", request.status],
@@ -59,19 +60,30 @@ export class ListScheduleEvents {
       )
     }
 
-    if (request.from) {
+    // Criteria 2.3.0 combines filters by field; an independent LTE
+    // on startsAt would overwrite GTE. BETWEEN preserves the calendar range.
+    if (request.from && request.to) {
       filters.push(
-        new Map<string, any>([
+        new Map<string, FilterInputValue>([
+          ["field", "startsAt"],
+          ["operator", Operator.BETWEEN],
+          [
+            "value",
+            { start: new Date(request.from), end: new Date(request.to) },
+          ],
+        ])
+      )
+    } else if (request.from) {
+      filters.push(
+        new Map<string, FilterInputValue>([
           ["field", "startsAt"],
           ["operator", Operator.GTE],
           ["value", new Date(request.from)],
         ])
       )
-    }
-
-    if (request.to) {
+    } else if (request.to) {
       filters.push(
-        new Map<string, any>([
+        new Map<string, FilterInputValue>([
           ["field", "startsAt"],
           ["operator", Operator.LTE],
           ["value", new Date(request.to)],

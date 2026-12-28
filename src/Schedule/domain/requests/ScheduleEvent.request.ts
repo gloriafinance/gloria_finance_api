@@ -72,3 +72,13 @@ export type ChangeScheduleEventStatusRequest = {
   status: ScheduleEventStatus
   currentUserId: string
 }
+
+/** Public upcoming agenda, with an inclusive window in absolute instants. */
+export type ListUpcomingScheduleEventsRequest = {
+  churchId: string
+  from: Date
+  to: Date
+  type?: ScheduleEventType
+  page: number
+  perPage: number
+}
