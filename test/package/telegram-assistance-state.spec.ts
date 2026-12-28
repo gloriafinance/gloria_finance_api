@@ -512,6 +512,101 @@ describe("TelegramAssistanceState", () => {
     expect(persisted.notification).toEqual(original.notification)
   })
 
+  it("accepts a reordered or reduced current catalog without replacing the original evidence", async () => {
+    const originalOptions = [
+      { id: "c-a", label: "A" },
+      { id: "c-b", label: "B" },
+      { id: "c-c", label: "C" },
+    ]
+    const pending = {
+      ...incomePendingOperation(),
+      options: originalOptions,
+    }
+    const original = buildIncomeState(pending)
+    let stored = JSON.stringify(original)
+    const cache: TelegramAssistanceCache = {
+      get: async () => stored,
+      set: async (_key, value) => {
+        stored = value
+        return "OK"
+      },
+      eval: async (_script, _keyCount, _key, expectedRaw, nextRaw) => {
+        if (stored !== expectedRaw) return 0
+        stored = nextRaw
+        return 1
+      },
+    }
+
+    await persistTelegramResolvedSelection(cache, "state-key", {
+      ...pending,
+      options: [originalOptions[2]!, originalOptions[0]!],
+      status: "RESOLVED",
+      selectedFinancialConcept: { id: "c-a", name: "A" },
+    })
+
+    const persisted = JSON.parse(stored)
+    expect(persisted.financialConcepts).toEqual(original.financialConcepts)
+    expect(persisted.pendingOperation.options).toEqual(originalOptions)
+    expect(persisted.pendingOperation.selectedFinancialConcept).toEqual({
+      id: "c-a",
+      name: "A",
+    })
+  })
+
+  it("rejects foreign, duplicated, or unselected current options", async () => {
+    const originalOptions = [
+      { id: "c-a", label: "A" },
+      { id: "c-b", label: "B" },
+      { id: "c-c", label: "C" },
+    ]
+    const pending = {
+      ...incomePendingOperation(),
+      options: originalOptions,
+    }
+    const cache: TelegramAssistanceCache = {
+      get: async () => JSON.stringify(buildIncomeState(pending)),
+      set: async () => "OK",
+      eval: async () => 0,
+    }
+    const invalidOperations = [
+      {
+        options: [
+          { id: "c-a", label: "A" },
+          { id: "foreign", label: "X" },
+        ],
+        selectedFinancialConcept: { id: "c-a", name: "A" },
+      },
+      {
+        options: [
+          { id: "c-a", label: "A" },
+          { id: "c-a", label: "A duplicate" },
+        ],
+        selectedFinancialConcept: { id: "c-a", name: "A" },
+      },
+      {
+        options: [{ id: "c-a", label: "A" }],
+        selectedFinancialConcept: { id: "c-b", name: "B" },
+      },
+      {
+        options: [
+          { id: "c-a", label: "A" },
+          { id: "c-b", label: "B" },
+        ],
+        selectedFinancialConcept: { id: "foreign", name: "X" },
+      },
+    ]
+
+    for (const invalid of invalidOperations) {
+      await expect(
+        persistTelegramResolvedSelection(cache, "state-key", {
+          ...pending,
+          ...invalid,
+          status: "RESOLVED",
+        })
+      ).rejects.toThrow("original catalog")
+    }
+  })
+
   it("retries a bounded selection evidence CAS loss and rejects inconsistent evidence without writing", async () => {
     const pending = incomePendingOperation()
     let stored = JSON.stringify(buildIncomeState(pending))

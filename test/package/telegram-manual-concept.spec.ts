@@ -1877,6 +1877,91 @@ describe("Telegram Manual Financial Concept Selection", () => {
       }
     })
 
+    it("INCOME preserves the original catalog after deactivation and accepts another active selection", async () => {
+      const pending = pendingIncome()
+      const dispatch = jest.fn(async () => undefined)
+      const f = createFlowFixture({
+        pendingOperation: pending,
+        dispatchPurchaseRegistration: dispatch,
+        actionAvailable: () => true,
+        activeConcepts: [
+          { id: "c-2", label: "Concept 2" },
+          { id: "c-3", label: "Concept 3" },
+        ],
+      })
+
+      await f.sendCallback(pendingOperationCallbackData(pending, "0"))
+      const refreshed = (await f.pendingStore.get("session-1"))!
+      expect(refreshed.status).toBe("PENDING")
+      expect(refreshed.options.map((option) => option.id)).toEqual([
+        "c-2",
+        "c-3",
+      ])
+
+      await f.sendCallback(pendingOperationCallbackData(refreshed, "0"))
+
+      expect(dispatch).toHaveBeenCalledTimes(1)
+      expect(
+        (await f.pendingStore.get("session-1"))?.selectedFinancialConcept
+      ).toEqual({
+        id: "c-2",
+        name: "Concept 2",
+      })
+      const state = JSON.parse(
+        (await f.redis.get(incomeStateKey("session-1")))!
+      )
+      expect(
+        state.financialConcepts.map(
+          (concept: any) => concept.financialConceptId
+        )
+      ).toEqual(pending.options.map((option) => option.id))
+      expect(
+        state.pendingOperation.options.map((option: any) => option.id)
+      ).toEqual(pending.options.map((option) => option.id))
+    })
+
+    it("INCOME accepts a reordered active catalog while mapping the shown concept", async () => {
+      const pending = pendingIncome({
+        options: [
+          { id: "c-1", label: "Concept 1" },
+          { id: "c-2", label: "Concept 2" },
+          { id: "c-3", label: "Concept 3" },
+        ],
+      })
+      const dispatch = jest.fn(async () => undefined)
+      const f = createFlowFixture({
+        pendingOperation: pending,
+        dispatchPurchaseRegistration: dispatch,
+        actionAvailable: () => true,
+        activeConcepts: [
+          { id: "c-3", label: "Concept 3" },
+          { id: "c-1", label: "Concept 1" },
+          { id: "c-2", label: "Concept 2" },
+        ],
+      })
+
+      await f.sendCallback(pendingOperationCallbackData(pending, "0"))
+
+      expect(dispatch).toHaveBeenCalledTimes(1)
+      expect(dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          selectedFinancialConcept: { id: "c-1", name: "Concept 1" },
+          options: [
+            { id: "c-1", label: "Concept 1" },
+            { id: "c-2", label: "Concept 2" },
+            { id: "c-3", label: "Concept 3" },
+          ],
+        }),
+        "es"
+      )
+      const state = JSON.parse(
+        (await f.redis.get(incomeStateKey("session-1")))!
+      )
+      expect(
+        state.pendingOperation.options.map((option: any) => option.id)
+      ).toEqual(["c-1", "c-2", "c-3"])
+    })
+
     it("INCOME recovers an expired RESOLVED selection and dispatches once", async () => {
       const pending = pendingIncome({
         status: "RESOLVED",

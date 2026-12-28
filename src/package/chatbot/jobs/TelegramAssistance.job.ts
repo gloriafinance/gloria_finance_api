@@ -57,6 +57,7 @@ import {
   isActionAvailable,
   isComplete,
 } from "../types/TelegramFlow.definition"
+import { incomeSelectionOptionsAreValid } from "../services/TelegramAssistanceState"
 import {
   MAX_ATTACHMENT_BYTES,
   MAX_TOTAL_ATTACHMENT_BYTES,
@@ -1083,6 +1084,11 @@ export class TelegramAssistanceJob implements IJob {
       !evidence.options.some((option) => option.id === selectedId) ||
       !state.financialConcepts.some(
         (concept) => concept.financialConceptId === selectedId
+      ) ||
+      !incomeSelectionOptionsAreValid(
+        evidence.options,
+        session.options,
+        selectedId
       ) ||
       !isDeepStrictEqual(
         evidence.options.map((option) => option.id),

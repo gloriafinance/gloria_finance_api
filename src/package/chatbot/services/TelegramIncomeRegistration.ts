@@ -194,24 +194,12 @@ export class TelegramIncomeRegistration {
     if (!availabilityAccount) {
       throw this.failure("catalog", "Availability account is not eligible")
     }
-    const availabilityType = availabilityAccount.getType()
-    const availabilitySource: unknown = availabilityAccount.getSource()
-    const availabilityBankId =
-      availabilitySource && typeof availabilitySource === "object"
-        ? (availabilitySource as { bankId?: unknown }).bankId
-        : undefined
     if (
       availabilityAccount.getChurchId() !== input.churchId ||
       availabilityAccount.toPrimitives().active !== true ||
       availabilityAccount.getAvailabilityAccountId() !==
         input.availabilityAccountId ||
-      incomeModeForAvailabilityAccount(availabilityAccount) !==
-        input.incomeMode ||
-      (availabilityType === AccountType.BANK &&
-        !(
-          typeof availabilityBankId === "string" &&
-          availabilityBankId.trim().length > 0
-        ))
+      incomeModeForAvailabilityAccount(availabilityAccount) !== input.incomeMode
     ) {
       throw this.failure("catalog", "Availability account is not eligible")
     }

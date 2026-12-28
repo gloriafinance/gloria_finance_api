@@ -1414,6 +1414,7 @@ describe("TelegramAssistanceJob", () => {
       revision: resolved.revision,
       requestId: resolved.requestId,
       jobId: "telegram-income-registration-session-1",
+      options: resolved.options,
       data: { ...f.data.data, financialConceptId: "concept-1" },
     }
     return { ...f, state, resolved, continuation }
@@ -1539,6 +1540,7 @@ describe("TelegramAssistanceJob", () => {
             revision: op.revision,
             requestId: op.requestId,
             jobId: "telegram-income-registration-session-1",
+            options: op.options,
             data: { ...f.data.data, financialConceptId: "concept-1" },
           }
           await f.job.handle(continuation)
@@ -2053,6 +2055,71 @@ describe("TelegramAssistanceJob", () => {
     expect(f.generate).toHaveBeenCalledTimes(1)
     expect(f.incomeRegistration.execute).toHaveBeenCalledTimes(1)
     expect(f.messages.at(-1)).toContain("Ingreso registrado")
+  })
+
+  it("accepts a reordered or reduced current INCOME catalog from a resolved continuation", async () => {
+    const f = await prepareResolvedIncomeContinuation("BANK", "UNDEFINED", {
+      concepts: [
+        { id: "concept-1", label: "Oferta" },
+        { id: "concept-2", label: "Diezmo" },
+        { id: "concept-3", label: "Donación" },
+      ],
+    })
+    const currentOptions = [f.resolved.options[2]!, f.resolved.options[0]!]
+
+    await f.job.handle({
+      ...f.continuation,
+      options: currentOptions,
+      data: { ...f.continuation.data, financialConceptId: "concept-1" },
+    })
+
+    expect(f.incomeRegistration.execute).toHaveBeenCalledTimes(1)
+    expect(f.incomeRegistration.execute).toHaveBeenCalledWith(
+      expect.objectContaining({ selectedFinancialConceptId: "concept-1" })
+    )
+  })
+
+  it("rejects an invalid current INCOME catalog without registering", async () => {
+    const cases = [
+      {
+        options: [
+          { id: "concept-1", label: "Oferta" },
+          { id: "foreign", label: "Ajeno" },
+        ],
+        selected: "concept-1",
+      },
+      {
+        options: [
+          { id: "concept-1", label: "Oferta" },
+          { id: "concept-1", label: "Duplicado" },
+        ],
+        selected: "concept-1",
+      },
+      {
+        options: [{ id: "concept-1", label: "Oferta" }],
+        selected: "concept-2",
+      },
+    ]
+
+    for (const current of cases) {
+      const f = await prepareResolvedIncomeContinuation("BANK", "UNDEFINED", {
+        concepts: [
+          { id: "concept-1", label: "Oferta" },
+          { id: "concept-2", label: "Diezmo" },
+        ],
+      })
+      await expect(
+        f.job.handle({
+          ...f.continuation,
+          options: current.options,
+          data: {
+            ...f.continuation.data,
+            financialConceptId: current.selected,
+          },
+        })
+      ).rejects.toThrow("Invalid or expired income selection")
+      expect(f.incomeRegistration.execute).not.toHaveBeenCalled()
+    }
   })
 
   it("rejects an expired PENDING INCOME selection without registering or overwriting cached state", async () => {

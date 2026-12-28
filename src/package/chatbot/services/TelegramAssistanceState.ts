@@ -114,6 +114,20 @@ export function telegramAssistanceStateKey(target: {
   )
 }
 
+export function incomeSelectionOptionsAreValid(
+  originalOptions: readonly { id: string }[],
+  currentOptions: readonly { id: string }[],
+  selectedId: string
+): boolean {
+  const originalIds = new Set(originalOptions.map((option) => option.id))
+  const currentIds = currentOptions.map((option) => option.id)
+  return (
+    new Set(currentIds).size === currentIds.length &&
+    currentIds.every((id) => originalIds.has(id)) &&
+    currentIds.includes(selectedId)
+  )
+}
+
 export async function replaceTelegramAssistanceState(
   cache: TelegramAssistanceCache,
   key: string,
@@ -246,12 +260,10 @@ export async function persistTelegramResolvedSelection(
         candidate.options.map((option) => option.id),
         state.financialConcepts.map((concept) => concept.financialConceptId)
       ) ||
-      !isDeepStrictEqual(
-        operation.options.map((option) => option.id),
-        candidate.options.map((option) => option.id)
-      ) ||
-      !candidate.options.some(
-        (option) => option.id === operation.selectedFinancialConcept?.id
+      !incomeSelectionOptionsAreValid(
+        candidate.options,
+        operation.options,
+        operation.selectedFinancialConcept.id
       ) ||
       !state.financialConcepts.some(
         (concept) =>
