@@ -1,8 +1,10 @@
 # P1 · Account receivable / LOAN tenant isolation
 
-Isolated main candidate from `f7a71ce54adbe991703dd87fe8bc955e9ab31f7a`.
+Isolated main candidate, initially reproduced on
+`f7a71ce54adbe991703dd87fe8bc955e9ab31f7a`, rebased without source changes
+on published main `324154a91a18732a9cb14407b30ab21972e46a7d`.
 Do not merge or deploy without an explicit release decision. No MCP,
-#207/#208, migration, dependency or workflow changes.
+#208, migration, dependency or workflow changes; #207 is already in base.
 
 ## Reproduction: actual HTTP boundary
 
@@ -47,8 +49,9 @@ existing AR actor name and LOAN ledger actor user ID, both from JWT.
 The existing `DatabaseTransaction.run` covers prevalidation, AR upsert
 and **the same transaction** passed to `CreateFinancialRecord.execute`
 for LOAN. The ledger amount comes from the created AR's initial domain
-total (the same valid installment amounts, no new rounding or currency
-conversion). Status/source, concept mapping and account currency behavior
+total (the same valid numeric installment amounts, no new rounding or
+currency conversion). The fixture verifies 10 + 15.25 = 25.25 in both AR
+and ledger, with the exact corresponding bank movement and balance. Status/source, concept mapping and account currency behavior
 remain unchanged; no universal active policy added. No additional
 commitment or ledger artifact for other types.
 
@@ -71,7 +74,8 @@ to the LOAN/AR tenant source and does not include those broader changes.
 
 ## Web contract and tests
 
-Actual web main `ec10ec1e81d15391b2227106cc2e09bff0976e3a`,
+Actual web main `6deed18407d8bf0228d146cc7b21648c43c75e5a`,
+with unchanged receivable consumer from the initial audit,
 `src/components/commitments/AddAccountReceivableModal.tsx`: LOAN chooses
 OUTGO concept and account, numeric installment values and dates; frontend
 also includes legacy churchId, createdBy and symbol. The existing API

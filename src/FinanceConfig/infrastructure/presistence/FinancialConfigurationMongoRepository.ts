@@ -94,7 +94,9 @@ export class FinancialConfigurationMongoRepository
       }
     )
 
-    if (!result) {
+    // Mongo equality can also match an array of tenant IDs. The
+    // embedded center must not hide ambiguous ownership of the parent.
+    if (!result || result.churchId !== churchId) {
       return undefined
     }
 

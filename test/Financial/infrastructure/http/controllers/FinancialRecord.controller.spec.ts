@@ -4,6 +4,8 @@ import { FindFinancialConceptByChurchIdAndFinancialConceptId } from "@/FinanceCo
 import { SearchAvailabilityAccount } from "@/FinanceConfig/applications"
 import {
   FinancialConcept,
+  AvailabilityAccount,
+  AccountType,
   ConceptType,
   StatementCategory,
 } from "@/Financial/domain"
@@ -11,6 +13,7 @@ import { CreateFinancialRecordJob } from "@/Financial/applications/jobs/CreateFi
 import { StorageProviderService } from "@/Shared/infrastructure"
 import { GenericException } from "@/Shared/domain"
 import { QueueService } from "@/package/queue/infrastructure"
+import { FinancialMonthValidator } from "@/ConsolidatedFinancial/applications/FinancialMonthValidator"
 
 function concept() {
   return FinancialConcept.fromPrimitives({
@@ -49,8 +52,6 @@ function requestBody() {
     availabilityAccountId: "account-1",
     amount: 100,
     date: new Date("2026-10-15T00:00:00.000Z"),
-    voucher: "body-voucher",
-    createdBy: "user-1",
   }
 }
 
@@ -61,6 +62,9 @@ describe("FinancialRecordController voucher cleanup", () => {
 
   function setup(uploadFileResult?: string) {
     jest
+      .spyOn(FinancialMonthValidator.prototype, "validate")
+      .mockResolvedValue(undefined)
+    jest
       .spyOn(
         FindFinancialConceptByChurchIdAndFinancialConceptId.prototype,
         "execute"
@@ -68,7 +72,19 @@ describe("FinancialRecordController voucher cleanup", () => {
       .mockResolvedValue(concept())
     jest
       .spyOn(SearchAvailabilityAccount.prototype, "execute")
-      .mockResolvedValue({ getType: () => "CASH" } as never)
+      .mockResolvedValue(
+        AvailabilityAccount.fromPrimitives({
+          churchId: "church-1",
+          availabilityAccountId: "account-1",
+          accountName: "Synthetic",
+          accountType: AccountType.CASH,
+          active: true,
+          balance: 0,
+          symbol: "R$",
+          lastUpdate: null,
+          createdAt: new Date(),
+        })
+      )
     const deleteFile = jest.fn().mockResolvedValue(undefined)
     const uploadFile = jest.fn().mockResolvedValue(uploadFileResult)
     jest
@@ -90,7 +106,7 @@ describe("FinancialRecordController voucher cleanup", () => {
     await new FinancialRecordController().financialRecordController(
       requestBody() as never,
       {
-        auth: { churchId: "church-1" },
+        auth: { churchId: "church-1", name: "Authenticated actor" },
         files: { file: { originalname: "voucher.pdf" } },
       } as never,
       res as never
@@ -100,7 +116,7 @@ describe("FinancialRecordController voucher cleanup", () => {
     expect(deleteFile).toHaveBeenCalledWith("uploaded-key")
   })
 
-  it("does not delete a voucher received in the request body", async () => {
+  it("does not delete anything when no voucher was uploaded", async () => {
     const { deleteFile } = setup()
     jest
       .spyOn(CreateFinancialRecordJob.prototype, "handle")
@@ -109,7 +125,7 @@ describe("FinancialRecordController voucher cleanup", () => {
 
     await new FinancialRecordController().financialRecordController(
       requestBody() as never,
-      { auth: { churchId: "church-1" } } as never,
+      { auth: { churchId: "church-1", name: "Authenticated actor" } } as never,
       res as never
     )
 
@@ -126,7 +142,7 @@ describe("FinancialRecordController voucher cleanup", () => {
     await new FinancialRecordController().financialRecordController(
       requestBody() as never,
       {
-        auth: { churchId: "church-1" },
+        auth: { churchId: "church-1", name: "Authenticated actor" },
         files: { file: { originalname: "voucher.pdf" } },
       } as never,
       res as never
