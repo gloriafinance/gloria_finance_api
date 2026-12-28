@@ -14,6 +14,8 @@ export type McpToolRequirement = {
   permission: string
 }
 
+export type McpToolDecision = "allowed" | "scope" | "permission"
+
 export class AuthorizeMcpTool {
   constructor(
     private readonly grants: IMcpGrantRepository,
@@ -28,32 +30,65 @@ export class AuthorizeMcpTool {
     token: VerifiedMcpToken,
     requirement: McpToolRequirement
   ): Promise<McpIdentity> {
+    const { identity, decisions } = await this.evaluate(token, [requirement])
+    if (decisions[0] === "scope")
+      throw new McpAuthorizationError("MCP_SCOPE_NOT_GRANTED")
+    if (decisions[0] !== "allowed")
+      throw new McpAuthorizationError("MCP_PERMISSION_DENIED")
+    return identity
+  }
+
+  // One fresh authorization context per set of server-defined requirements.
+  // Decisions retain the order of the input; no decision is cached/reused by a call.
+  async catalog(
+    token: VerifiedMcpToken,
+    requirements: readonly McpToolRequirement[]
+  ): Promise<McpToolDecision[]> {
+    return (await this.evaluate(token, requirements)).decisions
+  }
+
+  private async evaluate(
+    token: VerifiedMcpToken,
+    requirements: readonly McpToolRequirement[]
+  ): Promise<{ identity: McpIdentity; decisions: McpToolDecision[] }> {
     const grant = await this.grants.one({ grantId: token.grantId })
     if (!grant || !grant.isActive() || !grant.matches(token)) {
       throw new McpAuthorizationError("MCP_INVALID_GRANT")
     }
-    if (
-      !grant.hasScopes(token.scopes) ||
-      !token.scopes.includes(requirement.scope)
-    ) {
+    if (!grant.hasScopes(token.scopes)) {
       throw new McpAuthorizationError("MCP_SCOPE_NOT_GRANTED")
     }
     const identity = await this.identity.execute(token.userId)
     if (identity.churchId !== token.churchId) {
       throw new McpAuthorizationError("MCP_IDENTITY_NOT_ALLOWED")
     }
-    const authorization = await this.authorization.resolveAuthorizationFresh(
-      identity.churchId,
-      identity.userId
+    const permissions = requirements.some((requirement) =>
+      token.scopes.includes(requirement.scope)
     )
-    if (!authorization.permissions.includes(requirement.permission)) {
-      throw new McpAuthorizationError("MCP_PERMISSION_DENIED")
-    }
+      ? (
+          await this.authorization.resolveAuthorizationFresh(
+            identity.churchId,
+            identity.userId
+          )
+        ).permissions
+      : []
+    const decisions = requirements.map((requirement): McpToolDecision =>
+      !token.scopes.includes(requirement.scope)
+        ? "scope"
+        : permissions.includes(requirement.permission)
+          ? "allowed"
+          : "permission"
+    )
     // A disconnect may have completed during the identity/RBAC lookups.
     const current = await this.grants.one({ grantId: token.grantId })
-    if (!current || !current.isActive() || !current.matches(token)) {
+    if (
+      !current ||
+      !current.isActive() ||
+      !current.matches(token) ||
+      !current.hasScopes(token.scopes)
+    ) {
       throw new McpAuthorizationError("MCP_INVALID_GRANT")
     }
-    return identity
+    return { identity, decisions }
   }
 }

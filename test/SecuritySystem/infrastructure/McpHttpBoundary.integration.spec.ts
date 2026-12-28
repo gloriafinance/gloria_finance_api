@@ -6,10 +6,11 @@ import {
   describe,
   expect,
   it,
+  spyOn,
 } from "bun:test"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { MongoClientFactory } from "@abejarano/ts-mongodb-criteria"
-import { MongoClient, type Db } from "mongodb"
+import { MongoClient, type Db, type CommandStartedEvent } from "mongodb"
 import {
   Client,
   StreamableHTTPClientTransport,
@@ -34,6 +35,7 @@ import { PasswordAdapter } from "@/SecuritySystem/infrastructure/adapters/Passwo
 import { McpSecurity } from "@/SecuritySystem/infrastructure/oauth/McpSecurity"
 import {
   McpHttpBoundary,
+  mcpHttpAudit,
   type McpHttpBoundaryConfig,
 } from "@/SecuritySystem/infrastructure/mcp/McpHttpBoundary"
 import { McpToolRegistration } from "@/SecuritySystem/infrastructure/mcp/McpToolRegistry"
@@ -55,7 +57,9 @@ const userId = "urn:user:synthetic-boundary",
 const roleId = "role-synthetic-boundary",
   permissionId = "permission-synthetic-boundary",
   toolName = "get_synthetic_context",
-  otherTool = "get_synthetic_other"
+  otherTool = "get_synthetic_other",
+  secondTool = "get_synthetic_second",
+  forbiddenTool = "get_synthetic_forbidden"
 const scopes = ["context:read", "other:read", "offline_access"]
 const requirement = { scope: "context:read", permission: "synthetic:read" }
 const modern = "2026-07-28",
@@ -91,6 +95,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       journal: "true",
       wtimeoutMS: "5000",
       timeoutMS: "10000",
+      monitorCommands: "true",
     }))
       u.searchParams.set(key, value)
     uri = u.href
@@ -254,7 +259,32 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         return { content: [{ type: "text", text: "synthetic" }] }
       },
     })
-    boundary = await McpHttpBoundary.open(config, [tool, other])
+    const second = McpToolRegistration.define({
+      name: secondTool,
+      description: "Synthetic second",
+      inputSchema: z.strictObject({}),
+      requirement,
+      execute: async () => {
+        executions++
+        return { content: [{ type: "text", text: "synthetic second" }] }
+      },
+    })
+    const forbidden = McpToolRegistration.define({
+      name: forbiddenTool,
+      description: "Synthetic forbidden",
+      inputSchema: z.strictObject({}),
+      requirement: { scope: requirement.scope, permission: "synthetic:write" },
+      execute: async () => {
+        executions++
+        return { content: [{ type: "text", text: "must not execute" }] }
+      },
+    })
+    boundary = await McpHttpBoundary.open(config, [
+      tool,
+      other,
+      second,
+      forbidden,
+    ])
     const adapter = new ChurchBankingWebhookBunAdapter({
       beforeFetch: (request, server, next) =>
         boundary!.fetch(request, server, next),
@@ -302,6 +332,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     const headers = new Headers(init?.headers)
     headers.set("host", target.host)
     headers.set("x-forwarded-proto", "https")
+    headers.set("x-request-id", "client-supplied-id")
     return fetch(new URL(target.pathname + target.search, local), {
       ...init,
       headers,
@@ -490,15 +521,134 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
           },
         }
       )
+      const actual = await MongoClientFactory.createClient()
+      const events: CommandStartedEvent[] = []
+      const record = (event: CommandStartedEvent) => events.push(event)
+      actual.on("commandStarted", record)
+      const requestAuditSpy = spyOn(mcpHttpAudit, "request")
+      const toolAuditSpy = spyOn(mcpHttpAudit, "tool")
+      const reads = (name: string) =>
+        events.filter(
+          (event) => event.commandName === "find" && event.command.find === name
+        )
+      const count = (name: string) => reads(name).length
       try {
+        // Measure authenticated exchanges before connecting the SDK client: its
+        // background legacy GET can overlap subsequent POSTs and distort counts.
+        const ping = await mcp(bearer, "ping", {}, version)
+        expect(ping.status).toBe(version === modern ? 404 : 200)
+        await ping.text()
+        const bearerGrantReads = count(McpGrant.collectionName()),
+          bearerIdentityReads = count(User.collectionName())
+        expect(bearerGrantReads).toBeGreaterThan(0)
+        expect(bearerIdentityReads).toBeGreaterThan(0)
+        expect(count(UserAssignment.collectionName())).toBe(0)
+        events.length = 0
+        const catalogue = await mcp(bearer, "tools/list", {}, version)
+        expect(catalogue.status).toBe(200)
+        const catalogueBody = await catalogue.text()
+        expect(catalogueBody).toContain(toolName)
+        expect(catalogueBody).toContain(secondTool)
+        expect(catalogueBody).not.toContain(otherTool)
+        expect(catalogueBody).not.toContain(forbiddenTool)
+        expect(count(McpGrant.collectionName())).toBe(bearerGrantReads + 2)
+        expect(
+          reads(McpGrant.collectionName()).every(
+            (event) => event.command.readConcern?.level === "linearizable"
+          )
+        ).toBe(true)
+        expect(count(User.collectionName())).toBe(bearerIdentityReads + 1)
+        expect(count(UserAssignment.collectionName())).toBe(1)
+        expect(count("role_permissions")).toBe(1)
+        expect(count(Permission.collectionName())).toBe(1)
+        events.length = 0
+        requestAuditSpy.mockClear()
+        toolAuditSpy.mockClear()
+        const measured = await mcp(
+          bearer,
+          "tools/call",
+          { name: toolName, arguments: {} },
+          version
+        )
+        expect(measured.status).toBe(200)
+        expect(await measured.text()).toContain(churchId)
+        expect(count(McpGrant.collectionName())).toBe(
+          (bearerGrantReads + 2) * 2
+        )
+        expect(count(User.collectionName())).toBe((bearerIdentityReads + 1) * 2)
+        expect(count(UserAssignment.collectionName())).toBe(2)
+        expect(count("role_permissions")).toBe(2)
+        expect(count(Permission.collectionName())).toBe(2)
+        const toolAudit = toolAuditSpy.mock.calls[0]?.[0]
+        const requestAudit = requestAuditSpy.mock.calls
+          .map(([event]) => event)
+          .find((event) => event.mcpRequestId === toolAudit?.mcpRequestId)
+        const records = [
+          ...toolAuditSpy.mock.calls,
+          ...requestAuditSpy.mock.calls,
+        ]
+        expect(toolAudit).toMatchObject({
+          tool: toolName,
+          outcome: "success",
+          mcpRequestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        })
+        expect(requestAudit).toMatchObject({
+          endpoint: "mcp",
+          status: 200,
+          mcpRequestId: toolAudit?.mcpRequestId,
+        })
+        expect(Object.keys(toolAudit).sort()).toEqual([
+          "mcpRequestId",
+          "outcome",
+          "tool",
+        ])
+        expect(Object.keys(requestAudit).sort()).toEqual([
+          "durationMs",
+          "endpoint",
+          "mcpRequestId",
+          "status",
+        ])
+        const logged = JSON.stringify(records)
+        for (const secret of [
+          tokens.access_token,
+          tokens.refresh_token,
+          config.verifier.clientSecret,
+          email,
+          password,
+          userId,
+          churchId,
+          clientId,
+          "client-supplied-id",
+        ])
+          expect(logged).not.toContain(secret)
+        events.length = 0
+        const malformed = await request("/mcp", {
+          method: "POST",
+          headers: {
+            authorization: bearer,
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            "mcp-protocol-version": version,
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1 }),
+        })
+        expect(malformed.status).toBe(400)
+        await malformed.text()
+        expect(count(UserAssignment.collectionName())).toBe(0)
+        expect(executions).toBe(1)
+        events.length = 0
+        executions = 0
         await sdk.connect(
           new StreamableHTTPClientTransport(new URL(resource), {
             fetch: edgeFetch,
             authProvider: { token: async () => tokens.access_token },
           })
         )
+        expect(count(UserAssignment.collectionName())).toBe(0)
+        expect(count("role_permissions")).toBe(0)
         expect((await sdk.listTools()).tools.map((tool) => tool.name)).toEqual([
           toolName,
+          secondTool,
         ])
         const result = await sdk.callTool({ name: toolName, arguments: {} })
         expect(result.isError).not.toBe(true)
@@ -520,6 +670,29 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         expect(insufficient.headers.get("www-authenticate")).toContain(
           "insufficient_scope"
         )
+        const deniedAudit = toolAuditSpy.mock.calls
+          .map(([event]) => event)
+          .find(
+            (event) => event.tool === otherTool && event.outcome === "denied"
+          )
+        expect(deniedAudit?.mcpRequestId).toMatch(/^[0-9a-f-]{36}$/)
+        expect(
+          requestAuditSpy.mock.calls
+            .map(([event]) => event)
+            .find((event) => event.mcpRequestId === deniedAudit?.mcpRequestId)
+            ?.status
+        ).toBe(403)
+        expect(
+          (
+            await mcp(
+              bearer,
+              "tools/call",
+              { name: forbiddenTool, arguments: {} },
+              version
+            )
+          ).status
+        ).toBe(403)
+        expect(executions).toBe(1)
         const cache = CacheProviderService.getInstance()
         await cache.set(
           `auth:${churchId}:${userId}:perms`,
@@ -593,9 +766,43 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         await book!.disconnect(registrar, grant!.grantId)
         expect((await mcp(bearer, "tools/list", {}, version)).status).toBe(401)
       } finally {
+        actual.off("commandStarted", record)
+        requestAuditSpy.mockRestore()
+        toolAuditSpy.mockRestore()
         await sdk.close()
       }
     }, 25000)
+
+  it("applies the same catalogue authorization to legacy batch and rejects any forbidden call before effects", async () => {
+    const tokens = await issue(),
+      bearer = "Bearer " + tokens.access_token
+    const batch = (names: string[]) =>
+      request("/mcp", {
+        method: "POST",
+        headers: {
+          authorization: bearer,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "mcp-protocol-version": legacy,
+        },
+        body: JSON.stringify(
+          names.map((name, index) => ({
+            jsonrpc: "2.0",
+            id: index + 1,
+            method: "tools/call",
+            params: { name, arguments: {} },
+          }))
+        ),
+      })
+    expect((await batch([toolName, forbiddenTool])).status).toBe(403)
+    expect(executions).toBe(0)
+    const allowed = await batch([toolName, secondTool])
+    const output = await allowed.text()
+    expect(allowed.status).toBe(200)
+    expect(output).toContain(churchId)
+    expect(output).toContain("synthetic second")
+    expect(executions).toBe(2)
+  }, 15000)
 
   it("rejects host, spoofed proto, untrusted origin/CSRF, malformed Bearer and oversized body before effects", async () => {
     const direct = await boundary!.fetch(
@@ -759,6 +966,29 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       body: "x".repeat(65537),
     })
     expect(large.status).toBe(413)
+    const deleteBody = await request("/mcp", {
+      method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    })
+    expect(deleteBody.status).toBe(400)
+    expect(await deleteBody.json()).toEqual({ error: "invalid_request" })
+    // Exercise declarations even where Fetch does not permit a GET body. Only the transport context is synthetic.
+    for (const header of [
+      { "content-length": "1" },
+      { "transfer-encoding": "chunked" },
+    ]) {
+      const rejected = await boundary!.fetch(
+        new Request(resource, {
+          method: "GET",
+          headers: { host: "gloria.example.test", ...header },
+        }),
+        { url: new URL(resource), requestIP: () => ({ address: "127.0.0.1" }) },
+        async () => new Response()
+      )
+      expect(rejected.status).toBe(400)
+      expect(await rejected.json()).toEqual({ error: "invalid_request" })
+    }
     const fallback = await request("/mcp/other", {
       method: "POST",
       headers: { "content-type": "application/json" },

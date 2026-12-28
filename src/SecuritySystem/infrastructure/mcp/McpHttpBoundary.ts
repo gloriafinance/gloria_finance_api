@@ -82,6 +82,24 @@ const MCP_HEADERS = [
 ]
 const OAUTH_HEADERS = ["content-type", "accept"]
 const log = Logger("McpHttpBoundary")
+// Fixed event contracts: the sink never accepts a Request, claims or raw errors.
+export const mcpHttpAudit = {
+  request(event: {
+    mcpRequestId: string
+    endpoint: McpEndpoint
+    status: number
+    durationMs: number
+  }): void {
+    log.info("MCP request", event)
+  },
+  tool(event: {
+    mcpRequestId: string
+    tool: string
+    outcome: "success" | "denied" | "unavailable"
+  }): void {
+    log.info("MCP tool", event)
+  },
+}
 type VerifiedAccess = NonNullable<
   Awaited<ReturnType<McpSecurity["verifyAccessToken"]>>
 >
@@ -100,7 +118,10 @@ function rateResponse() {
 function invalidToken() {
   return new OAuthError(OAuthErrorCode.InvalidToken, "Invalid access token")
 }
-function classifyCalls(request: Request, body: unknown): string[] {
+function classifyTools(
+  request: Request,
+  body: unknown
+): { list: boolean; calls: string[] } {
   const route = classifyInboundRequest({
     httpMethod: request.method,
     protocolVersionHeader:
@@ -109,7 +130,7 @@ function classifyCalls(request: Request, body: unknown): string[] {
     mcpNameHeader: request.headers.get("mcp-name") ?? undefined,
     body,
   })
-  if (route.kind === "reject") return []
+  if (route.kind === "reject") return { list: false, calls: [] }
   const messages =
     route.kind === "modern"
       ? route.messageKind === "request" &&
@@ -119,13 +140,18 @@ function classifyCalls(request: Request, body: unknown): string[] {
       : Array.isArray(body)
         ? body
         : [body]
-  return messages.flatMap((message) =>
-    isJSONRPCRequest(message) &&
-    message.method === "tools/call" &&
-    typeof message.params?.name === "string"
-      ? [message.params.name]
-      : []
-  )
+  return {
+    list: messages.some(
+      (message) => isJSONRPCRequest(message) && message.method === "tools/list"
+    ),
+    calls: messages.flatMap((message) =>
+      isJSONRPCRequest(message) &&
+      message.method === "tools/call" &&
+      typeof message.params?.name === "string"
+        ? [message.params.name]
+        : []
+    ),
+  }
 }
 
 function peerAddress(server: unknown, request: Request): string | null {
@@ -258,7 +284,11 @@ export class McpHttpBoundary {
   #transport: ReturnType<typeof createMcpHttpTransport>
   #authorized = new WeakMap<
     AuthInfo,
-    { allowed: ReadonlySet<string>; token: VerifiedAccess }
+    {
+      allowed: ReadonlySet<string>
+      token: VerifiedAccess
+      mcpRequestId: string
+    }
   >()
   #resource: URL
   #issuer: URL
@@ -305,7 +335,12 @@ export class McpHttpBoundary {
             server,
             authInfo,
             (auth, requirement) => this.reauthorize(auth, requirement),
-            (outcome) => log.info("MCP tool", { outcome })
+            (outcome) =>
+              mcpHttpAudit.tool({
+                mcpRequestId: authorization.mcpRequestId,
+                tool: tool.name,
+                outcome,
+              })
           )
       return server
     }, MCP_BODY_BYTES)
@@ -426,7 +461,8 @@ export class McpHttpBoundary {
   }
   private async serveMcp(
     request: Request,
-    parsedBody: unknown
+    parsedBody: unknown,
+    mcpRequestId: string
   ): Promise<Response> {
     const header = request.headers.get("authorization")
     if (
@@ -470,28 +506,35 @@ export class McpHttpBoundary {
     if (!verified) return this.challenge(invalidToken())
     if (!this.#rate.take("mcp", "grant", verified.grantId))
       return rateResponse()
+    const { list, calls } = classifyTools(request, parsedBody)
+    const candidates = list
+      ? this.#registry.tools
+      : this.#registry.tools.filter((tool) => calls.includes(tool.name))
     const allowed = new Set<string>(),
       denied = new Map<string, Denial>()
-    for (const tool of this.#registry.tools) {
-      if (!verified.scopes.includes(tool.requirement.scope)) {
-        denied.set(tool.name, "scope")
-        continue
-      }
+    if (candidates.length) {
       try {
-        await this.#security.authorizeTool(verified, tool.requirement)
-        allowed.add(tool.name)
+        const decisions = await this.#security.authorizeCatalog(
+          verified,
+          candidates.map((tool) => tool.requirement)
+        )
+        for (const [index, tool] of candidates.entries()) {
+          const decision = decisions[index]
+          if (decision === "allowed") allowed.add(tool.name)
+          else if (decision === "scope" || decision === "permission")
+            denied.set(tool.name, decision)
+          else return errorResponse(503, "temporarily_unavailable")
+        }
       } catch (error) {
-        if (!(error instanceof McpAuthorizationError))
-          return errorResponse(503, "temporarily_unavailable")
-        if (error.name === "MCP_PERMISSION_DENIED")
-          denied.set(tool.name, "permission")
-        else if (error.name === "MCP_SCOPE_NOT_GRANTED")
-          denied.set(tool.name, "scope")
-        else return this.challenge(invalidToken())
+        if (error instanceof McpAuthorizationError)
+          return this.challenge(invalidToken())
+        return errorResponse(503, "temporarily_unavailable")
       }
     }
-    for (const name of classifyCalls(request, parsedBody)) {
+    for (const name of calls) {
       const denial = denied.get(name)
+      if (denial)
+        mcpHttpAudit.tool({ mcpRequestId, tool: name, outcome: "denied" })
       if (denial === "scope")
         return this.challenge(
           new OAuthError(
@@ -505,7 +548,7 @@ export class McpHttpBoundary {
     }
     if (verified.expiresAt <= Date.now() / 1000)
       return this.challenge(invalidToken())
-    this.#authorized.set(auth, { allowed, token: verified })
+    this.#authorized.set(auth, { allowed, token: verified, mcpRequestId })
     return this.#transport.fetch(
       request,
       async () => errorResponse(404, "not_found"),
@@ -514,7 +557,8 @@ export class McpHttpBoundary {
   }
   private async dispatch(
     request: Request,
-    endpoint: McpEndpoint
+    endpoint: McpEndpoint,
+    mcpRequestId: string
   ): Promise<Response> {
     if (endpoint === "blocked") return errorResponse(404, "not_found")
     if (endpoint === "metadata") {
@@ -556,7 +600,8 @@ export class McpHttpBoundary {
       }
     }
     const normalized = canonicalRequest(request, new URL(request.url), body)
-    if (endpoint === "mcp") return this.serveMcp(normalized, parsedBody)
+    if (endpoint === "mcp")
+      return this.serveMcp(normalized, parsedBody, mcpRequestId)
     return this.#security.handle(normalized)
   }
   async fetch(
@@ -567,7 +612,8 @@ export class McpHttpBoundary {
     const url = new URL(request.url),
       endpoint = this.endpoint(url.pathname)
     if (!endpoint) return next()
-    const start = Date.now()
+    const start = Date.now(),
+      mcpRequestId = randomUUID()
     let origin: string | null = null,
       response: Response
     try {
@@ -625,22 +671,32 @@ export class McpHttpBoundary {
             endpoint,
             errorResponse(403, "invalid_origin"),
             null,
-            start
+            start,
+            mcpRequestId
+          )
+        }
+        if (
+          request.method !== "POST" &&
+          (request.body ||
+            request.headers.has("transfer-encoding") ||
+            (request.headers.has("content-length") &&
+              request.headers.get("content-length") !== "0"))
+        ) {
+          if (request.body && !request.bodyUsed)
+            void request.body.cancel().catch(() => {})
+          return this.finish(
+            endpoint,
+            errorResponse(400, "invalid_request"),
+            origin,
+            start,
+            mcpRequestId
           )
         }
         if (request.method === "OPTIONS") {
-          if (request.body) {
-            void request.body.cancel().catch(() => {})
-            return this.finish(
-              endpoint,
-              errorResponse(400, "invalid_request"),
-              origin,
-              start
-            )
-          }
           const result = preflight(request, endpoint, origin)
-          log.info("MCP request", {
+          mcpHttpAudit.request({
             endpoint,
+            mcpRequestId,
             status: result.status,
             durationMs: Date.now() - start,
           })
@@ -660,7 +716,7 @@ export class McpHttpBoundary {
         else {
           url.protocol = "https:"
           const canonical = new Request(url.href, request)
-          response = await this.dispatch(canonical, endpoint)
+          response = await this.dispatch(canonical, endpoint, mcpRequestId)
         }
       }
     } catch (error) {
@@ -671,16 +727,18 @@ export class McpHttpBoundary {
     }
     if (response.status >= 400 && request.body && !request.bodyUsed)
       void request.body.cancel().catch(() => {})
-    return this.finish(endpoint, response, origin, start)
+    return this.finish(endpoint, response, origin, start, mcpRequestId)
   }
   private finish(
     endpoint: McpEndpoint,
     response: Response,
     origin: string | null,
-    start: number
+    start: number,
+    mcpRequestId: string
   ): Response {
-    log.info("MCP request", {
+    mcpHttpAudit.request({
       endpoint,
+      mcpRequestId,
       status: response.status,
       durationMs: Date.now() - start,
     })
