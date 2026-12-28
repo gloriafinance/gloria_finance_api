@@ -585,7 +585,7 @@ export class McpOAuthProvider {
         client_secret: verifier.clientSecret,
       },
     })
-    if (!payload.active) return null
+    if (payload.active !== true) return null
     if (
       payload.iss !== this.#config.issuer ||
       typeof payload.exp !== "number" ||

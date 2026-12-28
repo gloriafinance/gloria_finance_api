@@ -21,6 +21,7 @@ import {
   createMcpHttpTransport,
   MCP_HTTP_PATH,
 } from "@/Shared/infrastructure/mcp/McpHttpTransport"
+import { sameScopes } from "../../domain/McpAuthorizationAttempt"
 import { McpAuthorizationError } from "../../domain/exceptions/McpAuthorizationError"
 import type { McpToolRequirement } from "../../applications/mcp/AuthorizeMcpTool"
 import { McpSecurity } from "../oauth/McpSecurity"
@@ -140,6 +141,15 @@ function peerAddress(server: unknown, request: Request): string | null {
     ? info.address
     : null
 }
+function transportProtocol(server: unknown): string | undefined {
+  if (
+    server &&
+    typeof server === "object" &&
+    "url" in server &&
+    server.url instanceof URL
+  )
+    return server.url.protocol
+}
 function setIdleTimeout(server: unknown, request: Request): void {
   if (
     server &&
@@ -246,18 +256,29 @@ export class McpHttpBoundary {
   #closed = false
   #rate = new McpRateLimit()
   #transport: ReturnType<typeof createMcpHttpTransport>
-  #authorized = new WeakMap<AuthInfo, ReadonlySet<string>>()
+  #authorized = new WeakMap<
+    AuthInfo,
+    { allowed: ReadonlySet<string>; token: VerifiedAccess }
+  >()
   #resource: URL
   #issuer: URL
   #metadataUrl: string
   #origins: string[]
   #prm: ReturnType<typeof buildOAuthProtectedResourceMetadata>
+  #config: McpHttpBoundaryConfig
+  #security: McpSecurity
+  #registry: McpToolRegistry
+  #metadata: OAuthMetadata
   private constructor(
-    private readonly config: McpHttpBoundaryConfig,
-    private readonly security: McpSecurity,
-    private readonly registry: McpToolRegistry,
-    private readonly metadata: OAuthMetadata
+    config: McpHttpBoundaryConfig,
+    security: McpSecurity,
+    registry: McpToolRegistry,
+    metadata: OAuthMetadata
   ) {
+    this.#config = config
+    this.#security = security
+    this.#registry = registry
+    this.#metadata = metadata
     this.#resource = new URL(config.oauth.resource)
     this.#issuer = new URL(config.oauth.issuer)
     this.#origins = [
@@ -271,14 +292,15 @@ export class McpHttpBoundary {
       resourceName: "Gloria Finance MCP",
     })
     this.#transport = createMcpHttpTransport(({ authInfo }) => {
-      const allowed = authInfo && this.#authorized.get(authInfo)
-      if (!authInfo || !allowed) throw new Error("MCP authentication missing")
+      const authorization = authInfo && this.#authorized.get(authInfo)
+      if (!authInfo || !authorization)
+        throw new Error("MCP authentication missing")
       const server = new McpServer(
         { name: "gloria-finance", version: "1.0.0" },
         { capabilities: { tools: {} } }
       )
       for (const tool of registry.tools)
-        if (allowed.has(tool.name))
+        if (authorization.allowed.has(tool.name))
           tool.register(
             server,
             authInfo,
@@ -376,13 +398,25 @@ export class McpHttpBoundary {
     })
   }
   private async reauthorize(auth: AuthInfo, requirement: McpToolRequirement) {
-    const token = await this.security.verifyAccessToken(
+    const prior = this.#authorized.get(auth)?.token
+    if (!prior || !this.#rate.take("mcp", "grant", prior.grantId))
+      throw new McpToolDenied()
+    const token = await this.#security.verifyAccessToken(
       auth.token,
-      this.config.verifier
+      this.#config.verifier
     )
-    if (!token || token.clientId !== auth.clientId) throw new McpToolDenied()
+    if (
+      !token ||
+      token.grantId !== prior.grantId ||
+      token.userId !== prior.userId ||
+      token.churchId !== prior.churchId ||
+      token.clientId !== prior.clientId ||
+      token.resource !== prior.resource ||
+      !sameScopes(token.scopes, prior.scopes)
+    )
+      throw new McpToolDenied()
     try {
-      const identity = await this.security.authorizeTool(token, requirement)
+      const identity = await this.#security.authorizeTool(token, requirement)
       if (token.expiresAt <= Date.now() / 1000) throw new McpToolDenied()
       return identity
     } catch (error) {
@@ -409,9 +443,9 @@ export class McpHttpBoundary {
         resourceMetadataUrl: this.#metadataUrl,
         verifier: {
           verifyAccessToken: async (token) => {
-            const value = await this.security.verifyAccessToken(
+            const value = await this.#security.verifyAccessToken(
               token,
-              this.config.verifier
+              this.#config.verifier
             )
             if (!value) throw invalidToken()
             verified = value
@@ -438,13 +472,13 @@ export class McpHttpBoundary {
       return rateResponse()
     const allowed = new Set<string>(),
       denied = new Map<string, Denial>()
-    for (const tool of this.registry.tools) {
+    for (const tool of this.#registry.tools) {
       if (!verified.scopes.includes(tool.requirement.scope)) {
         denied.set(tool.name, "scope")
         continue
       }
       try {
-        await this.security.authorizeTool(verified, tool.requirement)
+        await this.#security.authorizeTool(verified, tool.requirement)
         allowed.add(tool.name)
       } catch (error) {
         if (!(error instanceof McpAuthorizationError))
@@ -464,14 +498,14 @@ export class McpHttpBoundary {
             OAuthErrorCode.InsufficientScope,
             "Insufficient scope"
           ),
-          this.registry.tools.find((tool) => tool.name === name)!.requirement
+          this.#registry.tools.find((tool) => tool.name === name)!.requirement
             .scope
         )
       if (denial === "permission") return errorResponse(403, "access_denied")
     }
     if (verified.expiresAt <= Date.now() / 1000)
       return this.challenge(invalidToken())
-    this.#authorized.set(auth, allowed)
+    this.#authorized.set(auth, { allowed, token: verified })
     return this.#transport.fetch(
       request,
       async () => errorResponse(404, "not_found"),
@@ -487,7 +521,7 @@ export class McpHttpBoundary {
       const data =
         new URL(request.url).pathname === new URL(this.#metadataUrl).pathname
           ? this.#prm
-          : this.metadata
+          : this.#metadata
       return request.method === "HEAD"
         ? new Response(null, {
             headers: { "Content-Type": "application/json" },
@@ -523,7 +557,7 @@ export class McpHttpBoundary {
     }
     const normalized = canonicalRequest(request, new URL(request.url), body)
     if (endpoint === "mcp") return this.serveMcp(normalized, parsedBody)
-    return this.security.handle(normalized)
+    return this.#security.handle(normalized)
   }
   async fetch(
     request: Request,
@@ -538,6 +572,7 @@ export class McpHttpBoundary {
       response: Response
     try {
       const peer = peerAddress(server, request)
+      const transport = transportProtocol(server)
       setIdleTimeout(server, request)
       const host = request.headers.get("host")
       if (
@@ -550,8 +585,9 @@ export class McpHttpBoundary {
       )
         response = errorResponse(400, "invalid_host")
       else if (
-        url.protocol !== "https:" &&
+        !(transport === "https:" && url.protocol === "https:") &&
         !(
+          transport === "http:" &&
           url.protocol === "http:" &&
           (peer === "127.0.0.1" ||
             peer === "::1" ||
@@ -583,6 +619,8 @@ export class McpHttpBoundary {
             ui ? [this.#issuer.origin] : this.#origins
           )
         } catch {
+          if (request.body && !request.bodyUsed)
+            void request.body.cancel().catch(() => {})
           return this.finish(
             endpoint,
             errorResponse(403, "invalid_origin"),
@@ -591,6 +629,15 @@ export class McpHttpBoundary {
           )
         }
         if (request.method === "OPTIONS") {
+          if (request.body) {
+            void request.body.cancel().catch(() => {})
+            return this.finish(
+              endpoint,
+              errorResponse(400, "invalid_request"),
+              origin,
+              start
+            )
+          }
           const result = preflight(request, endpoint, origin)
           log.info("MCP request", {
             endpoint,
@@ -622,6 +669,8 @@ export class McpHttpBoundary {
           ? errorResponse(error.status, error.code)
           : errorResponse(503, "temporarily_unavailable")
     }
+    if (response.status >= 400 && request.body && !request.bodyUsed)
+      void request.body.cancel().catch(() => {})
     return this.finish(endpoint, response, origin, start)
   }
   private finish(
@@ -644,7 +693,7 @@ export class McpHttpBoundary {
     try {
       await this.#transport.close()
     } finally {
-      await this.security.close()
+      await this.#security.close()
     }
   }
 }

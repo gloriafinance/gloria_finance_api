@@ -26,7 +26,9 @@ export class McpToolRegistration {
       authorize: Authorize,
       audit: AuditTool
     ) => void
-  ) {}
+  ) {
+    Object.freeze(this)
+  }
   static define<T extends z.ZodObject>(definition: {
     name: string
     description: string
@@ -45,32 +47,30 @@ export class McpToolRegistration {
     )
       throw new Error("MCP tool arguments cannot select authorization context")
     const inputSchema = definition.inputSchema.strict()
+    const requirement = Object.freeze({ ...definition.requirement })
+    const { name, description, execute } = definition
     return new McpToolRegistration(
-      definition.name,
-      { ...definition.requirement },
+      name,
+      requirement,
       (server, auth, authorize, audit) => {
         server.registerTool(
-          definition.name,
-          { description: definition.description, inputSchema },
+          name,
+          { description, inputSchema },
           async (args, context) => {
             try {
-              const identity = await authorize(auth, definition.requirement)
+              const identity = await authorize(auth, requirement)
               context.mcpReq.signal.throwIfAborted()
               const progressToken = context.mcpReq._meta?.progressToken
-              const result = await definition.execute(
-                args as z.output<T>,
-                identity,
-                {
-                  signal: context.mcpReq.signal,
-                  progress: async (progress, total) => {
-                    if (progressToken !== undefined)
-                      await context.mcpReq.notify({
-                        method: "notifications/progress",
-                        params: { progressToken, progress, total },
-                      })
-                  },
-                }
-              )
+              const result = await execute(args as z.output<T>, identity, {
+                signal: context.mcpReq.signal,
+                progress: async (progress, total) => {
+                  if (progressToken !== undefined)
+                    await context.mcpReq.notify({
+                      method: "notifications/progress",
+                      params: { progressToken, progress, total },
+                    })
+                },
+              })
               audit(result.isError ? "unavailable" : "success")
               return result
             } catch (error) {
@@ -119,6 +119,6 @@ export class McpToolRegistry {
       )
     )
       throw new Error("Invalid MCP tool registry")
-    this.tools = [...tools]
+    this.tools = Object.freeze([...tools])
   }
 }

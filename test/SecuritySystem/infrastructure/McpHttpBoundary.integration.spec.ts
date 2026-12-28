@@ -1,0 +1,855 @@
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from "bun:test"
+import { createHash, randomBytes, randomUUID } from "node:crypto"
+import { MongoClientFactory } from "@abejarano/ts-mongodb-criteria"
+import { MongoClient, type Db } from "mongodb"
+import {
+  Client,
+  StreamableHTTPClientTransport,
+  discoverOAuthProtectedResourceMetadata,
+  discoverAuthorizationServerMetadata,
+  type FetchLike,
+} from "@modelcontextprotocol/client"
+import {
+  PROTOCOL_VERSION_META_KEY,
+  CLIENT_CAPABILITIES_META_KEY,
+} from "@modelcontextprotocol/server"
+import { z } from "zod"
+import { ChurchBankingWebhookBunAdapter } from "@/Webhook/infrastructure/http/ChurchBankingWebhookBun.adapter"
+import { Church } from "@/Church/domain/Church"
+import { ChurchStatus } from "@/Church/domain/enums/ChurchStatus.enum"
+import { User } from "@/SecuritySystem/domain/User"
+import { Permission } from "@/SecuritySystem/domain/Permission"
+import { UserAssignment } from "@/SecuritySystem/domain/UserAssignment"
+import { McpGrant } from "@/SecuritySystem/domain/McpGrant"
+import { McpAuthorizationAttempt } from "@/SecuritySystem/domain/McpAuthorizationAttempt"
+import { PasswordAdapter } from "@/SecuritySystem/infrastructure/adapters/Password.adapter"
+import { McpSecurity } from "@/SecuritySystem/infrastructure/oauth/McpSecurity"
+import {
+  McpHttpBoundary,
+  type McpHttpBoundaryConfig,
+} from "@/SecuritySystem/infrastructure/mcp/McpHttpBoundary"
+import { McpToolRegistration } from "@/SecuritySystem/infrastructure/mcp/McpToolRegistry"
+import { RolePermissionMongoRepository } from "@/SecuritySystem/infrastructure/persistence/RolePermissionMongoRepository"
+import { UserMongoRepository } from "@/SecuritySystem/infrastructure/persistence/UserMongoRepository"
+import { CacheProviderService } from "@/Shared/infrastructure/services/CacheProvider.service"
+
+const testUri = process.env.MONGO_TEST_URI
+const suite = testUri ? describe : describe.skip
+const publicOrigin = "https://gloria.example.test",
+  issuer = publicOrigin + "/oauth",
+  resource = publicOrigin + "/mcp"
+const browserOrigin = "https://host.example.test",
+  redirectUri = browserOrigin + "/callback"
+const userId = "urn:user:synthetic-boundary",
+  churchId = "church-synthetic-boundary",
+  email = "boundary@example.test",
+  password = "synthetic-boundary-password"
+const roleId = "role-synthetic-boundary",
+  permissionId = "permission-synthetic-boundary",
+  toolName = "get_synthetic_context",
+  otherTool = "get_synthetic_other"
+const scopes = ["context:read", "other:read", "offline_access"]
+const requirement = { scope: "context:read", permission: "synthetic:read" }
+const modern = "2026-07-28",
+  legacy = "2025-11-25"
+
+suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
+  let control: MongoClient,
+    erp: Db,
+    auth: Db,
+    uri: string,
+    hash: string,
+    config: McpHttpBoundaryConfig
+  let boundary: McpHttpBoundary | undefined,
+    adapterServer: { close(): void } | undefined,
+    local: URL,
+    book: McpSecurity | undefined
+  let clientId: string,
+    registrar: Headers,
+    executions = 0,
+    hold: Promise<void> | undefined,
+    release: () => void = () => {},
+    abortObserved = false
+  const previousUri = process.env.MONGO_URI
+  beforeAll(async () => {
+    const u = new URL(testUri!)
+    u.pathname =
+      "/gloria_mcp_boundary_test_" +
+      randomUUID().replaceAll("-", "").slice(0, 12)
+    for (const [key, value] of Object.entries({
+      readPreference: "primary",
+      readConcernLevel: "majority",
+      w: "majority",
+      journal: "true",
+      wtimeoutMS: "5000",
+      timeoutMS: "10000",
+    }))
+      u.searchParams.set(key, value)
+    uri = u.href
+    process.env.MONGO_URI = uri
+    control = await new MongoClient(uri).connect()
+    erp = control.db()
+    auth = control.db(erp.databaseName + "_mcp_oauth")
+    hash = await new PasswordAdapter().encrypt(password)
+  }, 15000)
+  beforeEach(async () => {
+    process.env.MONGO_URI = uri
+    executions = 0
+    hold = undefined
+    abortObserved = false
+    for (const name of [
+      User.collectionName(),
+      Church.collectionName(),
+      Permission.collectionName(),
+      UserAssignment.collectionName(),
+      "role_permissions",
+      McpGrant.collectionName(),
+      McpAuthorizationAttempt.collectionName(),
+    ])
+      await erp.collection(name).deleteMany({})
+    for (const name of [
+      "oauthConsent",
+      "oauthAccessToken",
+      "oauthRefreshToken",
+      "verification",
+      "mcpRefreshUse",
+      "oauthClientResource",
+      "oauthClient",
+      "session",
+      "user",
+      "account",
+    ])
+      await auth.collection(name).deleteMany({})
+    await erp.collection(User.collectionName()).insertOne(
+      User.fromPrimitives({
+        userId,
+        email,
+        password: hash,
+        name: "Synthetic",
+        churchId,
+        isActive: true,
+        isSuperUser: true,
+        createdAt: new Date(),
+        isTelegramBotConnected: false,
+      }).toPrimitives()
+    )
+    await erp.collection(Church.collectionName()).insertOne(
+      Church.fromPrimitives({
+        churchId,
+        status: ChurchStatus.ACTIVE,
+      }).toPrimitives()
+    )
+    await erp.collection(Permission.collectionName()).insertOne(
+      Permission.create({
+        permissionId,
+        module: "synthetic",
+        action: "read",
+        description: "Synthetic",
+        isSystem: false,
+      }).toPrimitives()
+    )
+    await erp
+      .collection(UserAssignment.collectionName())
+      .insertOne(
+        UserAssignment.create(churchId, userId, [roleId]).toPrimitives()
+      )
+    await erp
+      .collection("role_permissions")
+      .insertOne({ churchId, roleId, permissionId })
+    const oauth = {
+      mongoUri: uri,
+      issuer,
+      resource,
+      loginPage: publicOrigin + "/login",
+      consentPage: publicOrigin + "/consent",
+      scopes,
+      secret: randomBytes(32).toString("hex"),
+      operatorUserIds: [userId],
+    }
+    book = await McpSecurity.open(oauth)
+    const login = await book.login({ email, password })
+    expect(login.status).toBe(200)
+    registrar = new Headers({
+      cookie: login.headers
+        .getSetCookie()
+        .map((value) => value.split(";")[0])
+        .join("; "),
+    })
+    const host = await book.preregister(registrar, {
+      kind: "host",
+      name: "Synthetic host",
+      redirectUris: [redirectUri],
+      applicationType: "web",
+      authMethod: "none",
+      scopes,
+    })
+    clientId = host.clientId
+    const verifier = await book.preregister(registrar, {
+      kind: "resource-verifier",
+      name: "Synthetic verifier",
+      redirectUri: browserOrigin + "/verify",
+    })
+    if (!("clientSecret" in verifier))
+      throw new Error("Missing synthetic verifier")
+    config = {
+      oauth,
+      verifier: {
+        clientId: verifier.clientId,
+        clientSecret: verifier.clientSecret,
+      },
+      browserOrigins: [browserOrigin],
+    }
+    const tool = McpToolRegistration.define({
+      name: toolName,
+      description: "Synthetic context",
+      inputSchema: z.strictObject({}),
+      requirement,
+      execute: async (_args, identity, context) => {
+        executions++
+        if (hold) {
+          await context.progress(1, 2)
+          await Promise.race([
+            hold,
+            new Promise<void>((resolve) =>
+              context.signal.addEventListener(
+                "abort",
+                () => {
+                  abortObserved = true
+                  resolve()
+                },
+                { once: true }
+              )
+            ),
+          ])
+          context.signal.throwIfAborted()
+        }
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                churchId: identity.churchId,
+                synthetic: true,
+              }),
+            },
+          ],
+        }
+      },
+    })
+    const other = McpToolRegistration.define({
+      name: otherTool,
+      description: "Synthetic other scope",
+      inputSchema: z.strictObject({}),
+      requirement: { scope: "other:read", permission: "synthetic:read" },
+      execute: async () => {
+        executions++
+        return { content: [{ type: "text", text: "synthetic" }] }
+      },
+    })
+    boundary = await McpHttpBoundary.open(config, [tool, other])
+    const adapter = new ChurchBankingWebhookBunAdapter({
+      beforeFetch: (request, server, next) =>
+        boundary!.fetch(request, server, next),
+      websocket: { message() {} },
+    })
+    const app = adapter.createApp(),
+      ephemeral = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: () => new Response(),
+      })
+    const port = ephemeral.port
+    await ephemeral.stop(true)
+    app.set?.("hostname", "127.0.0.1")
+    adapter.configure(app, port)
+    app.post("/mcp/other", (req, res) => res.json(req.body))
+    adapterServer = adapter.listen(app, port, () => {})
+    local = new URL(`http://127.0.0.1:${port}`)
+  }, 15000)
+  afterEach(async () => {
+    release()
+    await boundary?.close()
+    adapterServer?.close()
+    await book?.close()
+    boundary = undefined
+    book = undefined
+    await CacheProviderService.getInstance().invalidate(
+      `auth:${churchId}:${userId}:perms`
+    )
+    await MongoClientFactory.closeClient()
+  })
+  afterAll(async () => {
+    await auth?.dropDatabase()
+    await erp?.dropDatabase()
+    await control?.close()
+    if (previousUri === undefined) delete process.env.MONGO_URI
+    else process.env.MONGO_URI = previousUri
+  })
+
+  // Simulates the trusted local TLS terminator using the actual Bun TCP peer.
+  const edgeFetch: FetchLike = async (url, init) => {
+    const target = new URL(url)
+    if (target.origin !== publicOrigin)
+      throw new Error("Unexpected synthetic origin")
+    const headers = new Headers(init?.headers)
+    headers.set("host", target.host)
+    headers.set("x-forwarded-proto", "https")
+    return fetch(new URL(target.pathname + target.search, local), {
+      ...init,
+      headers,
+      redirect: "manual",
+    })
+  }
+  function request(path: string, init?: RequestInit) {
+    return edgeFetch(publicOrigin + path, init)
+  }
+  async function redirect(response: Response) {
+    const location = response.headers.get("location")
+    if (location) return new URL(location)
+    const data = (await response.json()) as { url?: string }
+    if (!data.url)
+      throw new Error("Synthetic redirect missing status=" + response.status)
+    return new URL(data.url)
+  }
+  async function json(
+    path: string,
+    body: object,
+    cookie?: Headers,
+    origin: string | null = publicOrigin
+  ) {
+    const headers = new Headers(cookie)
+    if (origin) headers.set("origin", origin)
+    headers.set("content-type", "application/json")
+    headers.set("accept", "application/json")
+    return request(path, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    })
+  }
+  async function begin() {
+    const codeVerifier = randomBytes(32).toString("base64url"),
+      state = randomUUID()
+    const start = new URL(issuer + "/oauth2/authorize")
+    start.search = new URLSearchParams({
+      response_type: "code",
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      resource,
+      scope: "context:read offline_access",
+      code_challenge: createHash("sha256")
+        .update(codeVerifier)
+        .digest("base64url"),
+      code_challenge_method: "S256",
+      state,
+    }).toString()
+    const login = await redirect(
+      await edgeFetch(start, { headers: { accept: "text/html" } })
+    )
+    expect(login.href.startsWith(publicOrigin + "/login?")).toBe(true)
+    return { login, codeVerifier, state }
+  }
+  async function logged(flow: Awaited<ReturnType<typeof begin>>) {
+    const response = await json("/oauth/gloria/login", {
+      email,
+      password,
+      oauth_query: flow.login.search.slice(1),
+    })
+    const cookie = new Headers({
+      cookie: response.headers
+        .getSetCookie()
+        .map((value) => value.split(";")[0])
+        .join("; "),
+    })
+    const consent = await redirect(response)
+    expect(consent.href.startsWith(publicOrigin + "/consent?")).toBe(true)
+    return { cookie, query: consent.search.slice(1) }
+  }
+  function exchange(
+    fields: Record<string, string>,
+    extra?: Record<string, string>
+  ) {
+    return request("/oauth/oauth2/token", {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        ...extra,
+      },
+      body: new URLSearchParams({ resource, client_id: clientId, ...fields }),
+    })
+  }
+  async function issue() {
+    const start = await begin(),
+      flow = await logged(start)
+    const target = await redirect(
+      await json(
+        "/oauth/oauth2/consent",
+        { accept: true, oauth_query: flow.query },
+        flow.cookie
+      )
+    )
+    expect(target.searchParams.get("state")).toBe(start.state)
+    const code = target.searchParams.get("code")!
+    const result = await exchange({
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: redirectUri,
+      code_verifier: start.codeVerifier,
+    })
+    expect(result.status).toBe(200)
+    return (await result.json()) as {
+      access_token: string
+      refresh_token: string
+    }
+  }
+  function mcp(
+    token: string | undefined,
+    method: string,
+    params: Record<string, unknown> = {},
+    version = modern
+  ) {
+    const headers: Record<string, string> = {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      "mcp-protocol-version": version,
+      "mcp-method": method,
+      ...(method === "tools/call" ? { "mcp-name": String(params.name) } : {}),
+    }
+    if (token !== undefined) headers.authorization = token
+    return request("/mcp", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method,
+        params: {
+          ...params,
+          ...(version === modern
+            ? {
+                _meta: {
+                  [PROTOCOL_VERSION_META_KEY]: version,
+                  [CLIENT_CAPABILITIES_META_KEY]: {},
+                  ...(params._meta ?? {}),
+                },
+              }
+            : {}),
+        },
+      }),
+    })
+  }
+
+  for (const version of [legacy, modern])
+    it(`discovers OAuth and invokes scoped synthetic tool using actual MCP ${version}`, async () => {
+      const missing = await mcp(undefined, "tools/list", {}, version)
+      expect(missing.status).toBe(401)
+      const challenge = missing.headers.get("www-authenticate")!
+      expect(challenge).toContain("resource_metadata=")
+      expect(challenge).toContain(
+        publicOrigin + "/.well-known/oauth-protected-resource/mcp"
+      )
+      const prm = await discoverOAuthProtectedResourceMetadata(
+        resource,
+        { protocolVersion: version },
+        edgeFetch
+      )
+      expect(prm.resource).toBe(resource)
+      expect(prm.authorization_servers).toEqual([issuer])
+      const metadata = await discoverAuthorizationServerMetadata(issuer, {
+        fetchFn: edgeFetch,
+        protocolVersion: version,
+      })
+      expect(metadata?.issuer).toBe(issuer)
+      expect(metadata?.token_endpoint).toBe(issuer + "/oauth2/token")
+      expect(metadata?.introspection_endpoint).toBeUndefined()
+      expect(metadata?.registration_endpoint).toBeUndefined()
+      expect(metadata?.revocation_endpoint).toBeUndefined()
+      const legacyMetadata = await request(
+        "/.well-known/oauth-authorization-server"
+      )
+      expect(await legacyMetadata.json()).toMatchObject({ issuer })
+      expect(
+        legacyMetadata.headers.get("access-control-allow-origin")
+      ).toBeNull()
+      const tokens = await issue()
+      const bearer = "Bearer " + tokens.access_token
+      const sdk = new Client(
+        { name: "synthetic", version: "1.0.0" },
+        {
+          supportedProtocolVersions: [version],
+          versionNegotiation: {
+            mode: version === modern ? { pin: version } : "legacy",
+          },
+        }
+      )
+      try {
+        await sdk.connect(
+          new StreamableHTTPClientTransport(new URL(resource), {
+            fetch: edgeFetch,
+            authProvider: { token: async () => tokens.access_token },
+          })
+        )
+        expect((await sdk.listTools()).tools.map((tool) => tool.name)).toEqual([
+          toolName,
+        ])
+        const result = await sdk.callTool({ name: toolName, arguments: {} })
+        expect(result.isError).not.toBe(true)
+        expect(JSON.stringify(result.content)).toContain(churchId)
+        expect(executions).toBe(1)
+        const invalid = await sdk.callTool({
+          name: toolName,
+          arguments: { churchId: "foreign" },
+        })
+        expect(invalid.isError).toBe(true)
+        expect(executions).toBe(1)
+        const insufficient = await mcp(
+          bearer,
+          "tools/call",
+          { name: otherTool, arguments: {} },
+          version
+        )
+        expect(insufficient.status).toBe(403)
+        expect(insufficient.headers.get("www-authenticate")).toContain(
+          "insufficient_scope"
+        )
+        const cache = CacheProviderService.getInstance()
+        await cache.set(
+          `auth:${churchId}:${userId}:perms`,
+          { roles: [roleId], permissions: ["synthetic:read"] },
+          300
+        )
+        await RolePermissionMongoRepository.getInstance().replacePermissions(
+          churchId,
+          roleId,
+          []
+        )
+        expect((await sdk.listTools()).tools).toEqual([])
+        expect(
+          (
+            await mcp(
+              bearer,
+              "tools/call",
+              { name: toolName, arguments: {} },
+              version
+            )
+          ).status
+        ).toBe(403)
+        expect(executions).toBe(1)
+        await RolePermissionMongoRepository.getInstance().replacePermissions(
+          churchId,
+          roleId,
+          [permissionId]
+        )
+        await erp.collection(Church.collectionName()).insertOne(
+          Church.fromPrimitives({
+            churchId: "church-synthetic-other",
+            status: ChurchStatus.ACTIVE,
+          }).toPrimitives()
+        )
+        await erp
+          .collection(User.collectionName())
+          .updateOne(
+            { userId },
+            { $set: { churchId: "church-synthetic-other" } }
+          )
+        expect((await mcp(bearer, "tools/list", {}, version)).status).toBe(401)
+        await erp
+          .collection(User.collectionName())
+          .updateOne({ userId }, { $set: { churchId } })
+        const stored = await auth
+          .collection("oauthAccessToken")
+          .findOne({ clientId })
+        expect(stored?.expiresAt).toBeInstanceOf(Date)
+        await auth
+          .collection("oauthAccessToken")
+          .updateOne(
+            { _id: stored!._id },
+            { $set: { expiresAt: new Date(Date.now() - 1000) } }
+          )
+        expect((await mcp(bearer, "tools/list", {}, version)).status).toBe(401)
+        await auth
+          .collection("oauthAccessToken")
+          .updateOne(
+            { _id: stored!._id },
+            { $set: { expiresAt: stored!.expiresAt } }
+          )
+        const user = await UserMongoRepository.getInstance().one({ userId })
+        user!.disable()
+        await UserMongoRepository.getInstance().upsert(user!)
+        expect((await mcp(bearer, "tools/list", {}, version)).status).toBe(401)
+        user!.enable()
+        await UserMongoRepository.getInstance().upsert(user!)
+        const grant = await erp
+          .collection(McpGrant.collectionName())
+          .findOne({ clientId })
+        await book!.disconnect(registrar, grant!.grantId)
+        expect((await mcp(bearer, "tools/list", {}, version)).status).toBe(401)
+      } finally {
+        await sdk.close()
+      }
+    }, 25000)
+
+  it("rejects host, spoofed proto, untrusted origin/CSRF, malformed Bearer and oversized body before effects", async () => {
+    const direct = await boundary!.fetch(
+      new Request("http://gloria.example.test/mcp", {
+        headers: {
+          host: "gloria.example.test",
+          "x-forwarded-proto": "https",
+          "x-forwarded-for": "127.0.0.1",
+        },
+      }),
+      undefined,
+      async () => new Response()
+    )
+    expect(direct.status).toBe(400)
+    expect(
+      (
+        await fetch(new URL("/mcp", local), {
+          headers: { host: "evil.example.test", "x-forwarded-proto": "https" },
+        })
+      ).status
+    ).toBe(400)
+    expect(
+      (
+        await fetch(new URL("/mcp", local), {
+          headers: {
+            host: "gloria.example.test",
+            "x-forwarded-proto": "https,http",
+          },
+        })
+      ).status
+    ).toBe(400)
+    expect(
+      (
+        await fetch(new URL("/mcp", local), {
+          headers: { host: "gloria.example.test" },
+        })
+      ).status
+    ).toBe(400)
+    expect(
+      (
+        await fetch(new URL("/mcp", local), {
+          headers: {
+            host: "gloria.example.test:444",
+            "x-forwarded-proto": "https",
+          },
+        })
+      ).status
+    ).toBe(400)
+    // An HTTPS URL alone is not evidence of TLS without the native listener.
+    expect(
+      (
+        await boundary!.fetch(
+          new Request(resource, { headers: { host: "gloria.example.test" } }),
+          undefined,
+          async () => new Response()
+        )
+      ).status
+    ).toBe(400)
+    expect(
+      (await request("/mcp", { headers: { origin: "null" } })).status
+    ).toBe(403)
+    expect(
+      (
+        await request("/mcp", {
+          headers: { origin: "https://host.example.test:444" },
+        })
+      ).status
+    ).toBe(403)
+    const preflight = await request("/mcp", {
+      method: "OPTIONS",
+      headers: {
+        origin: browserOrigin,
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "authorization, content-type",
+      },
+    })
+    expect(preflight.status).toBe(204)
+    expect(preflight.headers.get("access-control-allow-origin")).toBe(
+      browserOrigin
+    )
+    expect(preflight.headers.get("access-control-allow-credentials")).toBeNull()
+    const start = await begin(),
+      sessions = await auth.collection("session").countDocuments()
+    expect(
+      (
+        await json(
+          "/oauth/gloria/login",
+          { email, password, oauth_query: start.login.search.slice(1) },
+          undefined,
+          null
+        )
+      ).status
+    ).toBe(403)
+    expect(
+      (
+        await json(
+          "/oauth/gloria/login",
+          { email, password, oauth_query: start.login.search.slice(1) },
+          undefined,
+          browserOrigin
+        )
+      ).status
+    ).toBe(403)
+    expect(await auth.collection("session").countDocuments()).toBe(sessions)
+    const flow = await logged(start)
+    const pending = await erp
+      .collection(McpAuthorizationAttempt.collectionName())
+      .findOne({})
+    expect(pending?.status).toBe("BOUND")
+    expect(
+      (
+        await json(
+          "/oauth/oauth2/consent",
+          { accept: true, oauth_query: flow.query },
+          flow.cookie,
+          browserOrigin
+        )
+      ).status
+    ).toBe(403)
+    expect(
+      (
+        await erp
+          .collection(McpAuthorizationAttempt.collectionName())
+          .findOne({})
+      )?.status
+    ).toBe("BOUND")
+    expect(
+      (
+        await json(
+          "/oauth/oauth2/consent",
+          { accept: true, oauth_query: flow.query },
+          flow.cookie,
+          publicOrigin
+        )
+      ).status
+    ).toBe(200)
+    expect(
+      (
+        await exchange(
+          { grant_type: "refresh_token", refresh_token: "synthetic" },
+          { cookie: "synthetic=1" }
+        )
+      ).status
+    ).toBe(400)
+    for (const header of [
+      "Bearer bad trailing",
+      "Bearer bad,Bearer second",
+      "Bearer bad",
+      "Basic bad",
+    ])
+      expect((await mcp(header, "tools/list")).status).toBe(401)
+    expect(
+      (await request("/oauth/oauth2/introspect", { method: "POST" })).status
+    ).toBe(404)
+    expect(
+      (await request("/oauth/oauth2/register", { method: "POST" })).status
+    ).toBe(404)
+    const large = await request("/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "x".repeat(65537),
+    })
+    expect(large.status).toBe(413)
+    const fallback = await request("/mcp/other", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ safe: true }),
+    })
+    expect(await fallback.json()).toEqual({ safe: true })
+    expect(executions).toBe(0)
+  }, 20000)
+
+  it("rate limits trusted peer independently of XFF and fails closed when ERP client is replaced", async () => {
+    const tokens = await issue()
+    for (let i = 0; i < 9; i++)
+      expect(
+        (
+          await request("/oauth/gloria/login", {
+            method: "POST",
+            headers: {
+              origin: publicOrigin,
+              "content-type": "application/json",
+              "x-forwarded-for": `192.0.2.${i}`,
+            },
+            body: "{}",
+          })
+        ).status
+      ).toBe(400)
+    const limited = await request("/oauth/gloria/login", {
+      method: "POST",
+      headers: {
+        origin: publicOrigin,
+        "content-type": "application/json",
+        "x-forwarded-for": "203.0.113.99",
+      },
+      body: "{}",
+    })
+    expect(limited.status).toBe(429)
+    expect(limited.headers.get("retry-after")).toBe("60")
+    await MongoClientFactory.closeClient()
+    await MongoClientFactory.createClient()
+    expect(
+      (await mcp("Bearer " + tokens.access_token, "tools/list")).status
+    ).toBe(503)
+  }, 15000)
+
+  it("preserves streaming progress and aborts pending tool without buffering the response", async () => {
+    const tokens = await issue()
+    hold = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const controller = new AbortController()
+    const pending = request("/mcp", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + tokens.access_token,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "mcp-protocol-version": modern,
+        "mcp-method": "tools/call",
+        "mcp-name": toolName,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: toolName,
+          arguments: {},
+          _meta: {
+            [PROTOCOL_VERSION_META_KEY]: modern,
+            [CLIENT_CAPABILITIES_META_KEY]: {},
+            progressToken: "synthetic-progress",
+          },
+        },
+      }),
+      signal: controller.signal,
+    })
+    const response = await pending
+    expect(response.headers.get("content-type")).toContain("text/event-stream")
+    const reader = response.body!.getReader()
+    let text = ""
+    while (!text.includes("notifications/progress")) {
+      const first = await reader.read()
+      if (first.done) throw new Error("Missing SSE progress")
+      text += new TextDecoder().decode(first.value)
+    }
+    expect(text).toContain("synthetic-progress")
+    expect(text).not.toContain("church-synthetic-boundary")
+    expect(executions).toBe(1)
+    controller.abort()
+    await reader.cancel().catch(() => {})
+    await Bun.sleep(100)
+    release()
+    expect(abortObserved).toBe(true)
+  }, 15000)
+})
