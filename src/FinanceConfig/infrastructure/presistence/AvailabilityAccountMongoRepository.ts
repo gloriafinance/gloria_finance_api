@@ -89,5 +89,9 @@ export class AvailabilityAccountMongoRepository
     await collection.createIndex({
       "source.bankId": 1,
     })
+    await collection.createIndex(
+      { churchId: 1, active: 1, _id: -1 },
+      { name: "idx_availability_church_active" }
+    )
   }
 }
