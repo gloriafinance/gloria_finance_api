@@ -1,4 +1,6 @@
 import { randomBytes } from "node:crypto"
+import { readFileSync } from "node:fs"
+import logoPath from "./gloria-finance-logo-horizontal.png" with { type: "file" }
 import type { McpInteractionPreview } from "../oauth/McpOAuthProvider"
 import { interactionCopy } from "./McpInteractionCopy"
 import { MCP_INCOME_TOOL_POLICY } from "./McpIncomeToolPolicy"
@@ -16,6 +18,10 @@ export const escapeHtml = (value: string): string =>
       })[character]!
   )
 
+// Exact official frontend public/images/logoHorizontal.png, embedded by Bun.
+const logo =
+  "data:image/png;base64," + readFileSync(logoPath).toString("base64")
+
 // Gloria Design System tokens (frontend docs/design-system.md).
 const style = `
 :root{color-scheme:light;--primary:#462371;--primary-dark:#321856;--canvas:#f4f5f9;--card:#fff;--text:#0f172a;--muted:#475569;--border:#cbd5e1;--danger:#e11d48}
@@ -23,7 +29,7 @@ const style = `
 *{box-sizing:border-box}body{margin:0;background:var(--canvas);color:var(--text);font-family:Poppins,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;line-height:1.55}
 main{max-width:38rem;margin:0 auto;padding:24px 16px;min-height:100vh;display:flex;flex-direction:column;justify-content:center}
 header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:16px}
-.brand{font-weight:700;font-size:1.25rem;color:var(--primary)}@media(prefers-color-scheme:dark){.brand{color:#f5f0fa}}
+.brand{width:17rem;max-width:100%;min-width:0;padding:8px 10px;background:#fff;border-radius:8px}.brand img{display:block;width:100%;height:auto}
 .secure{color:var(--muted);font-size:.85rem}
 article{padding:24px;background:var(--card);border:1px solid var(--border);border-radius:16px;box-shadow:0 1px 2px #0f172a18}
 h1{font-size:1.45rem;line-height:1.3;margin:0 0 12px;font-weight:700}p{margin:0 0 16px}p,dd,small,label{overflow-wrap:anywhere}
@@ -134,13 +140,14 @@ export function interactionDocument(
     "base-uri 'none'",
     "frame-ancestors 'none'",
     "form-action 'none'",
+    "img-src data:",
     `style-src 'nonce-${nonce}'`,
     ...(clientScript !== null
       ? [`script-src 'nonce-${nonce}'`, "connect-src 'self'"]
       : []),
   ].join("; ")
   return new Response(
-    `<!doctype html><html lang="${language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)} · Gloria Finance</title><style nonce="${nonce}">${style}</style></head><body><main><header><div class="brand">Gloria Finance</div><div class="secure">${escapeHtml(copy.secure)}</div></header><article>${contents}</article></main>${clientScript !== null ? `<script nonce="${nonce}">${clientScript}</script>` : ""}</body></html>`,
+    `<!doctype html><html lang="${language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)} · Gloria Finance</title><style nonce="${nonce}">${style}</style></head><body><main><header><div class="brand"><img src="${logo}" alt="Gloria Finance" width="1840" height="340"></div><div class="secure">${escapeHtml(copy.secure)}</div></header><article>${contents}</article></main>${clientScript !== null ? `<script nonce="${nonce}">${clientScript}</script>` : ""}</body></html>`,
     {
       status,
       headers: {
