@@ -1,5 +1,6 @@
 import { GenericException } from "@/Shared/domain"
-import { Logger, type DatabaseTransactionContext } from "@/Shared/adapter"
+import type { DatabaseTransactionContext } from "@/Shared/adapter"
+import { Logger } from "@/Shared/adapter"
 import type { IFinancialConceptRepository } from "@/FinanceConfig/domain"
 
 export class FindFinancialConceptByChurchIdAndFinancialConceptId {
@@ -19,14 +20,14 @@ export class FindFinancialConceptByChurchIdAndFinancialConceptId {
       financialConceptId,
     })
 
-    const financialConcept = await this.financialConceptRepository.one(
-      {
-        churchId,
-        financialConceptId,
-        active: true,
-      },
-      { transaction }
-    )
+    const filter = {
+      churchId,
+      financialConceptId,
+      active: true,
+    }
+    const financialConcept = await this.financialConceptRepository.one(filter, {
+      transaction,
+    })
 
     if (!financialConcept) {
       this.logger.error(`Financial concept not found`)

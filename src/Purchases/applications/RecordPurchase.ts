@@ -1,11 +1,8 @@
-import { GenericException } from "@/Shared/domain"
 import type { IPurchaseRepository } from "../domain/interfaces"
 import type { RecordPurchaseRequest } from "../domain/requests"
 
-import {
-  SearchAvailabilityAccount,
-  FindFinancialConceptByChurchIdAndFinancialConceptId,
-} from "@/FinanceConfig/applications"
+import { SearchAvailabilityAccount } from "@/FinanceConfig/applications"
+import { FinancialConceptNotFound } from "@/FinanceConfig/domain"
 import type {
   IAvailabilityAccountRepository,
   IFinancialConceptRepository,
@@ -18,7 +15,7 @@ import {
   FinancialRecordType,
 } from "@/Financial/domain"
 import { Purchase, PurchaseOperationConflict } from "@/Purchases/domain"
-import { AccountType, ConceptType } from "@/FinanceConfig/domain"
+import { AccountType } from "@/FinanceConfig/domain"
 import type { CreateFinancialRecord } from "@/Financial/applications/financeRecord/CreateFinancialRecord"
 import type { IFinancialRecordRepository } from "@/Financial/domain/interfaces"
 import {
@@ -41,85 +38,69 @@ export class RecordPurchase extends BasePurchaseRecord {
     super(purchaseRepository, financialConfigurationRepository)
   }
 
-  async execute(
-    request: RecordPurchaseRequest,
-    transaction?: DatabaseTransactionContext
-  ): Promise<Purchase> {
+  async execute(request: RecordPurchaseRequest): Promise<Purchase> {
     const deterministicPurchaseId = request.sessionId
       ? Purchase.deterministicPurchaseId(request.churchId, request.sessionId)
       : undefined
 
-    const run = async (transaction: DatabaseTransactionContext) => {
-      if (deterministicPurchaseId) {
-        const existing = await this.purchaseRepository.one(
-          {
-            purchaseId: deterministicPurchaseId,
-            churchId: request.churchId,
-          },
-          { transaction }
-        )
-        const financialRecords = await this.findFinancialRecords(
-          deterministicPurchaseId,
-          request.churchId,
+    try {
+      return await DatabaseTransaction.run(async (transaction) => {
+        if (deterministicPurchaseId) {
+          const existing = await this.purchaseRepository.one(
+            {
+              purchaseId: deterministicPurchaseId,
+              churchId: request.churchId,
+            },
+            { transaction }
+          )
+          const financialRecords = await this.findFinancialRecords(
+            deterministicPurchaseId,
+            request.churchId,
+            transaction
+          )
+
+          if (!existing && financialRecords.length > 0) {
+            throw new PurchaseOperationConflict(
+              "Purchase operation has a financial record but no purchase"
+            )
+          }
+
+          if (existing) {
+            await this.validateExistingPurchase(
+              existing,
+              request,
+              financialRecords
+            )
+            return existing
+          }
+        }
+
+        const account = await new SearchAvailabilityAccount(
+          this.availabilityAccountRepository
+        ).execute(
+          { availabilityAccountId: request.availabilityAccountId! },
           transaction
         )
 
-        if (!existing && financialRecords.length > 0) {
-          throw new PurchaseOperationConflict(
-            "Purchase operation has a financial record but no purchase"
-          )
-        }
-
-        if (existing) {
-          await this.validateExistingPurchase(
-            existing,
-            request,
-            financialRecords
-          )
-          return existing
-        }
-      }
-
-      const account = await new SearchAvailabilityAccount(
-        this.availabilityAccountRepository
-      ).execute(
-        {
-          availabilityAccountId: request.availabilityAccountId,
-          churchId: request.churchId,
-          active: true,
-        },
-        transaction
-      )
-      if (account.getType() === AccountType.INVESTMENT)
-        throw new GenericException(
-          "Availability account is not eligible for a purchase"
+        const { purchase, costCenter } = await this.basicRecord(
+          {
+            ...request,
+            availabilityAccount: account,
+            paymentType: "cash",
+          },
+          transaction
         )
 
-      const { purchase, costCenter } = await this.basicRecord(
-        {
-          ...request,
-          availabilityAccount: account,
-          paymentType: "cash",
-        },
-        transaction
-      )
+        await this.generateFinancialRecord(
+          request,
+          account,
+          costCenter,
+          purchase.getPurchaseId(),
+          transaction
+        )
 
-      if (costCenter.toPrimitives().active !== true)
-        throw new GenericException("Cost center is not active")
-
-      await this.generateFinancialRecord(
-        request,
-        account,
-        costCenter,
-        purchase.getPurchaseId(),
-        transaction
-      )
-
-      return purchase
-    }
-    if (transaction) return run(transaction)
-    try {
-      return await DatabaseTransaction.run(run)
+        return purchase
+      })
     } catch (error) {
       if (!deterministicPurchaseId || !isPurchaseIdDuplicate(error)) {
         throw error
@@ -240,14 +221,14 @@ export class RecordPurchase extends BasePurchaseRecord {
     purchaseId: string,
     transaction: DatabaseTransactionContext
   ) {
-    const concept =
-      await new FindFinancialConceptByChurchIdAndFinancialConceptId(
-        this.financialConceptRepository
-      ).execute(request.churchId, request.financialConceptId, transaction)
-    if (concept.getType() !== ConceptType.PURCHASE)
-      throw new GenericException(
-        "Financial concept is not eligible for a purchase"
-      )
+    const concept = await this.financialConceptRepository.one(
+      { financialConceptId: request.financialConceptId },
+      { transaction }
+    )
+
+    if (!concept) {
+      throw new FinancialConceptNotFound()
+    }
 
     await this.createFinancialRecord.execute(
       {
