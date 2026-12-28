@@ -40,3 +40,5 @@ Los tests cubren clientes SDK reales en ambos protocolos, `tools/list` y `tools/
 El fundamento de grants, identidad y RBAC vigente se describe en [MCP-DEV-02.1](mcp-grant-foundation.md). Sus gates 02.2 y 02.3 siguen siendo obligatorios antes de montar el transporte.
 
 La composición de seguridad y su política de lecturas vigentes están en [MCP-DEV-02.3A](mcp-security-composition.md); 02.3B aún debe completar la frontera HTTP antes de montar MCP.
+
+La frontera interna autenticada y sus requisitos edge pendientes se documentan en [MCP-DEV-02.3B](mcp-http-boundary.md).

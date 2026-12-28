@@ -30,3 +30,5 @@ MONGO_TEST_URI='mongodb://127.0.0.1:27017/?replicaSet=rs0' bun test test/Securit
 ```
 
 Pruebas separadas por proceso (singleton MongoClientFactory), bases sintéticas descartables y cliente real Better Auth. Command monitoring confirma concerns y destino del primary para usuario, iglesia, asignaciones, vínculos de roles y permisos, sin registrar cuerpos ni credenciales. Se prueba revocación de permisos/roles pese a cache anterior y superuser, inactivación usuario/iglesia, consentimiento/preregistro/refresh denegado, configuración débil incluso con env posterior corregida, namespace/topología incorrecta y reemplazo/cierre de cliente. Un replica set de un nodo no prueba failover multinodo ni despliegue real.
+
+MCP-DEV-02.3B usa esta composición y define la [frontera HTTP interna](mcp-http-boundary.md); sigue sin montaje productivo.

@@ -573,7 +573,9 @@ export class McpOAuthProvider {
   async verifyAccessToken(
     token: string,
     verifier: { clientId: string; clientSecret: string }
-  ): Promise<VerifiedMcpToken | null> {
+  ): Promise<
+    (VerifiedMcpToken & { expiresAt: number; resource: string }) | null
+  > {
     await this.client(verifier.clientId, "resource-verifier")
     const payload = await this.#auth.api.oauth2Introspect({
       body: {
@@ -583,10 +585,11 @@ export class McpOAuthProvider {
         client_secret: verifier.clientSecret,
       },
     })
-    if (!payload.active) return null
+    if (payload.active !== true) return null
     if (
       payload.iss !== this.#config.issuer ||
       typeof payload.exp !== "number" ||
+      !Number.isFinite(payload.exp) ||
       payload.exp <= Math.floor(Date.now() / 1000) ||
       !(
         payload.aud === this.#config.resource ||
@@ -619,6 +622,8 @@ export class McpOAuthProvider {
         churchId: grant.churchId,
         clientId: grant.clientId,
         scopes,
+        expiresAt: payload.exp,
+        resource: this.#config.resource,
       }
     } catch (error) {
       if (

@@ -113,6 +113,14 @@ export class McpSecurity {
       this.#toolAuthorization.execute(token, requirement)
     )
   }
+  authorizeCatalog(
+    token: VerifiedMcpToken,
+    requirements: readonly McpToolRequirement[]
+  ) {
+    return this.current(() =>
+      this.#toolAuthorization.catalog(token, requirements)
+    )
+  }
   disconnect(headers: Headers, grantId: string) {
     return this.current(() => this.#provider.disconnect(headers, grantId))
   }
