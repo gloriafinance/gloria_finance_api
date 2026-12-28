@@ -2,6 +2,7 @@ import {
   type IUserRepository,
   type LinkTelegramAccountInput,
   type LinkTelegramAccountPersistenceResult,
+  type RecordSuccessfulPasswordLoginInput,
   User,
 } from "../../domain"
 import { Collection, MongoServerError, ObjectId } from "mongodb"
@@ -90,6 +91,34 @@ export class UserMongoRepository
   async deleteByUserId(userId: string): Promise<void> {
     const collection = await this.collection()
     await collection.deleteOne({ userId })
+  }
+
+  // Authentication evidence belongs to the exact document/hash that was
+  // checked. Do not upsert a stale aggregate after the asynchronous bcrypt.
+  async recordSuccessfulPasswordLogin(
+    input: RecordSuccessfulPasswordLoginInput
+  ): Promise<User | null> {
+    if (!ObjectId.isValid(input.recordId)) return null
+    const collection = await this.collection()
+    const document = await collection.findOneAndUpdate(
+      {
+        _id: new ObjectId(input.recordId),
+        userId: input.userId,
+        email: input.email,
+        isActive: true,
+        password: input.passwordHash,
+      },
+      { $set: { lastLogin: input.lastLogin } },
+      {
+        returnDocument: "after",
+        upsert: false,
+        writeConcern: { w: "majority", journal: true, wtimeoutMS: 5000 },
+      }
+    )
+    if (!document) return null
+    const user = User.fromPrimitives(document)
+    user.assignId(document._id.toString())
+    return user
   }
 
   async updatePassword(user: User): Promise<void> {

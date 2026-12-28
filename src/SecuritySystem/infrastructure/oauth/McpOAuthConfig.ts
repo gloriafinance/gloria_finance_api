@@ -1,0 +1,78 @@
+import { z } from "zod"
+
+const httpsUrl = z.string().refine((value) => {
+  if (!URL.canParse(value)) return false
+  const url = new URL(value)
+  return (
+    url.href === value &&
+    url.protocol === "https:" &&
+    !url.username &&
+    !url.password &&
+    !url.hash &&
+    !url.search
+  )
+})
+const scope = z
+  .string()
+  .min(1)
+  .refine((value) => !/[^\x21\x23-\x5B\x5D-\x7E]/.test(value))
+const uniqueStrings = (values: string[]) =>
+  new Set(values).size === values.length
+
+export const mcpOAuthConfigSchema = z.strictObject({
+  mongoUri: z.string().min(1),
+  issuer: httpsUrl.refine((value) => {
+    if (!URL.canParse(value)) return false
+    const url = new URL(value)
+    return url.pathname !== "/" && !url.pathname.endsWith("/")
+  }),
+  resource: httpsUrl,
+  loginPage: httpsUrl,
+  consentPage: httpsUrl,
+  secret: z.string().min(32),
+  scopes: z
+    .array(scope)
+    .min(2)
+    .refine(uniqueStrings)
+    .refine(
+      (scopes) =>
+        scopes.includes("offline_access") && !scopes.includes("openid")
+    ),
+  operatorUserIds: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .refine((value) => value.trim() === value)
+    )
+    .min(1)
+    .refine(uniqueStrings),
+})
+
+export type McpOAuthConfig = z.infer<typeof mcpOAuthConfigSchema>
+
+export const mcpClientRegistrationSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("host"),
+    name: z.string().min(1),
+    redirectUris: z.array(z.url()).min(1).refine(uniqueStrings),
+    applicationType: z.enum(["web", "native"]),
+    authMethod: z.enum(["none", "client_secret_post"]),
+    scopes: z.array(scope).min(1).refine(uniqueStrings),
+  }),
+  z.strictObject({
+    kind: z.literal("resource-verifier"),
+    name: z.string().min(1),
+    redirectUri: httpsUrl,
+  }),
+])
+
+export type McpClientRegistration = z.infer<typeof mcpClientRegistrationSchema>
+export type McpRegisteredClient =
+  | { kind: "host"; clientId: string; authMethod: "none" }
+  | {
+      kind: "host" | "resource-verifier"
+      clientId: string
+      authMethod: "client_secret_post"
+      clientSecret: string
+    }

@@ -7,6 +7,7 @@ import {
   UserNotFound,
 } from "../domain"
 import { Logger } from "@/Shared/adapter"
+import { DateBR } from "@/Shared/helpers"
 
 export class MakeLogin {
   private logger = Logger("MakeLogin")
@@ -16,7 +17,7 @@ export class MakeLogin {
     private readonly passwordAdapter: IPasswordAdapter
   ) {}
 
-  async execute(emailUser: string, passUser: string) {
+  async execute(emailUser: string, passUser: string): Promise<User> {
     const user: User | null = await this.userRepository.one({
       email: emailUser,
     })
@@ -31,15 +32,25 @@ export class MakeLogin {
       throw new UserDisabled(emailUser)
     }
 
-    if (!(await this.passwordAdapter.check(passUser, user.getPassword()))) {
+    const passwordHash = user.getPassword()
+    const recordId = user.getId()
+    if (
+      !recordId ||
+      !(await this.passwordAdapter.check(passUser, passwordHash))
+    ) {
       this.logger.error(`Invalid password for user with email ${emailUser}`)
       throw new InvalidPassword()
     }
 
-    user.updateLastLogin()
-
-    await this.userRepository.upsert(user)
-
-    return user
+    const authenticated =
+      await this.userRepository.recordSuccessfulPasswordLogin({
+        recordId,
+        userId: user.getUserId(),
+        email: user.getEmail(),
+        passwordHash,
+        lastLogin: DateBR(),
+      })
+    if (!authenticated) throw new InvalidPassword()
+    return authenticated
   }
 }

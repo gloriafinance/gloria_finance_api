@@ -36,3 +36,5 @@ MONGO_TEST_URI='mongodb://127.0.0.1:27017/?replicaSet=rs0' bun test test/Securit
 ```
 
 Ejecutar integración aparte con un MongoDB replica set local desechable, nunca contra producción. Sin MONGO_TEST_URI se omite siguiendo el patrón de pruebas de integración del repositorio. La prueba usa una base de datos única y la elimina al terminar; comprueba índices reales, comandos con concern explícito sobre un URI de prueba menos estricto, provisión concurrente, un único CAS de activación, revocación concurrente, reconsentimiento y rechazo de expansión.
+
+El fundamento del proveedor aislado se describe en [MCP-DEV-02.2A](mcp-oauth-provider-foundation.md). No se habilita todavía ninguna ruta de autorización, consentimiento ni emisión de tokens; se completarán los gates en 02.2B y 02.3.

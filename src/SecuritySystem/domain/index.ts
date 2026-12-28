@@ -12,6 +12,7 @@ export type {
   IUserRepository,
   LinkTelegramAccountInput,
   LinkTelegramAccountPersistenceResult,
+  RecordSuccessfulPasswordLoginInput,
 } from "./interfaces/UserRepository.interface"
 export type { IAuthToken } from "./interfaces/auth-token.interface"
 export type {
