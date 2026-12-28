@@ -13,6 +13,7 @@ import { User } from "@/SecuritySystem/domain/User"
 import { Church } from "@/Church/domain/Church"
 import { ChurchStatus } from "@/Church/domain/enums/ChurchStatus.enum"
 import { UserMongoRepository } from "@/SecuritySystem/infrastructure/persistence/UserMongoRepository"
+import { FindChurchById } from "@/Church/applications/church/FindChurchById"
 import { ChurchMongoRepository } from "@/Church/infrastructure/persistence/ChurchMongoRepository"
 import { MakeLogin } from "@/SecuritySystem/applications/MakeLogin"
 import { PasswordAdapter } from "@/SecuritySystem/infrastructure/adapters/Password.adapter"
@@ -83,6 +84,7 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
     authentication: AuthenticateMcpUser
     identity: ResolveMcpIdentity
     lifecycle: McpAuthorizationLifecycle
+    findChurch: FindChurchById
   }
   const previousUri = process.env.MONGO_URI
 
@@ -139,6 +141,7 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
     const identity = new ResolveMcpIdentity(users, churches)
     dependencies = {
       identity,
+      findChurch: new FindChurchById(churches),
       lifecycle: new McpAuthorizationLifecycle(
         McpAuthorizationAttemptMongoRepository.getInstance(),
         McpGrantMongoRepository.getInstance(),
@@ -852,7 +855,7 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
   async function approve(flow: OAuthFlow, instance = provider) {
     const response = await submitJson(
       "/oauth2/consent",
-      { accept: true, oauth_query: flow.signed },
+      { accept: true, scope: scopes.join(" "), oauth_query: flow.signed },
       flow.cookie,
       instance
     )
@@ -1023,7 +1026,7 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
       )
       const denyResponse = await submitJson(
         "/oauth2/consent",
-        { accept: false, oauth_query: flow.signed },
+        { accept: false, scope: scopes.join(" "), oauth_query: flow.signed },
         flow.cookie
       )
       const denied = await redirect(denyResponse.clone())
@@ -1034,7 +1037,7 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
       const next = await openFlow(client, provider, redirectUri)
       const acceptResponse = await submitJson(
         "/oauth2/consent",
-        { accept: true, oauth_query: next.signed },
+        { accept: true, scope: scopes.join(" "), oauth_query: next.signed },
         next.cookie
       )
       const accepted = await redirect(acceptResponse.clone())
@@ -1181,7 +1184,11 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
       (
         await submitJson(
           "/oauth2/consent",
-          { accept: true, oauth_query: tampered.toString() },
+          {
+            accept: true,
+            scope: scopes.join(" "),
+            oauth_query: tampered.toString(),
+          },
           flow.cookie
         )
       ).status
@@ -1190,7 +1197,7 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
       [1, 2].map(() =>
         submitJson(
           "/oauth2/consent",
-          { accept: true, oauth_query: flow.signed },
+          { accept: true, scope: scopes.join(" "), oauth_query: flow.signed },
           flow.cookie
         )
       )
@@ -1201,7 +1208,7 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
       (
         await submitJson(
           "/oauth2/consent",
-          { accept: true, oauth_query: flow.signed },
+          { accept: true, scope: scopes.join(" "), oauth_query: flow.signed },
           flow.cookie
         )
       ).status
@@ -1214,7 +1221,7 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
     const first = await openFlow(clients.hostClient)
     const cancelled = await submitJson(
       "/oauth2/consent",
-      { accept: false, oauth_query: first.signed },
+      { accept: false, scope: scopes.join(" "), oauth_query: first.signed },
       first.cookie
     )
     expect((await redirect(cancelled)).searchParams.get("error")).toBe(
@@ -1245,7 +1252,7 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
       (
         await submitJson(
           "/oauth2/consent",
-          { accept: true, oauth_query: second.signed },
+          { accept: true, scope: scopes.join(" "), oauth_query: second.signed },
           second.cookie
         )
       ).status
@@ -1522,7 +1529,7 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
       const flow = await openFlow(clients.hostClient, instance)
       const response = await submitJson(
         "/oauth2/consent",
-        { accept: true, oauth_query: flow.signed },
+        { accept: true, scope: scopes.join(" "), oauth_query: flow.signed },
         flow.cookie,
         instance
       )
@@ -1545,7 +1552,7 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
         (
           await submitJson(
             "/oauth2/consent",
-            { accept: true, oauth_query: flow.signed },
+            { accept: true, scope: scopes.join(" "), oauth_query: flow.signed },
             flow.cookie,
             instance
           )

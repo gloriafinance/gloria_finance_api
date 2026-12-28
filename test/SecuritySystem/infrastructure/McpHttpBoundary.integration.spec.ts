@@ -554,7 +554,11 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     const target = await redirect(
       await json(
         "/oauth/oauth2/consent",
-        { accept: true, oauth_query: flow.query },
+        {
+          accept: true,
+          scope: new URLSearchParams(flow.query).get("scope")!,
+          oauth_query: flow.query,
+        },
         flow.cookie
       )
     )
@@ -3552,7 +3556,11 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       (
         await json(
           "/oauth/oauth2/consent",
-          { accept: true, oauth_query: flow.query },
+          {
+            accept: true,
+            scope: new URLSearchParams(flow.query).get("scope")!,
+            oauth_query: flow.query,
+          },
           flow.cookie,
           browserOrigin
         )
@@ -3569,7 +3577,11 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       (
         await json(
           "/oauth/oauth2/consent",
-          { accept: true, oauth_query: flow.query },
+          {
+            accept: true,
+            scope: new URLSearchParams(flow.query).get("scope")!,
+            oauth_query: flow.query,
+          },
           flow.cookie,
           publicOrigin
         )

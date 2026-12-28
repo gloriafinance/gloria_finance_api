@@ -311,7 +311,11 @@ suite("MCP security composition on real MongoDB replica set", () => {
   function consent(flow: Awaited<ReturnType<typeof begin>>) {
     return jsonRequest(
       "/oauth2/consent",
-      { accept: true, oauth_query: flow.consent },
+      {
+        accept: true,
+        scope: new URLSearchParams(flow.consent).get("scope")!,
+        oauth_query: flow.consent,
+      },
       flow.cookie
     )
   }

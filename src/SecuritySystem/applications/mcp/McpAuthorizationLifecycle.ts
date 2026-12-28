@@ -98,6 +98,37 @@ export class McpAuthorizationLifecycle {
     sessionId: string,
     consentedScopes: string[]
   ): Promise<McpAttemptBinding> {
+    const { attempt, reference } = await this.boundConsent(
+      attemptId,
+      request,
+      userId,
+      sessionId
+    )
+    attempt.claim(consentedScopes)
+    await this.attempts.claim(attempt)
+    return reference
+  }
+
+  /** Validate the live bound generation without claiming or writing it. */
+  async pendingConsent(
+    attemptId: string,
+    request: McpAuthorizationRequest,
+    userId: string,
+    sessionId: string
+  ): Promise<McpAttemptBinding> {
+    return (await this.boundConsent(attemptId, request, userId, sessionId))
+      .reference
+  }
+
+  private async boundConsent(
+    attemptId: string,
+    request: McpAuthorizationRequest,
+    userId: string,
+    sessionId: string
+  ): Promise<{
+    attempt: McpAuthorizationAttempt
+    reference: McpAttemptBinding
+  }> {
     const attempt = await this.exact(attemptId)
     attempt.assertLive(McpAttemptStatus.BOUND)
     if (!attempt.matchesRequest(request))
@@ -112,13 +143,12 @@ export class McpAuthorizationLifecycle {
     if (
       !grant ||
       !grant.matches(reference) ||
-      grant.toPrimitives().status !== McpGrantStatus.PENDING
+      grant.toPrimitives().status !== McpGrantStatus.PENDING ||
+      !sameScopes(grant.toPrimitives().scopes, request.scopes)
     ) {
       throw new McpAuthorizationError("MCP_INVALID_GRANT")
     }
-    attempt.claim(consentedScopes)
-    await this.attempts.claim(attempt)
-    return reference
+    return { attempt, reference }
   }
 
   // Only invoked from the SDK's accepted consent continuation. No generation
