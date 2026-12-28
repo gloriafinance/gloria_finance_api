@@ -49,7 +49,15 @@ reversión de la cuota.
 
 ### 🧠 Recomendaciones
 
-- Registrar `clearedAt`, `reconciledAt` (timestamps).
+- Al crear un registro, el estado solicitado por el caso de uso es la única fuente de verdad, también para CASH.
+  Un ingreso manual ya recibido se registra como `CLEARED` y solo tiene `clearedAt`; sigue siendo anulable.
+  Los casos que solicitan explícitamente `RECONCILED` (por ejemplo compra o gasto Telegram en CASH)
+  mantienen ambos timestamps. Crear directamente un registro `PENDING` o una reversión `VOID` no
+  inventa timestamps de realización o conciliación. Una anulación posterior conserva los timestamps
+  de las transiciones que efectivamente ocurrieron.
+- Los registros CASH anteriores pueden contener timestamps de conciliación asignados durante la creación
+  pese a tener otro estado final. No se modifican automáticamente: el estado por sí solo no permite
+  reconstruir su historial. Los reportes y maestros mantienen sus filtros actuales por estado.
 - Emitir evento `FinancialRecordStatusChanged` cada vez que cambie el estado.
 - En reportes:
     - **DRE**: incluir `cleared` y `reconciled`.
