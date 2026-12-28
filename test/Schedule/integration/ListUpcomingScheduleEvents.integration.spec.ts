@@ -181,7 +181,7 @@ suite("Public upcoming schedule on isolated MongoDB replica set", () => {
       endsAt: { $gte: from },
       startsAt: { $lte: to },
     })
-    expect(commands[0]?.command.sort).toEqual({ startsAt: 1 })
+    expect(commands[0]?.command.sort).toEqual(new Map([["startsAt", 1]]))
     expect(commands[0]?.command.limit).toBe(2)
     expect(commands[0]?.command.readConcern?.level).toBe("majority")
     expect(first.count).toBe(5)
