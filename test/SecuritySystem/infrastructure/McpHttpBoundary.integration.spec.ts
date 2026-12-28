@@ -196,6 +196,10 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       "verification",
       "mcpRefreshUse",
       "oauthClientResource",
+      // Resource policy is persisted. Reset it only in this disposable
+      // fixture so a prior test's synthetic scope set cannot block the
+      // exact read catalogue. Production startup must fail closed on mismatch.
+      "oauthResource",
       "oauthClient",
       "session",
       "user",
