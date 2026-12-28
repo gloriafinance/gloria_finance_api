@@ -3500,6 +3500,16 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
   }
 
   it("prepares paid purchases through the SDK and commits exactly once after original PDF confirmation", async () => {
+    const actualRun = DatabaseTransaction.run
+    const diagnostic = spyOn(DatabaseTransaction, "run").mockImplementation(async callback => {
+      try { return await actualRun(callback) }
+      catch (error) {
+        // Synthetic fixture only; disclose no request, token or connection string.
+        const e = error as {name?:string, code?:number, message?:string}
+        console.error("Synthetic purchase transaction failure", {name:e.name, code:e.code, message:e.message})
+        throw error
+      }
+    })
     let uploads = 0
     let afterUpload: (() => Promise<void>) | undefined
     const deleted: string[] = []
@@ -3647,6 +3657,8 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
             confirm(operationId),
             confirm(operationId),
           ])
+          if (a.status !== 200 || b.status !== 200)
+            console.error("Synthetic confirmation statuses", {account:id, first:a.status, second:b.status})
           expect(a.status).toBe(200)
           expect(b.status).toBe(200)
           const ra = (await a.json()) as any,
@@ -3695,9 +3707,8 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         expect((await cancelledResult.json() as {status:string}).status).toBe("CANCELLED")
         expect(await erp.collection("purchases").countDocuments()).toBe(3)
         const uncertain = await makeDraft()
-        const run = DatabaseTransaction.run
-        const lost = spyOn(DatabaseTransaction, "run").mockImplementationOnce(async callback => {
-          await run(callback)
+        const lost = diagnostic.mockImplementationOnce(async callback => {
+          await actualRun(callback)
           throw new Error("Synthetic commit acknowledgement lost")
         })
         try {
@@ -3735,6 +3746,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         await sdk.close()
       }
     } finally {
+      diagnostic.mockRestore()
       storage.mockRestore()
     }
   }, 60000)
