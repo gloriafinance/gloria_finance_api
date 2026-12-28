@@ -43,7 +43,9 @@ const cashFlow = createCashFlowTool(
   UTC .000/.999, llama `CashFlow` una vez con tenant autenticado y
   `includeProjection: false`. Sin tenant, forecast, cuenta/centro/método,
   detalles, export. Resultado: eco exacto de args, summary con openingBalance,
-  entries, exits, net y closingBalance; series únicamente period ISO UTC,
+  entries, exits, net y closingBalance; coverage (conteo de movimientos
+  legacy anteriores a 2026 sin símbolo, excluidos antes del inicio y dentro
+  del intervalo; warning explícito si existe exclusión); series únicamente period ISO UTC,
   entries/exits/net/runningBalance. Valida números finitos y períodos
   alineados, orden ascendente estricto sin duplicados y dentro de ventana
   (primer bucket semanal/domingo o mensual puede comenzar antes del
@@ -51,7 +53,9 @@ const cashFlow = createCashFlowTool(
   vacíos, no usa conversiones ni mezcla símbolos; un símbolo válido sin
   actividad no demuestra que esté configurado. VOID/PENDING excluidos
   por origen, no se modifica contabilidad ni proyección REST. La apertura
-  incluye toda actividad previa elegible: no equivale a saldo disponible.
+  incluye actividad previa de la moneda identificada; si coverage no es
+  cero, las cifras históricas son parciales, no saldo exacto. No equivale a
+  saldo disponible.
   Las tres lecturas de origen no constituyen snapshot y los resultados
   preservan redondeos de origen. Ver
   [readiness cash flow](mcp-readiness-cash-flow.md).

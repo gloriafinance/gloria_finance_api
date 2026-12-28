@@ -133,6 +133,7 @@ const financialSummaryTool = "get_financial_summary"
 const financialRecordsTool = "list_financial_records"
 const agendaTool = "list_upcoming_events"
 const cashFlowTool = "get_cash_flow"
+const fullCashFlowCoverage = { excludedLegacyMissingSymbolBeforeStart: 0, excludedLegacyMissingSymbolInRange: 0, warning: null }
 const agendaFrom = "2026-12-28T12:00:00.000Z"
 const agendaArgs = { to: "2026-12-29T12:00:00.000Z", page: 1, perPage: 2 }
 const cashArgs = {
@@ -2215,6 +2216,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
           const report = await cashFlow.execute(query)
           expect(cash.structuredContent).toEqual({
             ...args,
+            coverage: { ...report.coverage, warning: null },
             summary: report.summary,
             series: JSON.parse(JSON.stringify(report.series)),
           })
@@ -2253,6 +2255,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         expect(empty.structuredContent).toEqual({
           ...cashArgs,
           symbol: "UNCONFIGURED",
+          coverage: fullCashFlowCoverage,
           summary: {
             openingBalance: 0,
             entries: 0,
@@ -2535,6 +2538,23 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
           .isError
       ).toBe(true)
       await cashRecords.deleteOne({ financialRecordId: "cash-bad-opening" })
+      // Older eligible rows without a snapshot symbol cannot be attributed to
+      // the requested currency. Keep the identified-currency result honest.
+      const historical = financialRow("legacy-unidentified", financeOtherChurch, "2025-12-31T23:59:59.999Z", 555, "R$")
+      const { symbol: _symbol, ...snapshot } = historical.availabilityAccount
+      await cashRecords.insertOne({ ...historical, availabilityAccount: snapshot })
+      const partial = await otherSdk.callTool({ name: cashFlowTool, arguments: cashArgs })
+      expect(partial.isError).not.toBe(true)
+      expect(partial.structuredContent).toMatchObject({
+        coverage: {
+          excludedLegacyMissingSymbolBeforeStart: 1,
+          excludedLegacyMissingSymbolInRange: 0,
+          warning: expect.stringContaining("not an exact historical balance"),
+        },
+        summary: { openingBalance: 0, entries: 77, exits: 0, net: 77, closingBalance: 77 },
+      })
+      expect(partial.content).toEqual([{ type: "text", text: JSON.stringify(partial.structuredContent) }])
+      await cashRecords.deleteOne({ financialRecordId: "legacy-unidentified" })
       expect(
         (await otherSdk.callTool({ name: cashFlowTool, arguments: cashArgs }))
           .isError
@@ -3063,6 +3083,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
               },
               [cashFlowTool]: {
                 ...cashArgs,
+                coverage: fullCashFlowCoverage,
                 summary: {
                   openingBalance: 50,
                   entries: 920,
@@ -4327,6 +4348,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
             )
             expect(results.get(cashFlowTool)).toEqual({
               ...cashArgs,
+              coverage: fullCashFlowCoverage,
               summary: isOther
                 ? {
                     openingBalance: 0,
