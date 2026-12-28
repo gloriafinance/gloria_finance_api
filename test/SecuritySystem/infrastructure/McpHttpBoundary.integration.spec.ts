@@ -276,17 +276,19 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
 
   // Explicitly select the product composition or fault-injection fixture.
   // Both reuse the same real local OAuth, Mongo and Bun listener setup.
-  async function startBoundary(mode: "catalog" | "fixture" | "income") {
-    if (testTlsEdge)
+  async function startBoundary(mode: "catalog" | "fixture" | "income", nestedIncome = false) {
+    // Nested paths exercise the boundary with the actual loopback Bun peer,
+    // independently of the fixture's fixed Nginx path allowlist.
+    if (testTlsEdge && !nestedIncome)
       tlsEdge = await McpTlsEdge.prepare("/login", "/consent", edgePort, mode === "income")
     const enabledScopes =
       mode === "catalog" ? [...MCP_READ_OAUTH_SCOPES] : mode === "income" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES] : scopes
     const oauth = {
       mongoUri: uri,
-      issuer,
+      issuer: nestedIncome ? publicOrigin + "/interaction/oauth" : issuer,
       resource,
-      loginPage: publicOrigin + "/login",
-      consentPage: publicOrigin + "/consent",
+      loginPage: publicOrigin + (nestedIncome ? "/interaction/login" : "/login"),
+      consentPage: publicOrigin + (nestedIncome ? "/interaction/consent" : "/consent"),
       scopes: enabledScopes,
       secret: randomBytes(32).toString("hex"),
       operatorUserIds: [userId],
@@ -323,7 +325,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         clientSecret: verifier.clientSecret,
       },
       connectionsPage: publicOrigin + "/connections",
-      ...(mode === "income" ? { incomeConfirmationPage: publicOrigin + "/income-confirmation" } : {}),
+      ...(mode === "income" ? { incomeConfirmationPage: publicOrigin + (nestedIncome ? "/interaction" : "/income-confirmation") } : {}),
       browserOrigins: [browserOrigin],
     }
     const tools =
@@ -535,7 +537,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
   ) {
     const codeVerifier = randomBytes(32).toString("base64url"),
       state = randomUUID()
-    const start = new URL(issuer + "/oauth2/authorize")
+    const start = new URL(config.oauth.issuer + "/oauth2/authorize")
     start.search = new URLSearchParams({
       response_type: "code",
       client_id: clientId,
@@ -551,14 +553,14 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     const login = await redirect(
       await edgeFetch(start, { headers: { accept: "text/html" } })
     )
-    expect(login.href.startsWith(publicOrigin + "/login?")).toBe(true)
+    expect(login.href.startsWith(config.oauth.loginPage + "?")).toBe(true)
     return { login, codeVerifier, state }
   }
   async function logged(
     flow: Awaited<ReturnType<typeof begin>>,
     loginEmail = email
   ) {
-    const response = await json("/oauth/gloria/login", {
+    const response = await json(new URL(config.oauth.issuer).pathname + "/gloria/login", {
       email: loginEmail,
       password,
       oauth_query: flow.login.search.slice(1),
@@ -570,14 +572,14 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         .join("; "),
     })
     const consent = await redirect(response)
-    expect(consent.href.startsWith(publicOrigin + "/consent?")).toBe(true)
+    expect(consent.href.startsWith(config.oauth.consentPage + "?")).toBe(true)
     return { cookie, query: consent.search.slice(1) }
   }
   function exchange(
     fields: Record<string, string>,
     extra?: Record<string, string>
   ) {
-    return request("/oauth/oauth2/token", {
+    return request(new URL(config.oauth.issuer).pathname + "/oauth2/token", {
       method: "POST",
       headers: {
         "content-type": "application/x-www-form-urlencoded",
@@ -594,7 +596,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       flow = await logged(start, loginEmail)
     const target = await redirect(
       await json(
-        "/oauth/oauth2/consent",
+        new URL(config.oauth.issuer).pathname + "/oauth2/consent",
         {
           accept: true,
           scope: new URLSearchParams(flow.query).get("scope")!,
@@ -3303,6 +3305,30 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     )
     return { date, permission, concept }
   }
+
+  it("resolves registered nested OAuth endpoints before blocking unknown income descendants", async () => {
+    await startBoundary("income", true)
+    await seedIncomeFixture()
+    const scopes = MCP_INCOME_OAUTH_SCOPES
+    const authorization = await begin(scopes)
+    expect((await request(authorization.login.pathname + authorization.login.search)).status).toBe(200)
+    const flow = await logged(authorization)
+    expect((await request("/interaction/consent?" + flow.query, { headers: flow.cookie })).status).toBe(200)
+    const target = await redirect(await json("/interaction/oauth/oauth2/consent", {
+      accept: true, scope: scopes.join(" "), oauth_query: flow.query,
+    }, flow.cookie))
+    expect(target.searchParams.get("state")).toBe(authorization.state)
+    const response = await exchange({
+      grant_type: "authorization_code", code: target.searchParams.get("code")!,
+      redirect_uri: redirectUri, code_verifier: authorization.codeVerifier,
+    })
+    expect(response.status).toBe(200)
+    const token = (await response.json()) as { access_token: string }
+    expect(Boolean(token.access_token)).toBe(true)
+    for (const path of ["/interaction/unknown", "/interaction/oauth/oauth2/register", "/interaction/oauth/oauth2/introspect"]) {
+      expect((await request(path)).status).toBe(404)
+    }
+  }, 20000)
 
   it("confirms or cancels income only through the first-party session and atomically commits the exact ledger receipt", async () => {
     await startBoundary("income")
