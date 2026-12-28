@@ -27,6 +27,11 @@ import {
   McpAuthorizationAttempt,
 } from "@/SecuritySystem/domain/McpAuthorizationAttempt"
 import { McpGrantStatus, McpGrant } from "@/SecuritySystem/domain/McpGrant"
+import {
+  interactionRedirect,
+  callbackRedirect,
+} from "@/SecuritySystem/infrastructure/oauth/McpOAuthResponse"
+import { authorizationRequest } from "@/SecuritySystem/infrastructure/oauth/McpOAuthRequest"
 import type { McpOAuthConfig } from "@/SecuritySystem/infrastructure/oauth/McpOAuthConfig"
 
 const testMongoUri = process.env.MONGO_TEST_URI
@@ -772,7 +777,8 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
 
   async function openFlow(
     hostClient: PilotClient,
-    instance = provider
+    instance = provider,
+    redirectUri = host.redirectUris[0]!
   ): Promise<OAuthFlow> {
     const verifierValue = randomBytes(32).toString("base64url")
     const challenge = createHash("sha256")
@@ -783,7 +789,7 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
     url.search = new URLSearchParams({
       response_type: "code",
       client_id: hostClient.clientId,
-      redirect_uri: host.redirectUris[0]!,
+      redirect_uri: redirectUri,
       resource: config.resource,
       scope: scopes.join(" "),
       code_challenge: challenge,
@@ -896,6 +902,179 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
       refresh_token: refreshToken,
     })
   }
+
+  it("rejects runtime OAuth query in operator login and malformed interaction redirects", async () => {
+    const clients = await pilot()
+    const start = new URL(config.issuer + "/oauth2/authorize")
+    start.search = new URLSearchParams({
+      response_type: "code",
+      client_id: clients.hostClient.clientId,
+      redirect_uri: host.redirectUris[0]!,
+      resource: config.resource,
+      scope: scopes.join(" "),
+      code_challenge: "a".repeat(43),
+      code_challenge_method: "S256",
+      state: randomUUID(),
+    }).toString()
+    const initial = await provider.handle(
+      new Request(start.href, { headers: { accept: "text/html" } })
+    )
+    const target = await redirect(initial.clone())
+    const id = target.searchParams.get("gloria_attempt")!
+    const request = authorizationRequest(start.searchParams, config.resource)
+    const before = await authDb.collection("session").countDocuments()
+    await expect(
+      Reflect.apply(provider.login, provider, [
+        {
+          email: ordinary.email,
+          password,
+          oauth_query: target.search.slice(1),
+        },
+      ])
+    ).rejects.toMatchObject({ statusCode: 400 })
+    await expect(
+      Reflect.apply(provider.login, provider, [
+        { email: ordinary.email, password, unexpected: true },
+      ])
+    ).rejects.toMatchObject({ statusCode: 400 })
+    expect(await authDb.collection("session").countDocuments()).toBe(before)
+    const loaded =
+      await McpAuthorizationAttemptMongoRepository.getInstance().one({
+        attemptId: id,
+      })
+    expect(loaded?.toPrimitives().status).toBe(McpAttemptStatus.STARTED)
+    expect(Object.hasOwn(loaded!.toPrimitives(), "_id")).toBe(false)
+    expect(
+      await erpDb.collection(McpGrant.collectionName()).countDocuments()
+    ).toBe(0)
+    const good = await interactionRedirect(initial, config, id, request)
+    expect((await redirect(good)).href).toBe(target.href)
+    const json = (url: string) => Response.json({ redirect: true, url })
+    const tampered = new URL(target)
+    tampered.searchParams.set("gloria_attempt", randomUUID())
+    const wrongPage = new URL(target)
+    wrongPage.pathname = "/untrusted"
+    for (const bad of [
+      new Response(null, { status: 204 }),
+      new Response(null, { status: 302 }),
+      new Response("code=synthetic", {
+        status: 302,
+        headers: { location: target.href },
+      }),
+      Response.json({ redirect: true, url: target.href, code: "synthetic" }),
+      Response.json({ url: target.href }),
+      json(target.href + "#code=synthetic"),
+      json(wrongPage.href),
+      json(tampered.href),
+      json(config.loginPage),
+    ])
+      await expect(
+        interactionRedirect(bad, config, id, request)
+      ).rejects.toMatchObject({ statusCode: 400 })
+    await expect(
+      interactionRedirect(json(target.href), config, randomUUID(), request)
+    ).rejects.toMatchObject({ statusCode: 400 })
+    const sanitized = await interactionRedirect(
+      new Response("synthetic-secret", {
+        status: 401,
+        headers: { location: target.href },
+      }),
+      config,
+      id,
+      request
+    )
+    expect(sanitized.status).toBe(401)
+    expect(sanitized.headers.get("location")).toBeNull()
+    expect(await sanitized.json()).toEqual({ error: "invalid_request" })
+  }, 15000)
+
+  it("preserves exact registered query and native callback through real consent and denial", async () => {
+    const registrar = await login(operator.email)
+    for (const redirectUri of [
+      "https://host.example.test/oauth/callback?channel=a&channel=b&fixed=%20",
+      "com.example.synthetic:/oauth/callback?channel=a&channel=b",
+    ]) {
+      const client = await provider.preregister(registrar, {
+        ...host,
+        redirectUris: [redirectUri],
+        applicationType: redirectUri.startsWith("https:") ? "web" : "native",
+      })
+      const flow = await openFlow(client, provider, redirectUri)
+      const expected = authorizationRequest(
+        new URLSearchParams(flow.signed),
+        config.resource
+      )
+      const denyResponse = await submitJson(
+        "/oauth2/consent",
+        { accept: false, oauth_query: flow.signed },
+        flow.cookie
+      )
+      const denied = await redirect(denyResponse.clone())
+      expect(denied.searchParams.get("error")).toBe("access_denied")
+      expect(denied.searchParams.getAll("channel")).toEqual(["a", "b"])
+      expect(denied.searchParams.get("state")).toBe(flow.state)
+      expect(denied.searchParams.get("iss")).toBe(config.issuer)
+      const next = await openFlow(client, provider, redirectUri)
+      const acceptResponse = await submitJson(
+        "/oauth2/consent",
+        { accept: true, oauth_query: next.signed },
+        next.cookie
+      )
+      const accepted = await redirect(acceptResponse.clone())
+      expect(accepted.searchParams.getAll("channel")).toEqual(["a", "b"])
+      const code = accepted.searchParams.get("code")!
+      expect(code).toBeTruthy()
+      const actual = authorizationRequest(
+        new URLSearchParams(next.signed),
+        config.resource
+      )
+      const json = (url: string) => Response.json({ redirect: true, url })
+      for (const modify of [
+        (url: URL) => url.searchParams.append("channel", "unexpected"),
+        (url: URL) => url.searchParams.delete("channel"),
+        (url: URL) => url.searchParams.append("extra", "unexpected"),
+        (url: URL) => url.searchParams.append("error", "access_denied"),
+        (url: URL) => url.searchParams.append("code", "duplicate"),
+        (url: URL) => url.searchParams.set("state", "wrong"),
+        (url: URL) => (url.hash = "code=unexpected"),
+      ]) {
+        const bad = new URL(accepted)
+        modify(bad)
+        await expect(
+          callbackRedirect(json(bad.href), actual, config.issuer, true)
+        ).rejects.toMatchObject({ statusCode: 400 })
+      }
+      const otherScheme = accepted.href.replace(/^.+?:/, "com.other.synthetic:")
+      await expect(
+        callbackRedirect(json(otherScheme), actual, config.issuer, true)
+      ).rejects.toMatchObject({ statusCode: 400 })
+      const mixed = new URL(denied)
+      mixed.searchParams.append("code", "unexpected")
+      await expect(
+        callbackRedirect(json(mixed.href), expected, config.issuer, false)
+      ).rejects.toMatchObject({ statusCode: 400 })
+      expect(
+        (await exchange(next, code, { redirect_uri: redirectUri })).status
+      ).toBe(200)
+    }
+    for (const field of [
+      "code",
+      "state",
+      "iss",
+      "error",
+      "error_description",
+      "access_token",
+    ]) {
+      await expect(
+        provider.preregister(registrar, {
+          ...host,
+          redirectUris: [
+            "https://host.example.test/oauth/callback?" + field + "=collision",
+          ],
+        })
+      ).rejects.toThrow("Invalid MCP OAuth client registration")
+    }
+  }, 25000)
 
   it("performs real OAuth login, consent, PKCE code, opaque access and refresh with the exact durable grant", async () => {
     const clients = await pilot()

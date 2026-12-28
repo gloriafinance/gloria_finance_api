@@ -90,9 +90,11 @@ export function attemptId(params: URLSearchParams): string {
   return required(params, ATTEMPT_PARAMETER)
 }
 
-export const loginBody = z.strictObject({
+export const operatorLoginBody = z.strictObject({
   email: z.email(),
   password: z.string().min(1),
+})
+export const loginBody = operatorLoginBody.extend({
   oauth_query: z.string().min(1),
 })
 export const consentBody = z.strictObject({

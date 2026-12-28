@@ -16,6 +16,7 @@ import { McpOAuthStorage } from "./McpOAuthStorage"
 import {
   mcpOAuthConfigSchema,
   mcpClientRegistrationSchema,
+  isMcpRedirectUri,
   type McpOAuthConfig,
   type McpClientRegistration,
   type McpRegisteredClient,
@@ -28,7 +29,10 @@ import {
   sameScopes,
   MCP_ATTEMPT_TTL_SECONDS,
 } from "../../domain/McpAuthorizationAttempt"
-import type { McpAttemptBinding } from "../../domain/McpAuthorizationAttempt"
+import type {
+  McpAttemptBinding,
+  McpAuthorizationRequest,
+} from "../../domain/McpAuthorizationAttempt"
 import { mcpGrantHooks, type McpTokenFlow } from "./McpOAuthGrantHooks"
 import {
   ATTEMPT_PARAMETER,
@@ -37,11 +41,14 @@ import {
   initialAuthorization,
   readJson,
   loginBody,
+  operatorLoginBody,
   consentBody,
   parseScopes,
   readTokenRequest,
   oauthError,
 } from "./McpOAuthRequest"
+
+import { interactionRedirect, callbackRedirect } from "./McpOAuthResponse"
 
 type Dependencies = {
   authentication: AuthenticateMcpUser
@@ -210,7 +217,9 @@ export class McpOAuthProvider {
   }
 
   async login(request: McpLoginRequest): Promise<Response> {
-    return this.#auth.api.gloriaLogin({ body: request, asResponse: true })
+    const parsed = operatorLoginBody.safeParse(request)
+    if (!parsed.success) throw oauthError("invalid_request")
+    return this.#auth.api.gloriaLogin({ body: parsed.data, asResponse: true })
   }
 
   async metadata() {
@@ -381,7 +390,10 @@ export class McpOAuthProvider {
       this.#config.resource
     )
     const client = await this.client(parameters.clientId, "host")
-    if (!client.redirectUris?.includes(parameters.redirectUri))
+    if (
+      !isMcpRedirectUri(parameters.redirectUri) ||
+      !client.redirectUris?.includes(parameters.redirectUri)
+    )
       throw oauthError("invalid_request")
     if (
       !client.scopes ||
@@ -404,7 +416,7 @@ export class McpOAuthProvider {
         signal: request.signal,
       })
     )
-    return this.noCode(response, id)
+    return this.noCode(response, id, parameters)
   }
 
   private async signedQuery(query: string) {
@@ -421,34 +433,20 @@ export class McpOAuthProvider {
     const signed = await this.signedQuery(body.oauth_query)
     await this.#lifecycle.pendingLogin(signed.id, signed.request)
     const response = await this.#auth.handler(request)
-    return this.noCode(response, signed.id)
+    return this.noCode(response, signed.id, signed.request)
   }
 
-  private async noCode(response: Response, id: string): Promise<Response> {
-    // GET/login may only send a signed login/consent redirect, never a code.
-    const target = await this.redirectTarget(response)
-    if (target?.searchParams.has("code")) {
+  private async noCode(
+    response: Response,
+    id: string,
+    expected: McpAuthorizationRequest
+  ): Promise<Response> {
+    try {
+      return await interactionRedirect(response, this.#config, id, expected)
+    } catch (error) {
       await this.#lifecycle.cancel(id)
-      throw oauthError("invalid_grant")
+      throw error
     }
-    return response
-  }
-
-  private async redirectTarget(response: Response): Promise<URL | null> {
-    let value = response.headers.get("location")
-    if (
-      !value &&
-      response.headers.get("content-type")?.includes("application/json")
-    ) {
-      const body = (await response
-        .clone()
-        .json()
-        .catch(() => null)) as { url?: unknown } | null
-      if (typeof body?.url === "string") value = body.url
-    }
-    return value && URL.canParse(value, this.#config.issuer)
-      ? new URL(value, this.#config.issuer)
-      : null
   }
 
   private async session(
@@ -479,31 +477,21 @@ export class McpOAuthProvider {
     )
     if (!body.accept) {
       await this.#lifecycle.cancel(signed.id)
-      return this.noCode(await this.#auth.handler(request), signed.id)
+      return callbackRedirect(
+        await this.#auth.handler(request),
+        signed.request,
+        this.#config.issuer,
+        false
+      )
     }
 
     try {
-      const response = await this.#auth.handler(request)
-      const redirect = await this.redirectTarget(response)
-      const registered = new URL(signed.request.redirectUri)
-      if (
-        (!response.ok && response.status !== 302) ||
-        !redirect ||
-        redirect.origin !== registered.origin ||
-        redirect.pathname !== registered.pathname ||
-        ![...registered.searchParams].every(([key, value]) =>
-          redirect.searchParams.getAll(key).includes(value)
-        ) ||
-        redirect.searchParams.getAll("code").length !== 1 ||
-        !redirect.searchParams.get("code") ||
-        redirect.searchParams.getAll("state").length !==
-          (signed.request.state === null ? 0 : 1) ||
-        redirect.searchParams.get("state") !== signed.request.state ||
-        redirect.searchParams.getAll("iss").length !== 1 ||
-        redirect.searchParams.get("iss") !== this.#config.issuer
-      ) {
-        throw oauthError("invalid_grant")
-      }
+      const response = await callbackRedirect(
+        await this.#auth.handler(request),
+        signed.request,
+        this.#config.issuer,
+        true
+      )
       const context = await this.#auth.$context
       const consent = await context.adapter.findOne<{
         clientId: string

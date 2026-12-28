@@ -73,8 +73,9 @@ export class McpAuthorizationAttemptMongoRepository
       }
     )
     if (!document) return null
-    const attempt = McpAuthorizationAttempt.fromPrimitives(document)
-    attempt.assignId(document._id.toString())
+    const { _id, ...primitives } = document
+    const attempt = McpAuthorizationAttempt.fromPrimitives(primitives)
+    attempt.assignId(_id.toString())
     return attempt
   }
 
