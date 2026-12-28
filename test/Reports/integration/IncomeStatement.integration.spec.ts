@@ -6,10 +6,17 @@ import {
   expect,
   it,
   mock,
+  spyOn,
 } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { MongoClientFactory } from "@abejarano/ts-mongodb-criteria"
-import type { CommandStartedEvent, Db, MongoClient } from "mongodb"
+import {
+  Decimal128,
+  Long,
+  type CommandStartedEvent,
+  type Db,
+  type MongoClient,
+} from "mongodb"
 import { IncomeStatement } from "@/Reports/applications/IncomeStatement"
 import { FinanceRecordMongoRepository } from "@/Financial/infrastructure/persistence/FinanceRecordMongoRepository"
 import { AvailabilityAccountMasterMongoRepository } from "@/Financial/infrastructure/persistence/AvailabilityAccountMasterMongoRepository"
@@ -405,34 +412,216 @@ suite("Income statement on isolated MongoDB replica set", () => {
     )
   })
 
-  it("preserves numeric query strings of the REST consumer and rejects repeated period values", async () => {
+  it("rejects every invalid realized amount within the same aggregation instead of dropping it from a valid total", async () => {
+    const records = db.collection("financial_records")
+    const target = { financialRecordId: "br-income" }
+    // A second valid amount in the same group ensures an ignored invalid row
+    // would still produce a plausible number, not just an empty aggregate.
+    await records.insertOne(
+      record([
+        "br-income-valid",
+        "R$",
+        25,
+        "INCOME",
+        "2026-12-15T00:00:00.000Z",
+      ])
+    )
+    for (const invalid of [
+      null,
+      "100.25",
+      [100.25],
+      true,
+      NaN,
+      Infinity,
+      -Infinity,
+      Decimal128.fromString("100.25"),
+      Long.fromString("9007199254740992"),
+      Long.MIN_VALUE,
+    ]) {
+      await records.updateOne(target, { $set: { amount: invalid } })
+      await expect(useCase.execute(period)).rejects.toMatchObject({
+        name: "generic_exception",
+        message: "Invalid financial amount in statement",
+      })
+    }
+    await records.updateOne(target, { $unset: { amount: "" } })
+    await expect(useCase.execute(period)).rejects.toMatchObject({
+      name: "generic_exception",
+      message: "Invalid financial amount in statement",
+    })
+    // JS persisted doubles and int32, and an exactly representable legacy long.
+    await records.updateOne(target, { $set: { amount: 100.25 } })
+    await records.insertOne({
+      ...record([
+        "legacy-long",
+        "EUR",
+        0,
+        "INCOME",
+        "2026-12-15T00:00:00.000Z",
+      ]),
+      amount: Long.fromNumber(120),
+    })
+    const restored = await useCase.execute(period)
+    expect(
+      restored.summary.find(({ symbol }) => symbol === "R$")?.summary
+        .totalIncome
+    ).toBe(125.25)
+    expect(
+      restored.summary.find(({ symbol }) => symbol === "EUR")?.summary
+        .totalIncome
+    ).toBe(120)
+    // Individually finite doubles can overflow when summed; reject that group.
+    for (const id of ["overflow-a", "overflow-b"]) {
+      await records.insertOne(
+        record([
+          id,
+          "US$",
+          Number.MAX_VALUE,
+          "INCOME",
+          "2026-12-15T00:00:00.000Z",
+        ])
+      )
+    }
+    await expect(useCase.execute(period)).rejects.toMatchObject({
+      name: "generic_exception",
+      message: "Invalid financial amount in statement",
+    })
+    await records.deleteMany({
+      financialRecordId: { $in: ["overflow-a", "overflow-b"] },
+    })
+    // An invalid amount in a matched record not classified as an entry/expense also fails.
+    await records.updateOne(target, {
+      $set: { type: "TRANSFER", amount: null },
+    })
+    await expect(useCase.execute(period)).rejects.toMatchObject({
+      name: "generic_exception",
+      message: "Invalid financial amount in statement",
+    })
+  })
+
+  it("uses auth tenant for both REST endpoints, rejects mismatch before reading/dispatch and preserves valid query strings", async () => {
     const { FinanceReportsController } =
       await import("@/Reports/infrastructure/http/controllers/FinanceReports.controller")
+    const { QueueService } = await import("@/Shared/infrastructure")
     const controller = new FinanceReportsController()
+    const dispatch = mock((_name: unknown, _payload: unknown) => undefined)
+    const getQueue = spyOn(QueueService, "getInstance").mockReturnValue({
+      dispatch,
+    } as never)
     const response = {
       status: mock(() => response),
       json: mock((_payload: unknown) => undefined),
       send: mock((_payload: unknown) => undefined),
     }
-    await Reflect.apply(controller.incomeStatement, controller, [
-      { churchId, year: "2026", month: "12" },
-      response,
-    ])
-    expect(response.status).toHaveBeenCalledWith(200)
-    expect(response.json).toHaveBeenCalledWith(
-      expect.objectContaining({ period: { year: 2026, month: 12 } })
-    )
-    response.status.mockClear()
-    response.json.mockClear()
-    await Reflect.apply(controller.incomeStatement, controller, [
-      { churchId, year: "2026", month: ["12", "11"] },
-      response,
-    ])
-    expect(response.status).toHaveBeenCalledWith(400)
-    expect(response.json).not.toHaveBeenCalled()
-    expect(response.send).toHaveBeenCalledWith(
-      expect.objectContaining({ code: "generic_exception" })
-    )
+    const auth = {
+      auth: {
+        churchId,
+        lang: "pt-BR",
+        name: "Synthetic",
+        email: "synthetic@example.invalid",
+      },
+    }
+    const query = { churchId, year: "2026", month: "12" }
+    const commands: CommandStartedEvent[] = []
+    const monitor = (event: CommandStartedEvent) => commands.push(event)
+    client.on("commandStarted", monitor)
+    try {
+      for (const invalid of [other, undefined, "", [churchId, other]]) {
+        for (const handler of [
+          controller.incomeStatement,
+          controller.incomeStatementPdf,
+        ]) {
+          response.status.mockClear()
+          response.json.mockClear()
+          response.send.mockClear()
+          await Reflect.apply(handler, controller, [
+            { ...query, churchId: invalid },
+            auth,
+            response,
+          ])
+          expect(response.status).toHaveBeenCalledWith(403)
+          expect(response.json).not.toHaveBeenCalled()
+          expect(response.send).toHaveBeenCalledWith(
+            expect.objectContaining({
+              message: "Church scope does not authorize this income statement.",
+            })
+          )
+        }
+      }
+      for (const handler of [
+        controller.incomeStatement,
+        controller.incomeStatementPdf,
+      ]) {
+        response.status.mockClear()
+        await Reflect.apply(handler, controller, [
+          query,
+          { auth: { ...auth.auth, churchId: undefined } },
+          response,
+        ])
+        expect(response.status).toHaveBeenCalledWith(403)
+      }
+      expect(commands).toHaveLength(0)
+      expect(getQueue).not.toHaveBeenCalled()
+      expect(dispatch).not.toHaveBeenCalled()
+
+      response.status.mockClear()
+      response.json.mockClear()
+      await Reflect.apply(controller.incomeStatement, controller, [
+        query,
+        auth,
+        response,
+      ])
+      expect(response.status).toHaveBeenCalledWith(200)
+      expect(response.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          period: { year: 2026, month: 12 },
+          summary: expect.arrayContaining([
+            expect.objectContaining({
+              symbol: "R$",
+              summary: expect.objectContaining({ netIncome: 60 }),
+            }),
+          ]),
+        })
+      )
+
+      response.status.mockClear()
+      response.json.mockClear()
+      await Reflect.apply(controller.incomeStatement, controller, [
+        { ...query, month: ["12", "11"] },
+        auth,
+        response,
+      ])
+      expect(response.status).toHaveBeenCalledWith(400)
+      expect(response.json).not.toHaveBeenCalled()
+      expect(response.send).toHaveBeenCalledWith(
+        expect.objectContaining({ code: "generic_exception" })
+      )
+
+      response.status.mockClear()
+      await Reflect.apply(controller.incomeStatementPdf, controller, [
+        query,
+        auth,
+        response,
+      ])
+      expect(response.status).toHaveBeenCalledWith(200)
+      expect(dispatch).toHaveBeenCalledTimes(1)
+      expect(dispatch.mock.calls[0]?.[1]).toEqual(
+        expect.objectContaining({
+          email: auth.auth.email,
+          incomeStatement: expect.objectContaining({
+            summary: expect.arrayContaining([
+              expect.objectContaining({
+                symbol: "R$",
+                summary: expect.objectContaining({ netIncome: 60 }),
+              }),
+            ]),
+          }),
+        })
+      )
+    } finally {
+      client.off("commandStarted", monitor)
+      getQueue.mockRestore()
+    }
   })
 
   it("provisions non-Atlas period indexes and the existing availability search still yields exact period results", async () => {

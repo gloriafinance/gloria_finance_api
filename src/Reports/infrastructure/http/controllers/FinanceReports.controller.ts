@@ -38,7 +38,8 @@ type IncomeStatementQuery = {
 }
 
 function parseIncomeStatementQuery(
-  query: IncomeStatementQuery
+  query: IncomeStatementQuery,
+  churchId: string
 ): BaseReportRequest {
   if (
     typeof query.year !== "string" ||
@@ -50,10 +51,30 @@ function parseIncomeStatementQuery(
     throw new GenericException("Invalid income statement period")
   }
   return {
-    churchId: query.churchId,
+    churchId,
     year: Number(query.year),
     ...(query.month !== undefined ? { month: Number(query.month) } : {}),
   }
+}
+
+function resolveIncomeStatementChurch(
+  query: IncomeStatementQuery,
+  req: AuthenticatedRequest,
+  res: ServerResponse
+): string | undefined {
+  const churchId = req.auth?.churchId
+  if (
+    typeof churchId !== "string" ||
+    !churchId ||
+    churchId.trim() !== churchId ||
+    query.churchId !== churchId
+  ) {
+    res.status(HttpStatus.FORBIDDEN).send({
+      message: "Church scope does not authorize this income statement.",
+    })
+    return undefined
+  }
+  return churchId
 }
 
 @Controller("/api/v1/reports/finance")
@@ -160,15 +181,19 @@ export class FinanceReportsController {
   @Use([PermissionMiddleware, Can("reports", "income_statements")])
   async incomeStatement(
     @Query() query: IncomeStatementQuery,
+    @Req() req: AuthenticatedRequest,
     @Res() res: ServerResponse
   ): Promise<void> {
+    const churchId = resolveIncomeStatementChurch(query, req, res)
+    if (!churchId) return
+
     try {
       const result = await new IncomeStatement(
         FinanceRecordMongoRepository.getInstance(),
         CostCenterMasterMongoRepository.getInstance(),
         AvailabilityAccountMasterMongoRepository.getInstance(),
         ChurchMongoRepository.getInstance()
-      ).execute(parseIncomeStatementQuery(query))
+      ).execute(parseIncomeStatementQuery(query, churchId))
 
       res.status(HttpStatus.OK).json(result)
     } catch (e) {
@@ -183,13 +208,16 @@ export class FinanceReportsController {
     @Req() req: AuthenticatedRequest,
     @Res() res: ServerResponse
   ): Promise<void> {
+    const churchId = resolveIncomeStatementChurch(query, req, res)
+    if (!churchId) return
+
     try {
       const incomeStatement = await new IncomeStatement(
         FinanceRecordMongoRepository.getInstance(),
         CostCenterMasterMongoRepository.getInstance(),
         AvailabilityAccountMasterMongoRepository.getInstance(),
         ChurchMongoRepository.getInstance()
-      ).execute(parseIncomeStatementQuery(query))
+      ).execute(parseIncomeStatementQuery(query, churchId))
 
       QueueService.getInstance().dispatch<IncomeStatementJobRequest>(
         QueueName.IncomeStatementJob,

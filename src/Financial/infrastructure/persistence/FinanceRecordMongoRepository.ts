@@ -7,6 +7,7 @@ import { StatementCategory } from "@/Financial/domain/enums/StatementCategory.en
 import type { StatementCategorySummary } from "@/Financial/domain/types/StatementCategorySummary.type"
 import { MongoRepository } from "@abejarano/ts-mongodb-criteria"
 import { Collection } from "mongodb"
+import { GenericException } from "@/Shared/domain"
 
 const REALIZED_STATUSES = [
   FinancialRecordStatus.CLEARED,
@@ -196,7 +197,41 @@ export class FinanceRecordMongoRepository
             $project: {
               category: "$financialConcept.statementCategory",
               type: "$type",
-              amount: { $abs: "$amount" },
+              // The domain stores JS numbers (BSON int/double), and only
+              // safe legacy longs can be represented exactly in that contract.
+              // Guard before $abs: null/missing otherwise disappears in $sum.
+              amount: {
+                $cond: [
+                  {
+                    $switch: {
+                      branches: [
+                        {
+                          case: { $eq: [{ $type: "$amount" }, "long"] },
+                          then: {
+                            $and: [
+                              { $gte: ["$amount", -Number.MAX_SAFE_INTEGER] },
+                              { $lte: ["$amount", Number.MAX_SAFE_INTEGER] },
+                            ],
+                          },
+                        },
+                        {
+                          case: {
+                            $in: [{ $type: "$amount" }, ["int", "double"]],
+                          },
+                          then: {
+                            $not: [
+                              { $in: ["$amount", [NaN, Infinity, -Infinity]] },
+                            ],
+                          },
+                        },
+                      ],
+                      default: false,
+                    },
+                  },
+                  { $abs: "$amount" },
+                  null,
+                ],
+              },
               symbol: "$availabilityAccount.symbol",
             },
           },
@@ -205,6 +240,9 @@ export class FinanceRecordMongoRepository
               _id: {
                 category: "$category",
                 symbol: "$symbol",
+              },
+              invalidAmounts: {
+                $sum: { $cond: [{ $eq: ["$amount", null] }, 1, 0] },
               },
               income: {
                 $sum: {
@@ -238,6 +276,7 @@ export class FinanceRecordMongoRepository
               _id: 0,
               category: "$_id.category",
               symbol: "$_id.symbol",
+              invalidAmounts: 1,
               income: 1,
               expenses: 1,
               reversal: 1,
@@ -251,11 +290,23 @@ export class FinanceRecordMongoRepository
       )
       .toArray()
 
+    if (
+      result.some(
+        (item) =>
+          item.invalidAmounts !== 0 ||
+          !Number.isFinite(item.income) ||
+          !Number.isFinite(item.expenses) ||
+          !Number.isFinite(item.reversal)
+      )
+    ) {
+      throw new GenericException("Invalid financial amount in statement")
+    }
+
     return result.map((item) => ({
       category: item.category as StatementCategory,
-      income: item.income ?? 0,
-      expenses: item.expenses ?? 0,
-      reversal: item.reversal ?? 0,
+      income: item.income,
+      expenses: item.expenses,
+      reversal: item.reversal,
       symbol: requireFinancialCurrencySymbol(item.symbol),
     }))
   }
