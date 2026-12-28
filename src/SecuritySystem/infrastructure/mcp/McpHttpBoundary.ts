@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto"
 import { z } from "zod"
 import { APIError } from "better-auth/api"
 import { connectionsPage } from "./McpConnectionsPage"
+import { expenseConfirmationPage } from "./McpExpenseConfirmationPage"
+import { createGloriaMcpExpenseCatalog } from "./GloriaMcpExpenseCatalog"
+import { MCP_EXPENSE_TOOL_POLICY } from "./McpExpenseToolPolicy"
+import { McpExpenseOperationError } from "@/Financial/domain/exceptions/McpExpenseOperationError"
 import { incomeConfirmationPage } from "./McpIncomeConfirmationPage"
 import { createGloriaMcpIncomeCatalog } from "./GloriaMcpIncomeCatalog"
 import { MCP_INCOME_TOOL_POLICY } from "./McpIncomeToolPolicy"
@@ -62,6 +66,7 @@ const originSchema = z
 const boundarySchema = z.strictObject({
   oauth: mcpOAuthConfigSchema,
   connectionsPage: mcpOAuthConfigSchema.shape.loginPage,
+  expenseConfirmationPage: mcpOAuthConfigSchema.shape.loginPage.optional(),
   incomeConfirmationPage: mcpOAuthConfigSchema.shape.loginPage.optional(),
   verifier: z.strictObject({
     clientId: z.string().min(1),
@@ -83,6 +88,9 @@ const ALLOWED_METHODS: Record<McpEndpoint, readonly string[]> = {
   "connections-page": ["GET"],
   "connections-login": ["POST"],
   "connections-disconnect": ["POST"],
+  "expense-page": ["GET"],
+  "expense-confirm": ["POST"],
+  "expense-cancel": ["POST"],
   "income-page": ["GET"],
   "income-confirm": ["POST"],
   "income-cancel": ["POST"],
@@ -108,6 +116,7 @@ function interactionEndpoint(endpoint: McpEndpoint): boolean {
     endpoint === "login-page" ||
     endpoint === "consent-page" ||
     endpoint === "connections-page" ||
+    endpoint === "expense-page" ||
     endpoint === "income-page"
   )
 }
@@ -117,6 +126,8 @@ function interactionMutation(endpoint: McpEndpoint): boolean {
     endpoint === "consent" ||
     endpoint === "connections-login" ||
     endpoint === "connections-disconnect" ||
+    endpoint === "expense-confirm" ||
+    endpoint === "expense-cancel" ||
     endpoint === "income-confirm" ||
     endpoint === "income-cancel"
   )
@@ -421,6 +432,9 @@ export class McpHttpBoundary {
       managementPage = new URL(config.connectionsPage),
       incomePage = config.incomeConfirmationPage
         ? new URL(config.incomeConfirmationPage)
+        : null,
+      expensePage = config.expenseConfirmationPage
+        ? new URL(config.expenseConfirmationPage)
         : null
     const reservedPage = (path: string) =>
       path === "/" ||
@@ -439,7 +453,29 @@ export class McpHttpBoundary {
           incomePage.pathname + "/cancel",
         ]
       : []
+    const expensePaths = expensePage
+      ? [
+          expensePage.pathname,
+          expensePage.pathname + "/confirm",
+          expensePage.pathname + "/cancel",
+        ]
+      : []
     if (
+      config.oauth.scopes.includes(MCP_EXPENSE_TOOL_POLICY.scope) !==
+        (expensePage !== null) ||
+      (expensePage !== null &&
+        (expensePage.origin !== issuer.origin ||
+          expensePage.pathname.endsWith("/") ||
+          expensePaths.some(
+            (path) =>
+              reservedPage(path) ||
+              [
+                loginPage.pathname,
+                consentPage.pathname,
+                ...managementPaths,
+                ...incomePaths,
+              ].includes(path)
+          ))) ||
       config.oauth.scopes.includes(MCP_INCOME_TOOL_POLICY.scope) !==
         (incomePage !== null) ||
       (incomePage !== null &&
@@ -474,9 +510,11 @@ export class McpHttpBoundary {
     )
       throw new Error("Invalid MCP boundary origin/path policy")
     const registry = new McpToolRegistry(
-      incomePage
-        ? [...tools, ...createGloriaMcpIncomeCatalog(incomePage)]
-        : tools,
+      [
+        ...tools,
+        ...(incomePage ? createGloriaMcpIncomeCatalog(incomePage) : []),
+        ...(expensePage ? createGloriaMcpExpenseCatalog(expensePage) : []),
+      ],
       config.oauth.scopes
     )
     const security = await McpSecurity.open(config.oauth)
@@ -536,6 +574,14 @@ export class McpHttpBoundary {
       if (path === incomePath + "/confirm") return "income-confirm"
       if (path === incomePath + "/cancel") return "income-cancel"
     }
+    const expensePath = this.#config.expenseConfirmationPage
+      ? new URL(this.#config.expenseConfirmationPage).pathname
+      : undefined
+    if (expensePath) {
+      if (path === expensePath) return "expense-page"
+      if (path === expensePath + "/confirm") return "expense-confirm"
+      if (path === expensePath + "/cancel") return "expense-cancel"
+    }
     if (path === new URL(this.#config.oauth.loginPage).pathname)
       return "login-page"
     if (path === new URL(this.#config.oauth.consentPage).pathname)
@@ -553,7 +599,8 @@ export class McpHttpBoundary {
     if (
       path === this.#issuer.pathname ||
       path.startsWith(this.#issuer.pathname + "/") ||
-      (incomePath && path.startsWith(incomePath + "/"))
+      (incomePath && path.startsWith(incomePath + "/")) ||
+      (expensePath && path.startsWith(expensePath + "/"))
     )
       return "blocked"
   }
@@ -721,6 +768,35 @@ export class McpHttpBoundary {
         )
       }
     }
+    if (endpoint === "expense-page") {
+      const language = request.headers.get("accept-language")
+      const params = new URL(request.url).searchParams
+      const operationId = incomeOperationId.safeParse(params.get("operationId"))
+      if (params.size !== 1 || !operationId.success)
+        return interactionErrorPage(language, 400)
+      try {
+        const preview = await this.#security.previewExpense(
+          request.headers,
+          operationId.data
+        )
+        return expenseConfirmationPage(
+          preview,
+          language,
+          new URL(this.#config.expenseConfirmationPage!).pathname,
+          new URL(this.#config.connectionsPage).pathname + "/login",
+          operationId.data
+        )
+      } catch (error) {
+        return interactionErrorPage(
+          language,
+          error instanceof McpAuthorizationError ||
+            (error instanceof McpExpenseOperationError &&
+              error.name === "MCP_EXPENSE_NOT_FOUND")
+            ? 404
+            : 503
+        )
+      }
+    }
     if (endpoint === "connections-page") {
       const language = request.headers.get("accept-language")
       const params = new URL(request.url).searchParams
@@ -818,6 +894,8 @@ export class McpHttpBoundary {
       return this.manageConnection(normalized, endpoint)
     if (endpoint === "income-confirm" || endpoint === "income-cancel")
       return this.manageIncome(normalized, endpoint)
+    if (endpoint === "expense-confirm" || endpoint === "expense-cancel")
+      return this.manageExpense(normalized, endpoint)
     return this.#security.handle(normalized)
   }
   private async manageIncome(
@@ -848,6 +926,44 @@ export class McpHttpBoundary {
         if (error.name === "MCP_INCOME_NOT_FOUND")
           return errorResponse(404, "not_found")
         if (error.name === "MCP_INCOME_OUTCOME_UNKNOWN")
+          return errorResponse(503, "outcome_unknown")
+      }
+      if (error instanceof DomainException)
+        return errorResponse(409, "operation_rejected")
+      return errorResponse(503, "outcome_unknown")
+    }
+  }
+  private async manageExpense(
+    request: Request,
+    endpoint: "expense-confirm" | "expense-cancel"
+  ): Promise<Response> {
+    try {
+      const body =
+        endpoint === "expense-confirm"
+          ? await readJson(request, incomeConfirmBody)
+          : await readJson(request, incomeCancelBody)
+      const result =
+        endpoint === "expense-confirm"
+          ? await this.#security.confirmExpense(
+              request.headers,
+              body.operationId
+            )
+          : await this.#security.cancelExpense(
+              request.headers,
+              body.operationId
+            )
+      return result
+        ? Response.json(result)
+        : errorResponse(401, "invalid_session")
+    } catch (error) {
+      if (error instanceof APIError && error.statusCode === 400)
+        return errorResponse(400, "invalid_request")
+      if (error instanceof McpAuthorizationError)
+        return errorResponse(403, "authorization_denied")
+      if (error instanceof McpExpenseOperationError) {
+        if (error.name === "MCP_EXPENSE_NOT_FOUND")
+          return errorResponse(404, "not_found")
+        if (error.name === "MCP_EXPENSE_OUTCOME_UNKNOWN")
           return errorResponse(503, "outcome_unknown")
       }
       if (error instanceof DomainException)

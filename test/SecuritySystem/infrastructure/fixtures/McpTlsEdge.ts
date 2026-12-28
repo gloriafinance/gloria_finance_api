@@ -33,7 +33,8 @@ export class McpTlsEdge {
     readonly ca: string,
     private readonly loginPath: string,
     private readonly consentPath: string,
-    private readonly income: boolean
+    private readonly income: boolean,
+    private readonly expense: boolean
   ) {
     this.origin = "https://127.0.0.1:" + port
     this.tls = {
@@ -51,7 +52,8 @@ export class McpTlsEdge {
     loginPath: string,
     consentPath: string,
     port?: number,
-    income = false
+    income = false,
+    expense = false
   ): Promise<McpTlsEdge> {
     // Only the two known fixture page layouts, no config path interpolation.
     if (
@@ -145,7 +147,8 @@ export class McpTlsEdge {
         await readFile(join(dir, "ca.pem"), "utf8"),
         loginPath,
         consentPath,
-        income
+        income,
+        expense
       )
     } catch (error) {
       await rm(dir, { recursive: true, force: true })
@@ -171,6 +174,9 @@ export class McpTlsEdge {
       "@UPSTREAM_PORT@": String(upstreamPort),
       "@LOGIN_PATH@": this.loginPath,
       "@CONSENT_PATH@": this.consentPath,
+      "@EXPENSE_ROUTES@": this.expense
+        ? "~^/expense-confirmation(?:[?]|$) expense_page;\n        ~^/expense-confirmation/confirm(?:[?]|$) expense_confirm;\n        ~^/expense-confirmation/cancel(?:[?]|$) expense_cancel;"
+        : "",
       "@INCOME_ROUTES@": this.income
         ? "~^/income-confirmation(?:[?]|$) income_page;\n        ~^/income-confirmation/confirm(?:[?]|$) income_confirm;\n        ~^/income-confirmation/cancel(?:[?]|$) income_cancel;"
         : "",
