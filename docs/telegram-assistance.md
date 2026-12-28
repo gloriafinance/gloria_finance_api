@@ -45,8 +45,11 @@ El acuse de BullMQ indica que el ingreso está en proceso. Solo se comunica el �
 después del retorno de `CreateFinancialRecord.execute`, con fecha UTC, importe,
 símbolo de la cuenta, concepto y cuenta del registro confirmado. El worker vuelve
 a consultar la región y la zona de la iglesia y comprueba la modalidad contra la
-cuenta activa. Se exige vinculación Telegram vigente y `financial_records:create`
-según la política RBAC del ERP.
+cuenta activa. Una zona IANA inválida se rechaza antes de descargar comprobantes o
+llamar a Assistance. Las cuentas BANK solo entran al catálogo si tienen un
+`source.bankId` no vacío y de tipo string; CASH y WALLET no requieren ese campo.
+Se exige vinculación Telegram vigente y `financial_records:create` según la
+política RBAC del ERP.
 
 El [contrato INCOME](https://github.com/gloriafinance/gloria-assistance/blob/main/docs/INCOME_CONTRACT.md)
 recibe motivo y catálogo original de 1 a 200 conceptos activos con IDs literales.
@@ -66,11 +69,16 @@ el movimiento cuando corresponde en una sola transacción, sin centro de costo.
 
 - VALID y MATCHED registra con el concepto devuelto. INVALID, INCOMPLETE y
   REVIEW_REQUIRED finalizan sin registrar ni ofrecer selección.
-- VALID y UNDEFINED o ERROR ofrece el catálogo original. Los callbacks filtran por
-  vigencia y guardan RESOLVED bajo lock antes del job
-  `telegram-income-registration-<sessionId>`. Un callback repetido recupera el
-  despacho sin cambiar la selección. CANCELLED es terminal. Para registrar manualmente
-  se exige la operación resuelta vigente y el resultado en caché, sin repetir IA.
+- VALID y UNDEFINED o ERROR ofrece el catálogo original. Los callbacks solo aceptan
+  una operación PENDING vigente, con permiso e identidad válidos, y guardan RESOLVED
+  bajo lock antes del job `telegram-income-registration-<sessionId>`. Un callback
+  repetido recupera el despacho sin cambiar la selección. CANCELLED es terminal.
+  Después de persistir RESOLVED y encolar el job, la continuación conserva la
+  evidencia de autorización en el estado SUCCESS de Redis y puede ejecutarse aunque
+  la clave de la operación pendiente expire o desaparezca. Si la operación todavía
+  existe, debe ser coherente; una operación PENDING expirada, una selección cambiada
+  o una operación CANCELLED se rechazan. La continuación nunca vuelve a llamar a
+  Assistance.
 - El job inicial conserva `telegram-assistance-registration-<sessionId>`. Redis v4
   guarda resultado y catálogo antes de registrar, con una huella de modalidad,
   valores manuales, cuenta, motivo y archivos. El estado pendiente conserva
@@ -261,8 +269,9 @@ estable: `telegram-purchase-registration-<sessionId>` para compras y
 coincidir con `session.action` y con la respuesta cacheada; transporta solo el contexto
 y el concepto seleccionado para revalidar identidad, iglesia, usuario, sesión, operación
 y concepto. La extracción validada permanece en el estado cacheado en Redis, por lo que
-en PURCHASE y EXPENSE la continuación puede ejecutarse aunque expire la operación pendiente. Si falta la caché
-o está corrupta/expirada, falla explícitamente y no llama a Assistance. No existe una
+las continuaciones RESOLVED de PURCHASE, EXPENSE e INCOME pueden ejecutarse aunque
+expire la operación pendiente. Si falta la caché o está corrupta/expirada, falla
+explícitamente y no llama a Assistance. No existe una
 segunda copia duradera de la extracción ni una nueva llamada a Assistance.
 
 En la selección manual se usan exclusivamente los conceptos del catálogo originalmente
