@@ -30,11 +30,13 @@ change or alternative path. Bank snapshot and global duplicate check are
 preserved; no change to CASH/WALLET/INVESTMENT, balances, or active rules.
 
 Criteria 2.3.0 inherited one() hydrates the Church root instead of its
-embedded Bank. The narrow override is the same implementation reviewed
-in integration #208: exact scalar root, one matching embedded scalar ID,
+embedded Bank. The narrow override uses the embedded lookup reviewed
+in integration #208 with a typed tenant/bank filter and transaction option: exact scalar root, one matching embedded scalar ID,
 explicit embedded owner if present, and URN-derived owner agree; ambiguous
 roots/banks fail closed. Legacy missing embedded owner is accepted only
-from the proven exact root, not an alternate owner. No new finder; the
+from the proven exact root, not an alternate owner. Source ID validation
+is centralized in CreateAvailabilityAccount; consumers trust the exact
+repository contract and handle only not-found. No new finder; the
 existing unscoped legacy findById consumers remain unchanged.
 
 Existing duplicate precheck is preserved, not a new concurrency uniqueness

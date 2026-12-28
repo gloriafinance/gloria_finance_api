@@ -55,11 +55,7 @@ export class CreateAvailabilityAccount {
     }
 
     const bank = await this.bankRepository.one({ churchId, bankId: source })
-    if (
-      !bank ||
-      bank.getBankId() !== source ||
-      bank.getChurchId() !== churchId
-    ) {
+    if (!bank) {
       throw new GenericException("Bank not found")
     }
 

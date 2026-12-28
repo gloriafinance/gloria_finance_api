@@ -56,11 +56,7 @@ export class AvailabilityAccountController {
         return
       }
 
-      if (
-        (request.accountType === AccountType.BANK ||
-          request.accountType === AccountType.WALLET) &&
-        request.source == ""
-      ) {
+      if (request.accountType === AccountType.WALLET && request.source == "") {
         res.status(HttpStatus.BAD_REQUEST).send({
           source: {
             message: "The source field is mandatory.",
