@@ -642,6 +642,12 @@ function securePage(response: Response, html: string) {
   expect(csp).toContain("style-src 'nonce-" + nonce + "'")
   expect(csp).toContain("frame-ancestors 'none'")
   expect(csp).toContain("connect-src 'self'")
+  expect(csp).toContain("img-src data:")
+  const logo = html.match(/<img src="data:image\/png;base64,([^"]+)" alt="Gloria Finance"/)?.[1]
+  expect(logo).toBeTruthy()
+  expect(createHash("sha256").update(Buffer.from(logo!, "base64")).digest("hex")).toBe(
+    "f2937ddc2cbed86333ee8bc99cb92c79e8f907a5d2537b1d998552e21869afa0"
+  )
   expect(csp).not.toContain("unsafe-inline")
   expect(html).not.toContain("<script>alert")
   expect(html).not.toContain("<img src=x")
@@ -1403,6 +1409,37 @@ suite("Real same-origin OAuth interaction pages", () => {
         }
         const page = await browser.newPage()
         await page.setExtraHTTPHeaders({ "Accept-Language": "es" })
+        async function verifyBrand(stage: "login" | "consent") {
+          for (const [width, language, header, loginTitle, consentTitle] of [
+            [320, "pt-BR", "pt-BR", "Entre na sua conta Gloria Finance", "Autorizar acesso de leitura"],
+            [375, "en", "en-US", "Sign in to your Gloria Finance account", "Authorize read access"],
+            [1280, "es", "es", "Ingresa a tu cuenta de Gloria Finance", "Autorizar acceso de lectura"],
+          ] as const) {
+            await page.setViewport({ width, height: 800 })
+            await page.emulateMediaFeatures([{ name: "prefers-color-scheme", value: width === 375 ? "dark" : "light" }])
+            await page.setExtraHTTPHeaders({ "Accept-Language": header })
+            await page.reload({ waitUntil: "domcontentloaded" })
+            await page.waitForFunction(() => {
+              const image = document.querySelector<HTMLImageElement>(".brand img")
+              return image?.complete && image.naturalWidth > 0
+            })
+            expect(await page.$eval("html", node => node.lang)).toBe(language)
+            expect(await page.$eval("h1", node => node.textContent)).toBe(stage === "login" ? loginTitle : consentTitle)
+            expect(await page.$eval(".brand img", node => {
+              const image = node as HTMLImageElement
+              const rect = image.getBoundingClientRect()
+              return {
+                alt: image.alt,
+                local: image.currentSrc.startsWith("data:image/png;base64,"),
+                naturalWidth: image.naturalWidth,
+                naturalHeight: image.naturalHeight,
+                lightSurface: getComputedStyle(image.parentElement!).backgroundColor === "rgb(255, 255, 255)",
+                fits: rect.left >= 0 && rect.right <= window.innerWidth && rect.width > 0 &&
+                  document.documentElement.scrollWidth <= window.innerWidth,
+              }
+            })).toEqual({ alt: "Gloria Finance", local: true, naturalWidth: 1840, naturalHeight: 340, lightSurface: true, fits: true })
+          }
+        }
         await page.setRequestInterception(true)
         const consentPosts: {
           accept: boolean
@@ -1425,6 +1462,10 @@ suite("Real same-origin OAuth interaction pages", () => {
         })
         page.on("request", (request) => {
           const url = new URL(request.url())
+          if (request.resourceType() === "image" && request.url().startsWith("data:image/png;base64,")) {
+            void request.continue()
+            return
+          }
           if (url.origin !== f.origin && url.origin !== f.callbackOrigin) {
             void request.abort()
             return
@@ -1454,6 +1495,7 @@ suite("Real same-origin OAuth interaction pages", () => {
         const flow = f.begin()
         await page.goto(flow.url.href, { waitUntil: "domcontentloaded" })
         expect(new URL(page.url()).pathname).toBe(pagePaths.login)
+        await verifyBrand("login")
         expect(await page.$eval("dd", (node) => node.textContent)).toBe(
           clientName
         )
@@ -1478,6 +1520,7 @@ suite("Real same-origin OAuth interaction pages", () => {
           page.click("#primary"),
         ])
         expect(new URL(page.url()).pathname).toBe(pagePaths.consent)
+        await verifyBrand("consent")
         expect(
           await page.$$eval("dd", (nodes) =>
             nodes.map((node) => node.textContent)
