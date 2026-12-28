@@ -1,3 +1,4 @@
+import { OAUTH_BODY_BYTES } from "@/SecuritySystem/infrastructure/mcp/McpHttpLimits"
 import { RecordPurchase } from "@/Purchases/applications/RecordPurchase"
 import { McpPurchaseOperationMongoRepository } from "@/SecuritySystem/infrastructure/persistence/McpPurchaseOperationMongoRepository"
 import { IdentifyEntity } from "@/Shared/adapter"
@@ -4065,6 +4066,9 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         // production rate limit is changed and the persisted claim survives.
         await boundary!.close()
         boundary = await McpHttpBoundary.open(config, createGloriaMcpReadCatalog())
+        const oversized = await json("/purchase-confirmation/confirm", {operationId:interrupted, confirm:true, padding:"x".repeat(OAUTH_BODY_BYTES)}, registrar)
+        expect(oversized.status).toBe(413)
+        expect(await erp.collection("financial_records").countDocuments()).toBe(4)
         const beforeResume = uploads
         const [retry1,retry2] = await Promise.all([resume(interrupted),resume(interrupted)])
         expect(retry1.status).toBe(200)

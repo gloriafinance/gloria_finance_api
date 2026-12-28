@@ -24,3 +24,11 @@ Probar con el runner existente: bun test test/SecuritySystem/infrastructure/McpP
 y la prueba SDK/Mongo sintética existente
 test/SecuritySystem/infrastructure/McpHttpBoundary.integration.spec.ts
 (filtro prepares paid purchases), con un replica set local descartable.
+
+Si el mes se cierra después de iniciar la confirmación, o falta una condición
+válida al reanudar, el caso de uso rechaza el registro y no altera el ledger.
+CONFIRMING conserva el comprobante y la identidad; corregir la condición y
+reanudar la misma operación, no crear otro borrador. La autorización se exige
+nuevamente. Si el grant original fue revocado de forma permanente, no se reasigna
+el borrador a una nueva conexión: consultar el registro en ERP antes de intentar
+otra operación, pues una confirmación anterior podría haber sido comprometida.

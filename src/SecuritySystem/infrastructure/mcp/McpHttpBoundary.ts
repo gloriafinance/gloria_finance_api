@@ -1004,9 +1004,14 @@ export class McpHttpBoundary {
       )
         return errorResponse(415, "unsupported_media_type")
       if (isJsonContentType(request.headers.get("content-type"))) {
-        const body = await readJson(request, incomeConfirmBody)
+        const normalized = canonicalRequest(
+          request,
+          new URL(request.url),
+          await readMcpBody(request, OAUTH_BODY_BYTES)
+        )
+        const body = await readJson(normalized, incomeConfirmBody)
         const result = await this.#security.confirmPurchase(
-          request.headers,
+          normalized.headers,
           body.operationId
         )
         return result
