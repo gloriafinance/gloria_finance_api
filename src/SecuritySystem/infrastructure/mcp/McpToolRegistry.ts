@@ -1,0 +1,124 @@
+import {
+  McpServer,
+  type CallToolResult,
+  type AuthInfo,
+} from "@modelcontextprotocol/server"
+import { z } from "zod"
+import type { McpToolRequirement } from "../../applications/mcp/AuthorizeMcpTool"
+import type { McpIdentity } from "../../applications/mcp/ResolveMcpIdentity"
+export type McpToolContext = {
+  signal: AbortSignal
+  progress: (progress: number, total: number) => Promise<void>
+}
+type Authorize = (
+  auth: AuthInfo,
+  requirement: McpToolRequirement
+) => Promise<McpIdentity>
+type AuditTool = (outcome: "success" | "denied" | "unavailable") => void
+export class McpToolDenied extends Error {}
+export class McpToolRegistration {
+  private constructor(
+    readonly name: string,
+    readonly requirement: McpToolRequirement,
+    private readonly install: (
+      server: McpServer,
+      auth: AuthInfo,
+      authorize: Authorize,
+      audit: AuditTool
+    ) => void
+  ) {}
+  static define<T extends z.ZodObject>(definition: {
+    name: string
+    description: string
+    inputSchema: T
+    requirement: McpToolRequirement
+    execute(
+      args: z.output<T>,
+      identity: McpIdentity,
+      context: McpToolContext
+    ): Promise<CallToolResult>
+  }): McpToolRegistration {
+    if (
+      ["churchId", "grantId", "clientId"].some((key) =>
+        Object.hasOwn(definition.inputSchema.shape, key)
+      )
+    )
+      throw new Error("MCP tool arguments cannot select authorization context")
+    const inputSchema = definition.inputSchema.strict()
+    return new McpToolRegistration(
+      definition.name,
+      { ...definition.requirement },
+      (server, auth, authorize, audit) => {
+        server.registerTool(
+          definition.name,
+          { description: definition.description, inputSchema },
+          async (args, context) => {
+            try {
+              const identity = await authorize(auth, definition.requirement)
+              context.mcpReq.signal.throwIfAborted()
+              const progressToken = context.mcpReq._meta?.progressToken
+              const result = await definition.execute(
+                args as z.output<T>,
+                identity,
+                {
+                  signal: context.mcpReq.signal,
+                  progress: async (progress, total) => {
+                    if (progressToken !== undefined)
+                      await context.mcpReq.notify({
+                        method: "notifications/progress",
+                        params: { progressToken, progress, total },
+                      })
+                  },
+                }
+              )
+              audit(result.isError ? "unavailable" : "success")
+              return result
+            } catch (error) {
+              const denied = error instanceof McpToolDenied
+              audit(denied ? "denied" : "unavailable")
+              return {
+                isError: true,
+                content: [
+                  {
+                    type: "text",
+                    text: denied
+                      ? "MCP authorization denied"
+                      : "MCP operation unavailable",
+                  },
+                ],
+              }
+            }
+          }
+        )
+      }
+    )
+  }
+  register(
+    server: McpServer,
+    auth: AuthInfo,
+    authorize: Authorize,
+    audit: AuditTool
+  ) {
+    this.install(server, auth, authorize, audit)
+  }
+}
+export class McpToolRegistry {
+  readonly tools: readonly McpToolRegistration[]
+  constructor(
+    tools: readonly McpToolRegistration[],
+    scopes: readonly string[]
+  ) {
+    if (
+      new Set(tools.map((tool) => tool.name)).size !== tools.length ||
+      tools.some(
+        (tool) =>
+          !(tool instanceof McpToolRegistration) ||
+          !tool.name ||
+          !tool.requirement.permission ||
+          !scopes.includes(tool.requirement.scope)
+      )
+    )
+      throw new Error("Invalid MCP tool registry")
+    this.tools = [...tools]
+  }
+}

@@ -1141,7 +1141,10 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
       churchId: "church-active",
       clientId: clients.hostClient.clientId,
       scopes,
+      expiresAt: expect.any(Number),
+      resource: config.resource,
     })
+    expect(access!.expiresAt).toBeGreaterThan(Date.now() / 1000)
     const rotated = await issued(
       await refresh(clients.hostClient, tokens.refresh_token)
     )

@@ -1,0 +1,650 @@
+import { randomUUID } from "node:crypto"
+import { z } from "zod"
+import {
+  McpServer,
+  OAuthError,
+  OAuthErrorCode,
+  verifyBearerToken,
+  bearerAuthChallengeResponse,
+  validateHostHeader,
+  validateOriginHeader,
+  buildOAuthProtectedResourceMetadata,
+  getOAuthProtectedResourceMetadataUrl,
+  classifyInboundRequest,
+  isJSONRPCRequest,
+  isJsonContentType,
+  type AuthInfo,
+  type OAuthMetadata,
+} from "@modelcontextprotocol/server"
+import { Logger } from "@/Shared/adapter/CustomLogger"
+import {
+  createMcpHttpTransport,
+  MCP_HTTP_PATH,
+} from "@/Shared/infrastructure/mcp/McpHttpTransport"
+import { McpAuthorizationError } from "../../domain/exceptions/McpAuthorizationError"
+import type { McpToolRequirement } from "../../applications/mcp/AuthorizeMcpTool"
+import { McpSecurity } from "../oauth/McpSecurity"
+import { mcpOAuthConfigSchema } from "../oauth/McpOAuthConfig"
+import {
+  MCP_BODY_BYTES,
+  OAUTH_BODY_BYTES,
+  MCP_REQUEST_TIMEOUT_MS,
+  McpHttpInputError,
+  McpRateLimit,
+  readMcpBody,
+  type McpEndpoint,
+} from "./McpHttpLimits"
+import {
+  McpToolDenied,
+  McpToolRegistry,
+  type McpToolRegistration,
+} from "./McpToolRegistry"
+
+const originSchema = z
+  .string()
+  .refine(
+    (value) =>
+      URL.canParse(value) &&
+      new URL(value).protocol === "https:" &&
+      new URL(value).origin === value
+  )
+const boundarySchema = z.strictObject({
+  oauth: mcpOAuthConfigSchema,
+  verifier: z.strictObject({
+    clientId: z.string().min(1),
+    clientSecret: z.string().min(1),
+  }),
+  browserOrigins: z
+    .array(originSchema)
+    .refine((values) => new Set(values).size === values.length),
+})
+export type McpHttpBoundaryConfig = z.infer<typeof boundarySchema>
+const AS_ROOT = "/.well-known/oauth-authorization-server"
+const ALLOWED_METHODS: Record<McpEndpoint, readonly string[]> = {
+  mcp: ["POST", "GET", "DELETE"],
+  authorize: ["GET"],
+  login: ["POST"],
+  consent: ["POST"],
+  token: ["POST"],
+  metadata: ["GET", "HEAD"],
+  blocked: [],
+}
+const MCP_HEADERS = [
+  "authorization",
+  "content-type",
+  "accept",
+  "mcp-protocol-version",
+  "mcp-method",
+  "mcp-name",
+  "mcp-session-id",
+  "last-event-id",
+]
+const OAUTH_HEADERS = ["content-type", "accept"]
+const log = Logger("McpHttpBoundary")
+type VerifiedAccess = NonNullable<
+  Awaited<ReturnType<McpSecurity["verifyAccessToken"]>>
+>
+type Denial = "scope" | "permission"
+
+function errorResponse(
+  status: number,
+  error: string,
+  headers?: Record<string, string>
+): Response {
+  return Response.json({ error }, { status, headers })
+}
+function rateResponse() {
+  return errorResponse(429, "rate_limited", { "Retry-After": "60" })
+}
+function invalidToken() {
+  return new OAuthError(OAuthErrorCode.InvalidToken, "Invalid access token")
+}
+function classifyCalls(request: Request, body: unknown): string[] {
+  const route = classifyInboundRequest({
+    httpMethod: request.method,
+    protocolVersionHeader:
+      request.headers.get("mcp-protocol-version") ?? undefined,
+    mcpMethodHeader: request.headers.get("mcp-method") ?? undefined,
+    mcpNameHeader: request.headers.get("mcp-name") ?? undefined,
+    body,
+  })
+  if (route.kind === "reject") return []
+  const messages =
+    route.kind === "modern"
+      ? route.messageKind === "request" &&
+        route.classification.revision === "2026-07-28"
+        ? [route.message]
+        : []
+      : Array.isArray(body)
+        ? body
+        : [body]
+  return messages.flatMap((message) =>
+    isJSONRPCRequest(message) &&
+    message.method === "tools/call" &&
+    typeof message.params?.name === "string"
+      ? [message.params.name]
+      : []
+  )
+}
+
+function peerAddress(server: unknown, request: Request): string | null {
+  if (
+    !server ||
+    typeof server !== "object" ||
+    !("requestIP" in server) ||
+    typeof server.requestIP !== "function"
+  )
+    return null
+  const info = server.requestIP(request) as { address?: unknown } | null
+  return typeof info?.address === "string" && info.address.length <= 64
+    ? info.address
+    : null
+}
+function setIdleTimeout(server: unknown, request: Request): void {
+  if (
+    server &&
+    typeof server === "object" &&
+    "timeout" in server &&
+    typeof server.timeout === "function"
+  )
+    server.timeout(request, MCP_REQUEST_TIMEOUT_MS / 1000)
+}
+function canonicalRequest(request: Request, url: URL, body?: string): Request {
+  const headers = new Headers(request.headers)
+  for (const name of [...headers.keys()])
+    if (
+      name === "forwarded" ||
+      name.startsWith("x-forwarded-") ||
+      name === "x-real-ip" ||
+      name === "transfer-encoding" ||
+      name === "content-length"
+    )
+      headers.delete(name)
+  return new Request(url.href, {
+    method: request.method,
+    headers,
+    ...(body !== undefined && { body }),
+    signal: AbortSignal.any([
+      request.signal,
+      AbortSignal.timeout(MCP_REQUEST_TIMEOUT_MS),
+    ]),
+  })
+}
+function allowedOrigin(
+  request: Request,
+  permitted: readonly string[]
+): string | null {
+  if (!request.headers.has("origin")) return null
+  const origin = request.headers.get("origin")!
+  if (
+    !validateOriginHeader(
+      origin,
+      permitted.map((value) => new URL(value).hostname)
+    ).ok ||
+    !permitted.includes(origin)
+  )
+    throw new McpHttpInputError(400, "invalid_origin")
+  return origin
+}
+function decorate(response: Response, origin: string | null): Response {
+  const headers = new Headers(response.headers)
+  for (const name of [...headers.keys()])
+    if (name.startsWith("access-control-")) headers.delete(name)
+  headers.set("Cache-Control", "no-store")
+  headers.set("X-Content-Type-Options", "nosniff")
+  headers.set("Referrer-Policy", "no-referrer")
+  headers.set("X-Frame-Options", "DENY")
+  headers.set("Content-Security-Policy", "default-src 'none'")
+  if (origin) {
+    headers.set("Access-Control-Allow-Origin", origin)
+    headers.append("Vary", "Origin")
+    headers.set(
+      "Access-Control-Expose-Headers",
+      "WWW-Authenticate, MCP-Protocol-Version, MCP-Session-Id, Retry-After"
+    )
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  })
+}
+function preflight(
+  request: Request,
+  endpoint: McpEndpoint,
+  origin: string | null
+): Response {
+  const method = request.headers.get("access-control-request-method")
+  const allowed = endpoint === "mcp" ? MCP_HEADERS : OAUTH_HEADERS
+  const wanted = (request.headers.get("access-control-request-headers") ?? "")
+    .split(",")
+    .map((value) => value.trim().toLowerCase())
+    .filter(Boolean)
+  if (
+    !origin ||
+    !method ||
+    !ALLOWED_METHODS[endpoint].includes(method) ||
+    wanted.some((value) => !allowed.includes(value))
+  )
+    return decorate(errorResponse(403, "invalid_origin"), null)
+  // The outer decorator sets the origin; attach the preflight fields after it.
+  const response = decorate(new Response(null, { status: 204 }), origin)
+  response.headers.set(
+    "Access-Control-Allow-Methods",
+    ALLOWED_METHODS[endpoint].join(", ")
+  )
+  response.headers.set("Access-Control-Allow-Headers", allowed.join(", "))
+  response.headers.append(
+    "Vary",
+    "Access-Control-Request-Method, Access-Control-Request-Headers"
+  )
+  return response
+}
+
+/** Internal beforeFetch handler. No production bootstrap or business tools. */
+export class McpHttpBoundary {
+  #closed = false
+  #rate = new McpRateLimit()
+  #transport: ReturnType<typeof createMcpHttpTransport>
+  #authorized = new WeakMap<AuthInfo, ReadonlySet<string>>()
+  #resource: URL
+  #issuer: URL
+  #metadataUrl: string
+  #origins: string[]
+  #prm: ReturnType<typeof buildOAuthProtectedResourceMetadata>
+  private constructor(
+    private readonly config: McpHttpBoundaryConfig,
+    private readonly security: McpSecurity,
+    private readonly registry: McpToolRegistry,
+    private readonly metadata: OAuthMetadata
+  ) {
+    this.#resource = new URL(config.oauth.resource)
+    this.#issuer = new URL(config.oauth.issuer)
+    this.#origins = [
+      ...new Set([this.#resource.origin, ...config.browserOrigins]),
+    ]
+    this.#metadataUrl = getOAuthProtectedResourceMetadataUrl(this.#resource)
+    this.#prm = buildOAuthProtectedResourceMetadata({
+      oauthMetadata: metadata,
+      resourceServerUrl: this.#resource,
+      scopesSupported: config.oauth.scopes,
+      resourceName: "Gloria Finance MCP",
+    })
+    this.#transport = createMcpHttpTransport(({ authInfo }) => {
+      const allowed = authInfo && this.#authorized.get(authInfo)
+      if (!authInfo || !allowed) throw new Error("MCP authentication missing")
+      const server = new McpServer(
+        { name: "gloria-finance", version: "1.0.0" },
+        { capabilities: { tools: {} } }
+      )
+      for (const tool of registry.tools)
+        if (allowed.has(tool.name))
+          tool.register(
+            server,
+            authInfo,
+            (auth, requirement) => this.reauthorize(auth, requirement),
+            (outcome) => log.info("MCP tool", { outcome })
+          )
+      return server
+    }, MCP_BODY_BYTES)
+  }
+  static async open(
+    input: McpHttpBoundaryConfig,
+    tools: readonly McpToolRegistration[]
+  ): Promise<McpHttpBoundary> {
+    const parsed = boundarySchema.safeParse(input)
+    if (!parsed.success) throw new Error("Invalid MCP boundary config")
+    const config = parsed.data,
+      resource = new URL(config.oauth.resource),
+      issuer = new URL(config.oauth.issuer)
+    if (
+      resource.pathname !== MCP_HTTP_PATH ||
+      issuer.origin !== resource.origin ||
+      issuer.pathname === MCP_HTTP_PATH ||
+      issuer.pathname.startsWith(MCP_HTTP_PATH + "/") ||
+      issuer.pathname.startsWith("/.well-known") ||
+      new URL(config.oauth.loginPage).origin !== issuer.origin ||
+      new URL(config.oauth.consentPage).origin !== issuer.origin
+    )
+      throw new Error("Invalid MCP boundary origin/path policy")
+    const registry = new McpToolRegistry(tools, config.oauth.scopes)
+    const security = await McpSecurity.open(config.oauth)
+    try {
+      const raw = await security.metadata()
+      if (
+        raw.issuer !== config.oauth.issuer ||
+        raw.authorization_endpoint !==
+          config.oauth.issuer + "/oauth2/authorize" ||
+        raw.token_endpoint !== config.oauth.issuer + "/oauth2/token" ||
+        !raw.scopes_supported ||
+        raw.scopes_supported.length !== config.oauth.scopes.length ||
+        !config.oauth.scopes.every((scope) =>
+          raw.scopes_supported!.includes(scope)
+        ) ||
+        !raw.grant_types_supported?.includes("authorization_code") ||
+        !raw.grant_types_supported.includes("refresh_token") ||
+        !raw.code_challenge_methods_supported?.includes("S256")
+      )
+        throw new Error("Invalid MCP OAuth metadata")
+      const metadata: OAuthMetadata = {
+        issuer: raw.issuer,
+        authorization_endpoint: raw.authorization_endpoint,
+        token_endpoint: raw.token_endpoint,
+        scopes_supported: config.oauth.scopes,
+        response_types_supported: ["code"],
+        response_modes_supported: ["query"],
+        grant_types_supported: ["authorization_code", "refresh_token"],
+        token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
+        code_challenge_methods_supported: ["S256"],
+        authorization_response_iss_parameter_supported: true,
+        client_id_metadata_document_supported: false,
+      }
+      // Fail startup for a misconfigured server verifier; the random probe cannot be a real access token.
+      if (
+        (await security.verifyAccessToken(randomUUID(), config.verifier)) !==
+        null
+      )
+        throw new Error("Invalid MCP verifier probe")
+      return new McpHttpBoundary(config, security, registry, metadata)
+    } catch {
+      await security.close()
+      throw new Error("MCP boundary initialization unavailable")
+    }
+  }
+  private endpoint(path: string): McpEndpoint | undefined {
+    if (path === MCP_HTTP_PATH) return "mcp"
+    if (
+      path === new URL(this.#metadataUrl).pathname ||
+      path === AS_ROOT ||
+      path === AS_ROOT + this.#issuer.pathname
+    )
+      return "metadata"
+    if (path === this.#issuer.pathname + "/oauth2/authorize") return "authorize"
+    if (path === this.#issuer.pathname + "/gloria/login") return "login"
+    if (path === this.#issuer.pathname + "/oauth2/consent") return "consent"
+    if (path === this.#issuer.pathname + "/oauth2/token") return "token"
+    if (
+      path === this.#issuer.pathname ||
+      path.startsWith(this.#issuer.pathname + "/")
+    )
+      return "blocked"
+  }
+  private challenge(error: OAuthError, scope?: string) {
+    return bearerAuthChallengeResponse(error, {
+      resourceMetadataUrl: this.#metadataUrl,
+      ...(scope && { requiredScopes: [scope] }),
+    })
+  }
+  private async reauthorize(auth: AuthInfo, requirement: McpToolRequirement) {
+    const token = await this.security.verifyAccessToken(
+      auth.token,
+      this.config.verifier
+    )
+    if (!token || token.clientId !== auth.clientId) throw new McpToolDenied()
+    try {
+      const identity = await this.security.authorizeTool(token, requirement)
+      if (token.expiresAt <= Date.now() / 1000) throw new McpToolDenied()
+      return identity
+    } catch (error) {
+      if (error instanceof McpAuthorizationError) throw new McpToolDenied()
+      throw error
+    }
+  }
+  private async serveMcp(
+    request: Request,
+    parsedBody: unknown
+  ): Promise<Response> {
+    const header = request.headers.get("authorization")
+    if (
+      !header ||
+      header.length > 4096 ||
+      !/^Bearer [A-Za-z0-9._~+\/-]+=*$/i.test(header)
+    )
+      return this.challenge(invalidToken())
+    let verified: VerifiedAccess | undefined
+    let auth: AuthInfo
+    try {
+      auth = await verifyBearerToken(header, {
+        expectedResource: this.#resource,
+        resourceMetadataUrl: this.#metadataUrl,
+        verifier: {
+          verifyAccessToken: async (token) => {
+            const value = await this.security.verifyAccessToken(
+              token,
+              this.config.verifier
+            )
+            if (!value) throw invalidToken()
+            verified = value
+            return {
+              token,
+              clientId: value.clientId,
+              scopes: [...value.scopes],
+              expiresAt: value.expiresAt,
+              resource: new URL(value.resource),
+            }
+          },
+        },
+      })
+    } catch (error) {
+      if (
+        error instanceof OAuthError &&
+        error.code === OAuthErrorCode.InvalidToken
+      )
+        return this.challenge(invalidToken())
+      return errorResponse(503, "temporarily_unavailable")
+    }
+    if (!verified) return this.challenge(invalidToken())
+    if (!this.#rate.take("mcp", "grant", verified.grantId))
+      return rateResponse()
+    const allowed = new Set<string>(),
+      denied = new Map<string, Denial>()
+    for (const tool of this.registry.tools) {
+      if (!verified.scopes.includes(tool.requirement.scope)) {
+        denied.set(tool.name, "scope")
+        continue
+      }
+      try {
+        await this.security.authorizeTool(verified, tool.requirement)
+        allowed.add(tool.name)
+      } catch (error) {
+        if (!(error instanceof McpAuthorizationError))
+          return errorResponse(503, "temporarily_unavailable")
+        if (error.name === "MCP_PERMISSION_DENIED")
+          denied.set(tool.name, "permission")
+        else if (error.name === "MCP_SCOPE_NOT_GRANTED")
+          denied.set(tool.name, "scope")
+        else return this.challenge(invalidToken())
+      }
+    }
+    for (const name of classifyCalls(request, parsedBody)) {
+      const denial = denied.get(name)
+      if (denial === "scope")
+        return this.challenge(
+          new OAuthError(
+            OAuthErrorCode.InsufficientScope,
+            "Insufficient scope"
+          ),
+          this.registry.tools.find((tool) => tool.name === name)!.requirement
+            .scope
+        )
+      if (denial === "permission") return errorResponse(403, "access_denied")
+    }
+    if (verified.expiresAt <= Date.now() / 1000)
+      return this.challenge(invalidToken())
+    this.#authorized.set(auth, allowed)
+    return this.#transport.fetch(
+      request,
+      async () => errorResponse(404, "not_found"),
+      { authInfo: auth, parsedBody }
+    )
+  }
+  private async dispatch(
+    request: Request,
+    endpoint: McpEndpoint
+  ): Promise<Response> {
+    if (endpoint === "blocked") return errorResponse(404, "not_found")
+    if (endpoint === "metadata") {
+      const data =
+        new URL(request.url).pathname === new URL(this.#metadataUrl).pathname
+          ? this.#prm
+          : this.metadata
+      return request.method === "HEAD"
+        ? new Response(null, {
+            headers: { "Content-Type": "application/json" },
+          })
+        : Response.json(data)
+    }
+    let body: string | undefined, parsedBody: unknown
+    if (request.method === "POST") {
+      const contentType = request.headers.get("content-type")
+      if (
+        endpoint === "token"
+          ? contentType?.split(";")[0]?.trim().toLowerCase() !==
+            "application/x-www-form-urlencoded"
+          : !isJsonContentType(contentType)
+      )
+        throw new McpHttpInputError(415, "unsupported_media_type")
+      if (
+        request.headers.has("content-encoding") &&
+        request.headers.get("content-encoding") !== "identity"
+      )
+        throw new McpHttpInputError(415, "unsupported_media_type")
+      body = await readMcpBody(
+        request,
+        endpoint === "mcp" ? MCP_BODY_BYTES : OAUTH_BODY_BYTES
+      )
+      if (endpoint === "mcp") {
+        try {
+          parsedBody = JSON.parse(body)
+        } catch {
+          throw new McpHttpInputError(400, "invalid_request")
+        }
+      }
+    }
+    const normalized = canonicalRequest(request, new URL(request.url), body)
+    if (endpoint === "mcp") return this.serveMcp(normalized, parsedBody)
+    return this.security.handle(normalized)
+  }
+  async fetch(
+    request: Request,
+    server: unknown,
+    next: () => Promise<Response>
+  ): Promise<Response> {
+    const url = new URL(request.url),
+      endpoint = this.endpoint(url.pathname)
+    if (!endpoint) return next()
+    const start = Date.now()
+    let origin: string | null = null,
+      response: Response
+    try {
+      const peer = peerAddress(server, request)
+      setIdleTimeout(server, request)
+      const host = request.headers.get("host")
+      if (
+        !validateHostHeader(host, [this.#resource.hostname]).ok ||
+        host !== this.#resource.host ||
+        url.host !== this.#resource.host ||
+        url.username ||
+        url.password ||
+        url.hash
+      )
+        response = errorResponse(400, "invalid_host")
+      else if (
+        url.protocol !== "https:" &&
+        !(
+          url.protocol === "http:" &&
+          (peer === "127.0.0.1" ||
+            peer === "::1" ||
+            peer === "::ffff:127.0.0.1") &&
+          request.headers.get("x-forwarded-proto") === "https"
+        )
+      )
+        response = errorResponse(400, "https_required")
+      else if (this.#closed)
+        response = errorResponse(503, "temporarily_unavailable")
+      else if (
+        !this.#rate.take(endpoint, "global") ||
+        !this.#rate.take(endpoint, "peer", peer ?? "unknown")
+      )
+        response = rateResponse()
+      else if (
+        request.url.length > 8192 ||
+        [...request.headers].reduce(
+          (sum, [key, value]) => sum + key.length + value.length,
+          0
+        ) > 16384
+      )
+        response = errorResponse(413, "payload_too_large")
+      else {
+        const ui = endpoint === "login" || endpoint === "consent"
+        try {
+          origin = allowedOrigin(
+            request,
+            ui ? [this.#issuer.origin] : this.#origins
+          )
+        } catch {
+          return this.finish(
+            endpoint,
+            errorResponse(403, "invalid_origin"),
+            null,
+            start
+          )
+        }
+        if (request.method === "OPTIONS") {
+          const result = preflight(request, endpoint, origin)
+          log.info("MCP request", {
+            endpoint,
+            status: result.status,
+            durationMs: Date.now() - start,
+          })
+          return result
+        }
+        if (endpoint === "blocked") response = errorResponse(404, "not_found")
+        else if (!ALLOWED_METHODS[endpoint].includes(request.method))
+          response = errorResponse(405, "method_not_allowed", {
+            Allow: ALLOWED_METHODS[endpoint].join(", "),
+          })
+        else if (ui && origin !== this.#issuer.origin)
+          response = errorResponse(403, "invalid_origin")
+        else if (endpoint === "token" && request.headers.has("cookie"))
+          response = errorResponse(400, "invalid_request")
+        else if (endpoint !== "authorize" && url.search)
+          response = errorResponse(400, "invalid_request")
+        else {
+          url.protocol = "https:"
+          const canonical = new Request(url.href, request)
+          response = await this.dispatch(canonical, endpoint)
+        }
+      }
+    } catch (error) {
+      response =
+        error instanceof McpHttpInputError
+          ? errorResponse(error.status, error.code)
+          : errorResponse(503, "temporarily_unavailable")
+    }
+    return this.finish(endpoint, response, origin, start)
+  }
+  private finish(
+    endpoint: McpEndpoint,
+    response: Response,
+    origin: string | null,
+    start: number
+  ): Response {
+    log.info("MCP request", {
+      endpoint,
+      status: response.status,
+      durationMs: Date.now() - start,
+    })
+    return decorate(response, origin)
+  }
+  async close(): Promise<void> {
+    if (this.#closed) return
+    this.#closed = true
+    this.#rate.close()
+    try {
+      await this.#transport.close()
+    } finally {
+      await this.security.close()
+    }
+  }
+}

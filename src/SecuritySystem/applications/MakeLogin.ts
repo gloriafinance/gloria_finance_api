@@ -23,12 +23,12 @@ export class MakeLogin {
     })
 
     if (!user) {
-      this.logger.error(`User with email ${emailUser} not found`)
+      this.logger.error("Password login rejected: user not found")
       throw new UserNotFound(emailUser)
     }
 
     if (!user.isActive) {
-      this.logger.error(`User with email ${emailUser} is disabled`)
+      this.logger.error("Password login rejected: user disabled")
       throw new UserDisabled(emailUser)
     }
 
@@ -38,7 +38,7 @@ export class MakeLogin {
       !recordId ||
       !(await this.passwordAdapter.check(passUser, passwordHash))
     ) {
-      this.logger.error(`Invalid password for user with email ${emailUser}`)
+      this.logger.error("Password login rejected: invalid password")
       throw new InvalidPassword()
     }
 
