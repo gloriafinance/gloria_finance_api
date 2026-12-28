@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { APIError } from "better-auth/api"
+import { verifyOAuthQueryParams } from "@better-auth/oauth-provider"
 import type { McpAuthorizationRequest } from "../../domain/McpAuthorizationAttempt"
 
 export const ATTEMPT_PARAMETER = "gloria_attempt"
@@ -90,6 +91,59 @@ export function attemptId(params: URLSearchParams): string {
   return required(params, ATTEMPT_PARAMETER)
 }
 
+// SDK 1.7.32 signs the exact interaction parameters, including repeated
+// ba_param entries enumerating the signed keys. This is not the initial
+// client authorization query and no other query parameters are accepted.
+const interactionFields = new Set([
+  ...initialFields,
+  ATTEMPT_PARAMETER,
+  "exp",
+  "sig",
+  "ba_iat",
+  "ba_pl",
+  "ba_param",
+])
+
+export async function signedAuthorization(
+  query: string,
+  secret: string,
+  resource: string
+): Promise<{
+  id: string
+  request: McpAuthorizationRequest
+  sessionMarker: string | null
+}> {
+  const params = new URLSearchParams(query)
+  if (
+    !query ||
+    query.trim() !== query ||
+    query.startsWith("?") ||
+    [...params.keys()].some(
+      (key) =>
+        !interactionFields.has(key) ||
+        (key !== "ba_param" && params.getAll(key).length !== 1) ||
+        !params.get(key)
+    ) ||
+    !/^\d+$/.test(required(params, "exp")) ||
+    !/^\d+$/.test(required(params, "ba_iat"))
+  )
+    throw oauthError("invalid_grant")
+  const names = params.getAll("ba_param")
+  const signedKeys = new Set([...params.keys()].filter((key) => key !== "sig"))
+  if (
+    names.length !== signedKeys.size ||
+    new Set(names).size !== names.length ||
+    names.some((name) => !signedKeys.has(name)) ||
+    !(await verifyOAuthQueryParams(query, secret))
+  )
+    throw oauthError("invalid_grant")
+  return {
+    id: attemptId(params),
+    request: authorizationRequest(params, resource),
+    sessionMarker: params.get("ba_pl"),
+  }
+}
+
 export const operatorLoginBody = z.strictObject({
   email: z.email(),
   password: z.string().min(1),
@@ -99,7 +153,7 @@ export const loginBody = operatorLoginBody.extend({
 })
 export const consentBody = z.strictObject({
   accept: z.boolean(),
-  scope: z.string().min(1).optional(),
+  scope: z.string().min(1),
   oauth_query: z.string().min(1),
 })
 

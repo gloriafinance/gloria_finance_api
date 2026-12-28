@@ -86,6 +86,13 @@ suite("MCP grant persistence on an isolated MongoDB replica set", () => {
     )
     const grant = McpGrant.create(binding, scopes)
     await repo.provision(grant)
+    await repo.initializeIndexes()
+    expect(await collection.listIndexes().toArray()).toContainEqual(
+      expect.objectContaining({
+        name: "idx_mcp_grant_owner_active_cursor",
+        key: { userId: 1, status: 1, grantId: 1 },
+      })
+    )
     await expect(
       collection.insertOne({ ...grant.toPrimitives(), clientId: "other" })
     ).rejects.toMatchObject({ code: 11000 })
@@ -125,6 +132,7 @@ suite("MCP grant persistence on an isolated MongoDB replica set", () => {
     const user = User.fromPrimitives({
       userId: binding.userId,
       churchId: binding.churchId,
+      name: "Synthetic actor",
       isActive: true,
       isSuperUser: false,
     })
@@ -143,6 +151,7 @@ suite("MCP grant persistence on an isolated MongoDB replica set", () => {
     expect(await identity.execute(binding.userId)).toEqual({
       userId: binding.userId,
       churchId: binding.churchId,
+      name: "Synthetic actor",
     })
     await db
       .collection(User.collectionName())

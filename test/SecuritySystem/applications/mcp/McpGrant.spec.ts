@@ -19,6 +19,11 @@ import { Permission } from "@/SecuritySystem/domain/Permission"
 import { UserAssignment } from "@/SecuritySystem/domain/UserAssignment"
 import type { IPermissionRepository } from "@/SecuritySystem/domain/interfaces/rbac"
 import type { ICacheService } from "@/Shared/domain"
+import {
+  MCP_READ_SCOPES,
+  MCP_READ_TOOL_POLICIES,
+} from "@/SecuritySystem/infrastructure/mcp/McpReadToolPolicy"
+import roles from "@/fixtures/rbacRoles.json"
 
 const binding = {
   userId: "user-1",
@@ -27,7 +32,7 @@ const binding = {
 }
 const scope = "context:read"
 const otherScope = "other:read"
-const requirement = { scope, permission: "context:read" }
+const requirement = { scope, permissionsAnyOf: ["context:read"] as const }
 
 class MemoryGrants implements IMcpGrantRepository {
   readonly records = new Map<string, McpGrantPrimitives>()
@@ -74,6 +79,7 @@ function fixture() {
   let user: User | undefined = User.fromPrimitives({
     userId: binding.userId,
     churchId: binding.churchId,
+    name: "Synthetic actor",
     isActive: true,
     isSuperUser: true,
   })
@@ -98,7 +104,7 @@ function fixture() {
   const identity = new ResolveMcpIdentity(users, churches)
   const rbac = {
     resolveAuthorizationFresh: mock(async () => ({
-      permissions: [requirement.permission],
+      permissions: [requirement.permissionsAnyOf[0]],
       roles: ["role"],
     })),
   }
@@ -162,6 +168,8 @@ describe("MCP grant and trusted authorization", () => {
     expect(await f.authorize.execute(active, requirement)).toEqual({
       userId: binding.userId,
       churchId: binding.churchId,
+      grantId: active.grantId,
+      clientId: active.clientId,
     })
     expect(f.users.one).toHaveBeenCalledWith({ userId: binding.userId })
     expect(f.churches.one).toHaveBeenCalledWith({ churchId: binding.churchId })
@@ -172,6 +180,29 @@ describe("MCP grant and trusted authorization", () => {
     await expect(
       f.activate.execute({ ...active, consentedScopes: [scope, otherScope] })
     ).rejects.toMatchObject({ name: "MCP_GRANT_INVALID_STATE" })
+  })
+
+  it("admits first-party confirmation from the exact persisted binding and current actor, without a token", async () => {
+    const f = fixture()
+    const active = await f.createActive()
+    const reference = {
+      userId: active.userId,
+      churchId: active.churchId,
+      clientId: active.clientId,
+      grantId: active.grantId,
+    }
+    f.users.one.mockClear()
+    const actor = await f.identity.execute(reference.userId)
+    expect(actor.name).toBe("Synthetic actor")
+    await expect(f.authorize.authorizeHuman(actor, reference, requirement)).resolves.toBeUndefined()
+    expect(f.users.one).toHaveBeenCalledTimes(1)
+    await expect(f.authorize.authorizeHuman(actor, reference, { ...requirement, scope: otherScope })).rejects.toMatchObject({
+      name: "MCP_SCOPE_NOT_GRANTED",
+    })
+    await f.revoke.execute(reference)
+    await expect(f.authorize.authorizeHuman(actor, reference, requirement)).rejects.toMatchObject({
+      name: "MCP_INVALID_GRANT",
+    })
   })
 
   it("rejects pending, unknown and revoked references; reconnection never revives the old ID", async () => {
@@ -204,6 +235,8 @@ describe("MCP grant and trusted authorization", () => {
     await expect(f.authorize.execute(fresh, requirement)).resolves.toEqual({
       userId: binding.userId,
       churchId: binding.churchId,
+      grantId: fresh.grantId,
+      clientId: fresh.clientId,
     })
   })
 
@@ -383,11 +416,98 @@ describe("MCP grant and trusted authorization", () => {
     ).rejects.toMatchObject({ name: "MCP_PERMISSION_DENIED" })
     f.rbac.resolveAuthorizationFresh.mockImplementationOnce(async () => {
       await f.revoke.execute(active)
-      return { permissions: [requirement.permission], roles: ["role"] }
+      return { permissions: [requirement.permissionsAnyOf[0]], roles: ["role"] }
     })
     await expect(
       f.authorize.execute(active, requirement)
     ).rejects.toMatchObject({ name: "MCP_INVALID_GRANT" })
+  })
+
+  it("requires consented granular scopes AND exact OR permissions, using one fresh lookup per catalog", async () => {
+    const f = fixture()
+    const grant = McpGrant.create(binding, [...MCP_READ_SCOPES])
+    await f.grants.provision(grant)
+    const active = await f.activate.execute({
+      ...grant.toPrimitives(),
+      consentedScopes: [...MCP_READ_SCOPES],
+    })
+    const policies = Object.values(MCP_READ_TOOL_POLICIES)
+    const expectedByRole: Record<string, string[]> = {
+      ADMIN: ["allowed", "allowed", "allowed", "allowed", "allowed", "allowed"],
+      PASTOR: [
+        "allowed",
+        "allowed",
+        "allowed",
+        "allowed",
+        "allowed",
+        "allowed",
+      ],
+      TREASURER: [
+        "allowed",
+        "allowed",
+        "allowed",
+        "allowed",
+        "permission",
+        "allowed",
+      ],
+      CONTADOR: [
+        "allowed",
+        "permission",
+        "allowed",
+        "allowed",
+        "permission",
+        "allowed",
+      ],
+      MEMBER: [
+        "permission",
+        "permission",
+        "permission",
+        "permission",
+        "allowed",
+        "permission",
+      ],
+    }
+    const reads = mock(f.grants.one.bind(f.grants))
+    f.grants.one = reads
+    for (const role of roles) {
+      f.rbac.resolveAuthorizationFresh.mockClear()
+      reads.mockClear()
+      f.rbac.resolveAuthorizationFresh.mockResolvedValueOnce({
+        permissions: role.permissions,
+        roles: [role.roleId],
+      })
+      expect(await f.authorize.catalog(active, policies)).toEqual(
+        expectedByRole[role.roleId]
+      )
+      expect(f.rbac.resolveAuthorizationFresh).toHaveBeenCalledTimes(1)
+      expect(reads).toHaveBeenCalledTimes(2)
+    }
+    const incomplete = {
+      ...active,
+      scopes: [MCP_READ_TOOL_POLICIES.churchContext.scope],
+    }
+    f.rbac.resolveAuthorizationFresh.mockResolvedValueOnce({
+      permissions: ["church:search", "schedule:read"],
+      roles: ["synthetic"],
+    })
+    expect(await f.authorize.catalog(incomplete, policies)).toEqual([
+      "allowed",
+      "scope",
+      "scope",
+      "scope",
+      "scope",
+      "scope",
+    ])
+    await expect(
+      f.authorize.execute(incomplete, MCP_READ_TOOL_POLICIES.agenda)
+    ).rejects.toMatchObject({ name: "MCP_SCOPE_NOT_GRANTED" })
+    f.rbac.resolveAuthorizationFresh.mockResolvedValueOnce({
+      permissions: ["schedule:*", "financial_configuration:*"],
+      roles: ["synthetic"],
+    })
+    await expect(
+      f.authorize.execute(active, MCP_READ_TOOL_POLICIES.agenda)
+    ).rejects.toMatchObject({ name: "MCP_PERMISSION_DENIED" })
   })
 
   it("fresh RBAC uses the real calculation despite previous REST cache, without replacing it", async () => {
@@ -442,12 +562,14 @@ describe("MCP grant and trusted authorization", () => {
     expect(
       (await service.resolveAuthorization(binding.churchId, binding.userId))
         .permissions
-    ).toEqual([requirement.permission])
+    ).toEqual([requirement.permissionsAnyOf[0]])
     expect(cache.get).toHaveBeenCalledTimes(1)
     expect(cache.set).toHaveBeenCalledTimes(1)
     expect(await authorize.execute(active, requirement)).toEqual({
       userId: binding.userId,
       churchId: binding.churchId,
+      grantId: active.grantId,
+      clientId: active.clientId,
     })
     permissionIds = []
     await expect(authorize.execute(active, requirement)).rejects.toMatchObject({
@@ -459,6 +581,6 @@ describe("MCP grant and trusted authorization", () => {
     expect(
       (await service.resolveAuthorization(binding.churchId, binding.userId))
         .permissions
-    ).toEqual([requirement.permission])
+    ).toEqual([requirement.permissionsAnyOf[0]])
   })
 })

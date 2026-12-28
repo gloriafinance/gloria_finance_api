@@ -2,10 +2,14 @@ import {
   McpServer,
   type CallToolResult,
   type AuthInfo,
+  type ToolAnnotations,
 } from "@modelcontextprotocol/server"
 import { z } from "zod"
-import type { McpToolRequirement } from "../../applications/mcp/AuthorizeMcpTool"
-import type { McpIdentity } from "../../applications/mcp/ResolveMcpIdentity"
+import {
+  defineMcpToolRequirement,
+  type McpToolRequirement,
+} from "../../applications/mcp/AuthorizeMcpTool"
+import type { McpGrantReference } from "../../domain/McpGrant"
 export type McpToolContext = {
   signal: AbortSignal
   progress: (progress: number, total: number) => Promise<void>
@@ -13,7 +17,10 @@ export type McpToolContext = {
 type Authorize = (
   auth: AuthInfo,
   requirement: McpToolRequirement
-) => Promise<McpIdentity>
+) => Promise<McpGrantReference>
+type RunAuthorizedTool = (
+  work: () => Promise<CallToolResult>
+) => Promise<CallToolResult>
 type AuditTool = (outcome: "success" | "denied" | "unavailable") => void
 export class McpToolDenied extends Error {}
 export class McpToolRegistration {
@@ -24,6 +31,7 @@ export class McpToolRegistration {
       server: McpServer,
       auth: AuthInfo,
       authorize: Authorize,
+      runAuthorizedTool: RunAuthorizedTool,
       audit: AuditTool
     ) => void
   ) {
@@ -33,44 +41,52 @@ export class McpToolRegistration {
     name: string
     description: string
     inputSchema: T
+    outputSchema?: z.ZodObject
+    annotations?: ToolAnnotations
     requirement: McpToolRequirement
     execute(
       args: z.output<T>,
-      identity: McpIdentity,
+      identity: McpGrantReference,
       context: McpToolContext
     ): Promise<CallToolResult>
   }): McpToolRegistration {
     if (
-      ["churchId", "grantId", "clientId"].some((key) =>
+      ["churchId", "userId", "grantId", "clientId"].some((key) =>
         Object.hasOwn(definition.inputSchema.shape, key)
       )
     )
       throw new Error("MCP tool arguments cannot select authorization context")
     const inputSchema = definition.inputSchema.strict()
-    const requirement = Object.freeze({ ...definition.requirement })
-    const { name, description, execute } = definition
+    const requirement = defineMcpToolRequirement(definition.requirement)
+    const { name, description, execute, outputSchema } = definition
+    const annotations =
+      definition.annotations && Object.freeze({ ...definition.annotations })
     return new McpToolRegistration(
       name,
       requirement,
-      (server, auth, authorize, audit) => {
+      (server, auth, authorize, runAuthorizedTool, audit) => {
         server.registerTool(
           name,
-          { description, inputSchema },
+          { description, inputSchema, outputSchema, annotations },
           async (args, context) => {
             try {
               const identity = await authorize(auth, requirement)
               context.mcpReq.signal.throwIfAborted()
               const progressToken = context.mcpReq._meta?.progressToken
-              const result = await execute(args as z.output<T>, identity, {
-                signal: context.mcpReq.signal,
-                progress: async (progress, total) => {
-                  if (progressToken !== undefined)
-                    await context.mcpReq.notify({
-                      method: "notifications/progress",
-                      params: { progressToken, progress, total },
-                    })
-                },
+              const result = await runAuthorizedTool(() => {
+                context.mcpReq.signal.throwIfAborted()
+                return execute(args as z.output<T>, identity, {
+                  signal: context.mcpReq.signal,
+                  progress: async (progress, total) => {
+                    if (progressToken !== undefined)
+                      await context.mcpReq.notify({
+                        method: "notifications/progress",
+                        params: { progressToken, progress, total },
+                      })
+                  },
+                })
               })
+              context.mcpReq.signal.throwIfAborted()
               audit(result.isError ? "unavailable" : "success")
               return result
             } catch (error) {
@@ -97,9 +113,10 @@ export class McpToolRegistration {
     server: McpServer,
     auth: AuthInfo,
     authorize: Authorize,
+    runAuthorizedTool: RunAuthorizedTool,
     audit: AuditTool
   ) {
-    this.install(server, auth, authorize, audit)
+    this.install(server, auth, authorize, runAuthorizedTool, audit)
   }
 }
 export class McpToolRegistry {
@@ -114,7 +131,6 @@ export class McpToolRegistry {
         (tool) =>
           !(tool instanceof McpToolRegistration) ||
           !tool.name ||
-          !tool.requirement.permission ||
           !scopes.includes(tool.requirement.scope)
       )
     )

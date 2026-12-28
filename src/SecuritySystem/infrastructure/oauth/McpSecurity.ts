@@ -1,3 +1,10 @@
+import { FindChurchById } from "@/Church/applications/church/FindChurchById"
+import { ManageMcpIncomeOperation } from "@/Financial/applications/financeRecord/ManageMcpIncomeOperation"
+import { createCreateFinancialRecord } from "@/Financial/infrastructure/factories/FinancialRecordUseCaseFactory"
+import { AvailabilityAccountMongoRepository } from "@/FinanceConfig/infrastructure/presistence/AvailabilityAccountMongoRepository"
+import { FinancialConceptMongoRepository } from "@/FinanceConfig/infrastructure/presistence/FinancialConceptMongoRepository"
+import { McpIncomeOperationMongoRepository } from "@/Financial/infrastructure/persistence/McpIncomeOperationMongoRepository"
+import { MCP_INCOME_TOOL_POLICY } from "../mcp/McpIncomeToolPolicy"
 import { ChurchMongoRepository } from "@/Church/infrastructure/persistence/ChurchMongoRepository"
 import { CacheProviderService } from "@/Shared/infrastructure/services/CacheProvider.service"
 import { MakeLogin } from "../../applications/MakeLogin"
@@ -10,6 +17,7 @@ import {
   type McpToolRequirement,
   type VerifiedMcpToken,
 } from "../../applications/mcp/AuthorizeMcpTool"
+import { ListMcpConnections } from "../../applications/mcp/ListMcpConnections"
 import { McpAuthorizationLifecycle } from "../../applications/mcp/McpAuthorizationLifecycle"
 import { ResolveMcpIdentity } from "../../applications/mcp/ResolveMcpIdentity"
 import { AuthorizationService } from "../../applications/rbac/AuthorizationService"
@@ -30,33 +38,41 @@ export class McpSecurity {
   #policy: McpMongoPolicy
   #provider: McpOAuthProvider
   #toolAuthorization: AuthorizeMcpTool
+  #income: ManageMcpIncomeOperation | null
   private constructor(
     policy: McpMongoPolicy,
     provider: McpOAuthProvider,
-    toolAuthorization: AuthorizeMcpTool
+    toolAuthorization: AuthorizeMcpTool,
+    income: ManageMcpIncomeOperation | null
   ) {
     this.#policy = policy
     this.#provider = provider
     this.#toolAuthorization = toolAuthorization
+    this.#income = income
   }
 
   static async open(config: McpOAuthConfig): Promise<McpSecurity> {
     const policy = await McpMongoPolicy.open()
     const users = UserMongoRepository.getInstance()
-    const identity = new ResolveMcpIdentity(
-      users,
-      ChurchMongoRepository.getInstance()
-    )
+    const churches = ChurchMongoRepository.getInstance()
+    const grants = McpGrantMongoRepository.getInstance()
+    const attempts = McpAuthorizationAttemptMongoRepository.getInstance()
+    // Preview must not trigger Criteria's lazy DDL after a cold start with
+    // previously persisted attempts. Use the existing repository indexes.
+    await users.initializeIndexes()
+    await churches.initializeIndexes()
+    await grants.initializeIndexes()
+    await attempts.initializeIndexes()
+    if (config.scopes.includes(MCP_INCOME_TOOL_POLICY.scope)) {
+      await McpIncomeOperationMongoRepository.getInstance().initializeIndexes()
+    }
+    await policy.assertCurrent()
+    const identity = new ResolveMcpIdentity(users, churches)
     const authentication = new AuthenticateMcpUser(
       new MakeLogin(users, new PasswordAdapter()),
       identity
     )
-    const grants = McpGrantMongoRepository.getInstance()
-    const lifecycle = new McpAuthorizationLifecycle(
-      McpAuthorizationAttemptMongoRepository.getInstance(),
-      grants,
-      identity
-    )
+    const lifecycle = new McpAuthorizationLifecycle(attempts, grants, identity)
     const authorization = new AuthorizationService(
       UserAssignmentMongoRepository.getInstance(),
       RolePermissionMongoRepository.getInstance(),
@@ -65,15 +81,37 @@ export class McpSecurity {
     )
     const provider = await McpOAuthProvider.open(
       config,
-      { authentication, identity, lifecycle },
+      {
+        authentication,
+        identity,
+        lifecycle,
+        findChurch: new FindChurchById(churches),
+        listConnections: new ListMcpConnections(grants, identity),
+      },
       policy.topology
     )
     try {
       await policy.assertCurrent()
+      const toolAuthorization = new AuthorizeMcpTool(
+        grants,
+        identity,
+        authorization
+      )
       return new McpSecurity(
         policy,
         provider,
-        new AuthorizeMcpTool(grants, identity, authorization)
+        toolAuthorization,
+        config.scopes.includes(MCP_INCOME_TOOL_POLICY.scope)
+          ? new ManageMcpIncomeOperation(
+              McpIncomeOperationMongoRepository.getInstance(),
+              identity,
+              toolAuthorization,
+              MCP_INCOME_TOOL_POLICY,
+              AvailabilityAccountMongoRepository.getInstance(),
+              FinancialConceptMongoRepository.getInstance(),
+              createCreateFinancialRecord()
+            )
+          : null
       )
     } catch (error) {
       await provider.close()
@@ -99,6 +137,12 @@ export class McpSecurity {
   metadata() {
     return this.current(() => this.#provider.metadata())
   }
+  preview(kind: "login" | "consent", query: string, headers: Headers) {
+    return this.current(() => this.#provider.preview(kind, query, headers))
+  }
+  connections(headers: Headers, after: string | null) {
+    return this.current(() => this.#provider.connections(headers, after))
+  }
   handle(request: Request) {
     return this.current(() => this.#provider.handle(request))
   }
@@ -121,8 +165,42 @@ export class McpSecurity {
       this.#toolAuthorization.catalog(token, requirements)
     )
   }
+  // Business reads must use the same verified ERP client as authorization.
+  // A replaced/closed client discards the result before it reaches the SDK.
+  runAuthorizedTool<T>(work: () => Promise<T>): Promise<T> {
+    return this.current(work)
+  }
   disconnect(headers: Headers, grantId: string) {
     return this.current(() => this.#provider.disconnect(headers, grantId))
+  }
+
+  private incomeSession<T>(
+    headers: Headers,
+    work: (income: ManageMcpIncomeOperation, userId: string) => Promise<T>
+  ): Promise<T | null> {
+    return this.current(async () => {
+      if (!this.#income) throw new Error("Income interaction unavailable")
+      const userId = await this.#provider.authenticatedUser(headers)
+      return userId ? work(this.#income, userId) : null
+    })
+  }
+
+  previewIncome(headers: Headers, operationId: string) {
+    return this.incomeSession(headers, (income, userId) =>
+      income.preview(userId, operationId)
+    )
+  }
+
+  confirmIncome(headers: Headers, operationId: string) {
+    return this.incomeSession(headers, (income, userId) =>
+      income.confirm(userId, operationId)
+    )
+  }
+
+  cancelIncome(headers: Headers, operationId: string) {
+    return this.incomeSession(headers, (income, userId) =>
+      income.cancel(userId, operationId)
+    )
   }
 
   async close(): Promise<void> {

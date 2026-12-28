@@ -41,7 +41,7 @@ export class ApplyFinancialRecordEffects {
   private readonly registerBankMovement: RegisterBankMovement
 
   constructor(
-    availabilityAccountRepository: IAvailabilityAccountRepository,
+    private readonly availabilityAccountRepository: IAvailabilityAccountRepository,
     availabilityAccountMasterRepository: IAvailabilityAccountMasterRepository,
     financialConfigurationRepository: IFinancialConfigurationRepository,
     costCenterMasterRepository: ICostCenterMasterRepository,
@@ -67,6 +67,25 @@ export class ApplyFinancialRecordEffects {
     input: AccountMovementInput,
     transaction: DatabaseTransactionContext
   ): Promise<void> {
+    const accountId = input.account.getAvailabilityAccountId()
+    if (input.account.getChurchId() !== input.churchId) {
+      throw new GenericException("Availability account ownership mismatch")
+    }
+    const current = await this.availabilityAccountRepository.one(
+      { churchId: input.churchId, availabilityAccountId: accountId },
+      { transaction }
+    )
+    if (
+      !current ||
+      current.getType() !== input.account.getType() ||
+      (current.getType() === AccountType.BANK &&
+        current.getSource()?.bankId !== input.account.getSource()?.bankId)
+    ) {
+      throw new GenericException(
+        "Availability account ownership or bank binding mismatch"
+      )
+    }
+
     const amount = Math.abs(Number(input.amount))
 
     await this.updateAvailabilityAccountBalance.execute(
@@ -104,8 +123,8 @@ export class ApplyFinancialRecordEffects {
             ? TypeBankingOperation.WITHDRAWAL
             : TypeBankingOperation.DEPOSIT,
         concept: input.concept,
-        churchId: input.churchId,
         bankId,
+        churchId: input.churchId,
         createdAt: input.occurredAt,
       },
       transaction
@@ -123,6 +142,15 @@ export class ApplyFinancialRecordEffects {
 
     const amount = Math.abs(financialRecord.getAmount())
     const concept = financialRecord.getFinancialConcept()
+    if (
+      !concept ||
+      concept.getChurchId() !== financialRecord.getChurchId() ||
+      !availabilityAccount ||
+      availabilityAccount.getAvailabilityAccountId() !==
+        financialRecord.getAvailabilityAccountId()
+    ) {
+      throw new GenericException("Financial record ownership mismatch")
+    }
     const operationType =
       concept.getType() === ConceptType.INCOME
         ? TypeOperationMoney.MONEY_IN
@@ -132,20 +160,18 @@ export class ApplyFinancialRecordEffects {
       financialRecord.getRecurringCompetence()
     )
 
-    if (availabilityAccount) {
-      await this.applyAccountMovement(
-        {
-          churchId: financialRecord.getChurchId(),
-          account: availabilityAccount,
-          amount,
-          operationType,
-          concept: concept.getName(),
-          occurredAt: financialRecord.getDate(),
-          period,
-        },
-        transaction
-      )
-    }
+    await this.applyAccountMovement(
+      {
+        churchId: financialRecord.getChurchId(),
+        account: availabilityAccount,
+        amount,
+        operationType,
+        concept: concept.getName(),
+        occurredAt: financialRecord.getDate(),
+        period,
+      },
+      transaction
+    )
 
     const costCenter = financialRecord.getCostCenter()
     if (!costCenter) {
@@ -174,6 +200,12 @@ export class ApplyFinancialRecordEffects {
     cancellationDate: Date,
     transaction: DatabaseTransactionContext
   ): Promise<void> {
+    if (
+      availabilityAccount.getAvailabilityAccountId() !==
+      financialRecord.getAvailabilityAccountId()
+    ) {
+      throw new GenericException("Financial record ownership mismatch")
+    }
     const amount = Math.abs(financialRecord.getAmount())
     const operationType =
       financialRecord.getType() === FinancialRecordType.INCOME

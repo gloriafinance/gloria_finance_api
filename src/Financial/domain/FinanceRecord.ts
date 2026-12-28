@@ -114,12 +114,6 @@ export class FinanceRecord extends AggregateRoot {
       symbol: availabilityAccount.getSymbol(),
     }
 
-    financialRecord.setStatus(
-      availabilityAccount.getType() === AccountType.CASH
-        ? FinancialRecordStatus.RECONCILED
-        : status
-    )
-
     financialRecord.voucher = voucher
     financialRecord.description = description
 

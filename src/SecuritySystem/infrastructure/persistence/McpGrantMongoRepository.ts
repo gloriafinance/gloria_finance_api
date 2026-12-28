@@ -26,7 +26,7 @@ export class McpGrantMongoRepository
     super(McpGrant)
   }
 
-  static getInstance(): IMcpGrantRepository {
+  static getInstance(): McpGrantMongoRepository {
     if (!this.instance) {
       this.instance = new McpGrantMongoRepository()
     }
@@ -101,6 +101,11 @@ export class McpGrantMongoRepository
     }
   }
 
+  /** Provision the existing indexes before accepting MCP interactions. */
+  async initializeIndexes(): Promise<void> {
+    await this.ensureIndexesOnce()
+  }
+
   protected async ensureIndexes(collection: Collection): Promise<void> {
     await ensureMcpGrantIndexes(collection)
   }
@@ -123,6 +128,10 @@ export async function ensureMcpGrantIndexes(
         status: { $in: [McpGrantStatus.PENDING, McpGrantStatus.ACTIVE] },
       },
     }
+  )
+  await collection.createIndex(
+    { userId: 1, status: 1, grantId: 1 },
+    { name: "idx_mcp_grant_owner_active_cursor", ...GRANT_WRITE_OPTIONS }
   )
 }
 

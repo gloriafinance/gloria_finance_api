@@ -40,7 +40,10 @@ const email = "fresh@example.test"
 const password = "synthetic-test-password"
 const roleId = "role-synthetic"
 const permissionId = "permission-synthetic"
-const requirement = { scope: "context:read", permission: "synthetic:read" }
+const requirement = {
+  scope: "context:read",
+  permissionsAnyOf: ["synthetic:read"] as const,
+}
 const cacheKey = `auth:${churchId}:${userId}:perms`
 const redirectUri = "https://host.example.test/callback"
 
@@ -308,7 +311,11 @@ suite("MCP security composition on real MongoDB replica set", () => {
   function consent(flow: Awaited<ReturnType<typeof begin>>) {
     return jsonRequest(
       "/oauth2/consent",
-      { accept: true, oauth_query: flow.consent },
+      {
+        accept: true,
+        scope: new URLSearchParams(flow.consent).get("scope")!,
+        oauth_query: flow.consent,
+      },
       flow.cookie
     )
   }
@@ -354,11 +361,16 @@ suite("MCP security composition on real MongoDB replica set", () => {
     actual.on("commandStarted", record)
     try {
       const cache = CacheProviderService.getInstance()
-      const cached = { roles: [roleId], permissions: [requirement.permission] }
+      const cached = {
+        roles: [roleId],
+        permissions: [requirement.permissionsAnyOf[0]],
+      }
       await cache.set(cacheKey, cached, 300)
       expect(await security.authorizeTool(verified!, requirement)).toEqual({
         userId,
         churchId,
+        grantId: verified!.grantId,
+        clientId: verified!.clientId,
       })
       for (const name of [
         User.collectionName(),
@@ -443,6 +455,8 @@ suite("MCP security composition on real MongoDB replica set", () => {
       expect(await security.authorizeTool(verified!, requirement)).toEqual({
         userId,
         churchId,
+        grantId: verified!.grantId,
+        clientId: verified!.clientId,
       })
       const church = await ChurchMongoRepository.getInstance().one({ churchId })
       church!.setStatus(ChurchStatus.DISABLED)

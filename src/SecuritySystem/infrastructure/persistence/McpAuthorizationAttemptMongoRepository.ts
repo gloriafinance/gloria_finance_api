@@ -36,7 +36,7 @@ export class McpAuthorizationAttemptMongoRepository
     super(McpAuthorizationAttempt)
   }
 
-  static getInstance(): IMcpAuthorizationAttemptRepository {
+  static getInstance(): McpAuthorizationAttemptMongoRepository {
     return (this.instance ??= new McpAuthorizationAttemptMongoRepository())
   }
 
@@ -227,6 +227,11 @@ export class McpAuthorizationAttemptMongoRepository
     } finally {
       await session.endSession()
     }
+  }
+
+  /** Provision the existing indexes before accepting MCP interactions. */
+  async initializeIndexes(): Promise<void> {
+    await this.ensureIndexesOnce()
   }
 
   protected async ensureIndexes(collection: Collection): Promise<void> {

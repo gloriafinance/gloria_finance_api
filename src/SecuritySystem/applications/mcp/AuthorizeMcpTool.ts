@@ -10,8 +10,46 @@ export type VerifiedMcpToken = McpGrantReference & { scopes: string[] }
 
 // Defined by the server's tool registration, never by MCP arguments.
 export type McpToolRequirement = {
-  scope: string
-  permission: string
+  readonly scope: string
+  readonly permissionsAnyOf: readonly [string, ...string[]]
+}
+
+function isExactRequirementCode(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^[\x21-\x7e]+$/.test(value) &&
+    !/[*?]/.test(value)
+  )
+}
+
+// Registration is an owned boundary: reject malformed policies and take a
+// defensive immutable copy, including the OR list. No wildcard inference.
+export function defineMcpToolRequirement(
+  input: McpToolRequirement
+): McpToolRequirement {
+  if (
+    !input ||
+    Object.keys(input).length !== 2 ||
+    !Object.hasOwn(input, "scope") ||
+    !Object.hasOwn(input, "permissionsAnyOf") ||
+    !isExactRequirementCode(input.scope) ||
+    input.scope === "offline_access" ||
+    !Array.isArray(input.permissionsAnyOf)
+  ) {
+    throw new Error("Invalid MCP tool requirement")
+  }
+  const [first, ...rest] = input.permissionsAnyOf
+  const permissions = [first, ...rest]
+  if (
+    !permissions.every(isExactRequirementCode) ||
+    new Set(permissions).size !== permissions.length
+  ) {
+    throw new Error("Invalid MCP tool requirement")
+  }
+  return Object.freeze({
+    scope: input.scope,
+    permissionsAnyOf: Object.freeze([first, ...rest] as const),
+  })
 }
 
 export type McpToolDecision = "allowed" | "scope" | "permission"
@@ -29,8 +67,48 @@ export class AuthorizeMcpTool {
   async execute(
     token: VerifiedMcpToken,
     requirement: McpToolRequirement
+  ): Promise<McpGrantReference> {
+    const identity = await this.authorize(token, token.scopes, requirement)
+    return {
+      userId: identity.userId,
+      churchId: identity.churchId,
+      grantId: token.grantId,
+      clientId: token.clientId,
+    }
+  }
+
+  // First-party user session plus a server-owned persisted reference. No
+  // OAuth token is manufactured; scope comes exclusively from the policy.
+  async authorizeHuman(
+    actor: McpIdentity,
+    binding: Pick<McpGrantReference, "grantId" | "clientId">,
+    requirement: McpToolRequirement
+  ): Promise<void> {
+    await this.authorize(
+      {
+        userId: actor.userId,
+        churchId: actor.churchId,
+        grantId: binding.grantId,
+        clientId: binding.clientId,
+      },
+      [requirement.scope],
+      requirement,
+      actor
+    )
+  }
+
+  private async authorize(
+    reference: McpGrantReference,
+    scopes: readonly string[],
+    requirement: McpToolRequirement,
+    actor?: McpIdentity
   ): Promise<McpIdentity> {
-    const { identity, decisions } = await this.evaluate(token, [requirement])
+    const { identity, decisions } = await this.evaluate(
+      reference,
+      scopes,
+      [requirement],
+      actor
+    )
     if (decisions[0] === "scope")
       throw new McpAuthorizationError("MCP_SCOPE_NOT_GRANTED")
     if (decisions[0] !== "allowed")
@@ -44,26 +122,28 @@ export class AuthorizeMcpTool {
     token: VerifiedMcpToken,
     requirements: readonly McpToolRequirement[]
   ): Promise<McpToolDecision[]> {
-    return (await this.evaluate(token, requirements)).decisions
+    return (await this.evaluate(token, token.scopes, requirements)).decisions
   }
 
   private async evaluate(
-    token: VerifiedMcpToken,
-    requirements: readonly McpToolRequirement[]
+    reference: McpGrantReference,
+    scopes: readonly string[],
+    requirements: readonly McpToolRequirement[],
+    actor?: McpIdentity
   ): Promise<{ identity: McpIdentity; decisions: McpToolDecision[] }> {
-    const grant = await this.grants.one({ grantId: token.grantId })
-    if (!grant || !grant.isActive() || !grant.matches(token)) {
+    const grant = await this.grants.one({ grantId: reference.grantId })
+    if (!grant || !grant.isActive() || !grant.matches(reference)) {
       throw new McpAuthorizationError("MCP_INVALID_GRANT")
     }
-    if (!grant.hasScopes(token.scopes)) {
+    if (!grant.hasScopes(scopes)) {
       throw new McpAuthorizationError("MCP_SCOPE_NOT_GRANTED")
     }
-    const identity = await this.identity.execute(token.userId)
-    if (identity.churchId !== token.churchId) {
+    const identity = actor ?? (await this.identity.execute(reference.userId))
+    if (!actor && identity.churchId !== reference.churchId) {
       throw new McpAuthorizationError("MCP_IDENTITY_NOT_ALLOWED")
     }
     const permissions = requirements.some((requirement) =>
-      token.scopes.includes(requirement.scope)
+      scopes.includes(requirement.scope)
     )
       ? (
           await this.authorization.resolveAuthorizationFresh(
@@ -73,19 +153,21 @@ export class AuthorizeMcpTool {
         ).permissions
       : []
     const decisions = requirements.map((requirement): McpToolDecision =>
-      !token.scopes.includes(requirement.scope)
+      !scopes.includes(requirement.scope)
         ? "scope"
-        : permissions.includes(requirement.permission)
+        : requirement.permissionsAnyOf.some((permission) =>
+              permissions.includes(permission)
+            )
           ? "allowed"
           : "permission"
     )
     // A disconnect may have completed during the identity/RBAC lookups.
-    const current = await this.grants.one({ grantId: token.grantId })
+    const current = await this.grants.one({ grantId: reference.grantId })
     if (
       !current ||
       !current.isActive() ||
-      !current.matches(token) ||
-      !current.hasScopes(token.scopes)
+      !current.matches(reference) ||
+      !current.hasScopes(scopes)
     ) {
       throw new McpAuthorizationError("MCP_INVALID_GRANT")
     }

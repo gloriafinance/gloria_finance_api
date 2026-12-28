@@ -47,9 +47,14 @@ export class IncomeStatement {
       year: params.year,
       ...(params.month !== undefined ? { month: params.month } : {}),
     }
-    this.logger.info(`Starting the Income Statement Report`, periodFilter)
+    this.logger.info("Starting the Income Statement Report")
 
-    await new FindChurchById(this.churchRepository).execute(params.churchId)
+    const church = await new FindChurchById(this.churchRepository).execute(
+      params.churchId
+    )
+    if (church.getChurchId() !== params.churchId) {
+      throw new GenericException("Invalid income statement church")
+    }
 
     const availableAccounts =
       await this.availabilityAccountMasterRepository.many(periodFilter)
@@ -61,8 +66,10 @@ export class IncomeStatement {
     >()
 
     for (const availableAccount of availableAccounts) {
+      const master = availableAccount.toPrimitives()
+      assertMasterPeriod(master, params)
       const symbol = requireFinancialCurrencySymbol(
-        availableAccount.toPrimitives().availabilityAccount.symbol
+        master.availabilityAccount.symbol
       )
       const current = availabilitySymbolTotals.get(symbol) ?? {
         total: 0,
@@ -87,9 +94,9 @@ export class IncomeStatement {
     this.logger.info(`Calculating the total liabilities`)
     const costCenterSymbolTotals = new Map<string, number>()
     for (const costCenter of costCenters) {
-      const symbol = requireFinancialCurrencySymbol(
-        costCenter.toPrimitives().symbol
-      )
+      const master = costCenter.toPrimitives()
+      assertMasterPeriod(master, params)
+      const symbol = requireFinancialCurrencySymbol(master.symbol)
       const current = costCenterSymbolTotals.get(symbol) ?? 0
       costCenterSymbolTotals.set(
         symbol,
@@ -257,6 +264,24 @@ export class IncomeStatement {
         },
       },
     }
+  }
+}
+
+// Mongo equality can match array fields. Reject ambiguous master ownership
+// or periods after hydration, before returning any period totals.
+function assertMasterPeriod(
+  master: { churchId: string; year: number; month: number },
+  params: BaseReportRequest
+): void {
+  if (
+    master.churchId !== params.churchId ||
+    master.year !== params.year ||
+    !Number.isInteger(master.month) ||
+    master.month < 1 ||
+    master.month > 12 ||
+    (params.month !== undefined && master.month !== params.month)
+  ) {
+    throw new GenericException("Invalid income statement master period")
   }
 }
 

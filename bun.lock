@@ -7,6 +7,7 @@
       "dependencies": {
         "@abejarano/ts-mongodb-criteria": "^2.3.0",
         "@axiomhq/pino": "^2.0.0",
+        "@better-auth/core": "1.7.32",
         "@better-auth/mongo-adapter": "1.7.32",
         "@better-auth/oauth-provider": "1.7.32",
         "@bull-board/api": "^9.10.1",

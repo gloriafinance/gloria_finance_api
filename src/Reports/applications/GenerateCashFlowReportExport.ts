@@ -29,6 +29,20 @@ export class GenerateCashFlowReportExport {
     const report =
       await this.cashFlowRepository.getCashFlowDirectReport(request)
 
+    if (
+      report.coverage.excludedLegacyMissingSymbolBeforeStart ||
+      report.coverage.excludedLegacyMissingSymbolInRange
+    ) {
+      this.logger.info(
+        "Cash flow export excluded legacy records without currency",
+        {
+          churchId: request.churchId,
+          symbol: request.symbol,
+          ...report.coverage,
+        }
+      )
+    }
+
     if (request.format === "pdf") {
       return await this.buildPdfFile(request, report)
     }
@@ -113,6 +127,12 @@ export class GenerateCashFlowReportExport {
   ): string[] {
     const messagesCatalog = getCashFlowReportCatalog(request.lang).messages
     const messages: string[] = []
+    if (
+      report.coverage.excludedLegacyMissingSymbolBeforeStart ||
+      report.coverage.excludedLegacyMissingSymbolInRange
+    ) {
+      messages.push(messagesCatalog.legacyCurrencyExcluded)
+    }
 
     if (report.series.length === 0) {
       messages.push(messagesCatalog.noData)
@@ -137,7 +157,7 @@ export class GenerateCashFlowReportExport {
     endDate: string
     groupBy: string
     groupByLabel: string
-    symbol?: string
+    symbol: string
     method?: string
     methodLabel?: string
     availabilityAccountsLabel?: string
@@ -152,7 +172,7 @@ export class GenerateCashFlowReportExport {
 
     const availableAccounts = await this.availabilityAccountRepository.many({
       churchId: request.churchId,
-      ...(request.symbol ? { symbol: request.symbol } : {}),
+      symbol: request.symbol,
       ...(request.method ? { accountType: request.method } : {}),
     })
 

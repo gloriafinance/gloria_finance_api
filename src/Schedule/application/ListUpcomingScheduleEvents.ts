@@ -99,14 +99,33 @@ export class ListUpcomingScheduleEvents {
     return {
       count: result.count,
       nextPag: result.nextPag,
-      results: result.results.map((event) => ({
-        type: event.getType(),
-        title: event.getTitle(),
-        startsAt: event.getStartsAt(),
-        endsAt: event.getEndsAt(),
-        timezone: event.getTimezone(),
-        location: { name: event.getLocation().name },
-      })),
+      results: result.results.map((event) => {
+        const startsAt = event.getStartsAt()
+        const endsAt = event.getEndsAt()
+        if (
+          event.getChurchId() !== request.churchId ||
+          event.getVisibility() !== ScheduleEventVisibility.PUBLIC ||
+          event.getStatus() !== ScheduleEventStatus.PUBLISHED ||
+          !(startsAt instanceof Date) ||
+          !(endsAt instanceof Date) ||
+          !Number.isFinite(startsAt.getTime()) ||
+          !Number.isFinite(endsAt.getTime()) ||
+          endsAt <= startsAt ||
+          endsAt < request.from ||
+          startsAt > request.to ||
+          (request.type !== undefined && event.getType() !== request.type)
+        ) {
+          throw new GenericException("Invalid upcoming schedule event")
+        }
+        return {
+          type: event.getType(),
+          title: event.getTitle(),
+          startsAt,
+          endsAt,
+          timezone: event.getTimezone(),
+          location: { name: event.getLocation().name },
+        }
+      }),
     }
   }
 }

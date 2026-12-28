@@ -178,9 +178,17 @@ export class AvailabilityAccountController {
     ]),
   ])
   async listAvailabilityAccountByChurchId(
-    @Param("churchId") churchId: string,
+    @Param("churchId") requestedChurchId: string,
+    @Req() req: AuthenticatedRequest,
     @Res() res: ServerResponse
   ) {
+    const churchId = req.auth.churchId
+    if (requestedChurchId !== churchId) {
+      res.status(HttpStatus.FORBIDDEN).send({
+        message: "Church scope does not authorize these availability accounts.",
+      })
+      return
+    }
     try {
       const availabilityAccount = await new SearchAvailabilityAccountByChurchId(
         AvailabilityAccountMongoRepository.getInstance()

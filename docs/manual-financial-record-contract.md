@@ -180,3 +180,13 @@ release coordinado, o requisito explícito de cero interrupción que obligue a
 diseñar y aprobar una transición temporal con fecha de retiro. No se incluye
 shim, alias ni compatibilidad oculta. No se ha accedido a infra/DB real ni
 realizado ningún release.
+
+
+## Reconciliation with published main
+
+The P1 manual REST contract is already published in main. Integration
+reconciliation uses main's controller, validator, auth middleware and
+typed-fixture tests (including active concept lookup), while retaining
+the separate DEV06.2 domain/transaction effects and MCP read foundation.
+The historical release plan above describes the earlier isolated P1;
+it does not authorize publication of the integration branch.

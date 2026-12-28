@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, jest } from "bun:test"
 import { UpdateFinancialRecord } from "@/Financial/applications/financeRecord/UpdateFinancialRecord"
+import { FinanceRecord } from "@/Financial/domain"
 import { FinancialRecordStatus } from "@/Financial/domain/enums/FinancialRecordType.enum"
 import { MongoTransaction } from "@abejarano/ts-mongodb-criteria"
 
@@ -26,9 +27,13 @@ function storedRecord(status: FinancialRecordStatus) {
   }
 }
 
-function build() {
+function build(status?: FinancialRecordStatus) {
   const financialRecords = {
-    one: jest.fn().mockResolvedValue(null),
+    one: jest
+      .fn()
+      .mockResolvedValue(
+        status ? FinanceRecord.fromPrimitives(storedRecord(status)) : null
+      ),
     upsert: jest.fn(),
   }
   const months = { one: jest.fn().mockResolvedValue({ isClosed: () => false }) }
@@ -51,7 +56,9 @@ describe("UpdateFinancialRecord", () => {
     const transactionRun = jest
       .spyOn(MongoTransaction, "run")
       .mockImplementation(async (callback) => callback({} as MongoTransaction))
-    const { service, financialRecords } = build()
+    const { service, financialRecords } = build(
+      FinancialRecordStatus.RECONCILED
+    )
 
     await expect(
       service.execute(
@@ -72,7 +79,7 @@ describe("UpdateFinancialRecord", () => {
     const transactionRun = jest
       .spyOn(MongoTransaction, "run")
       .mockImplementation(async (callback) => callback({} as MongoTransaction))
-    const { service, financialRecords } = build()
+    const { service, financialRecords } = build(FinancialRecordStatus.CLEARED)
 
     await service.execute(
       {
@@ -84,5 +91,27 @@ describe("UpdateFinancialRecord", () => {
 
     expect(financialRecords.upsert).toHaveBeenCalledTimes(1)
     transactionRun.mockRestore()
+  })
+  it("does not create a missing or foreign financial record from a fabricated update payload", async () => {
+    const { service, financialRecords, effects } = build()
+    await expect(
+      service.execute(
+        {
+          financialRecord: storedRecord(FinancialRecordStatus.PENDING),
+          status: FinancialRecordStatus.CLEARED,
+        },
+        undefined,
+        {} as never
+      )
+    ).rejects.toMatchObject({ name: "FINANCIAL_MOVEMENT_NOT_FOUND" })
+    expect(financialRecords.one).toHaveBeenCalledWith(
+      {
+        churchId: "church-1",
+        financialRecordId: "financial-record-1",
+      },
+      { transaction: {} }
+    )
+    expect(financialRecords.upsert).not.toHaveBeenCalled()
+    expect(effects.applyRealization).not.toHaveBeenCalled()
   })
 })

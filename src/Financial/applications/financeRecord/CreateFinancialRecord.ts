@@ -1,6 +1,7 @@
 import { FinancialMonthValidator } from "@/ConsolidatedFinancial/applications"
 import type { IFinancialYearRepository } from "@/ConsolidatedFinancial/domain"
 import {
+  AccountType,
   AvailabilityAccount,
   CostCenter,
   FinanceRecord,
@@ -14,6 +15,10 @@ import type {
 import type { DatabaseTransactionContext } from "@/Shared/adapter"
 import { DatabaseTransaction } from "@/Shared/adapter"
 import { Logger } from "@/Shared/adapter"
+import { GenericException } from "@/Shared/domain"
+import { RecurringPaymentException } from "@/Financial/domain/exceptions/RecurringPayment.exception"
+import { recurringPaymentExternalReference } from "@/Financial/domain/RecurringPaymentReference"
+import { assertCompetence } from "../recurringPayments/RecurringPaymentCompetence"
 import { ApplyFinancialRecordEffects } from "./ApplyFinancialRecordEffects"
 
 export class CreateFinancialRecord {
@@ -72,6 +77,31 @@ export class CreateFinancialRecord {
       }
     }
 
+    if (typeof args.churchId !== "string" || !args.churchId) {
+      throw new GenericException("Financial record ownership mismatch")
+    }
+    const availabilityAccount = this.resolveAvailabilityAccount(
+      args.availabilityAccount
+    )
+    const costCenter = this.resolveCostCenter(args.costCenter)
+    if (
+      !availabilityAccount ||
+      availabilityAccount.getChurchId() !== args.churchId ||
+      typeof availabilityAccount.getAvailabilityAccountId() !== "string" ||
+      !availabilityAccount.getAvailabilityAccountId() ||
+      (costCenter &&
+        (costCenter.getChurchId() !== args.churchId ||
+          typeof costCenter.getCostCenterId() !== "string" ||
+          !costCenter.getCostCenterId()))
+    ) {
+      throw new GenericException("Financial record ownership mismatch")
+    }
+    const recurringOperation = await this.resolveRecurringOperation(
+      args,
+      availabilityAccount,
+      transaction
+    )
+
     const accountingMonth = args.recurringCompetence
       ? new Date(`${args.recurringCompetence}-01T00:00:00.000Z`)
       : new Date(args.date)
@@ -84,11 +114,6 @@ export class CreateFinancialRecord {
       },
       transaction
     )
-
-    const availabilityAccount = this.resolveAvailabilityAccount(
-      args.availabilityAccount
-    )
-    const costCenter = this.resolveCostCenter(args.costCenter)
 
     const financialRecord = FinanceRecord.create({
       financialRecordId: args.financialRecordId,
@@ -110,23 +135,30 @@ export class CreateFinancialRecord {
       bankingExternalReference: args.bankingExternalReference,
     })
 
+    const concept = financialRecord.getFinancialConcept()
+    if (
+      !concept ||
+      concept.getChurchId() !== args.churchId ||
+      typeof concept.getFinancialConceptId() !== "string" ||
+      !concept.getFinancialConceptId()
+    ) {
+      throw new GenericException("Financial record ownership mismatch")
+    }
+
     await this.financialRecordRepository.upsert(financialRecord, transaction)
 
-    if (args.recurringPaymentId && args.bankingExternalReference) {
-      const recurring = await this.recurringPaymentsRepository?.one(
-        { recurringPaymentId: args.recurringPaymentId },
-        { transaction }
-      )
-      const currentPayment = recurring?.getCurrentPayment()
+    if (recurringOperation) {
+      const { recurring, payment, repository } = recurringOperation
+      recurring.closeCurrentPayment(payment.externalReference)
       if (
-        recurring &&
-        currentPayment?.externalReference === args.bankingExternalReference
-      ) {
-        recurring.closeCurrentPayment(args.bankingExternalReference)
-        await this.recurringPaymentsRepository?.saveIfCurrentPaymentMatches(
+        !(await repository.saveIfCurrentPaymentMatches(
           recurring,
-          currentPayment,
+          payment,
           transaction
+        ))
+      ) {
+        throw new RecurringPaymentException(
+          "RECURRING_PAYMENT_BANKING_REFERENCE_MISMATCH"
         )
       }
     }
@@ -145,6 +177,68 @@ export class CreateFinancialRecord {
     return financialRecord
   }
 
+  private async resolveRecurringOperation(
+    args: FinancialRecordCreateQueue,
+    account: AvailabilityAccount,
+    transaction: DatabaseTransactionContext
+  ) {
+    const {
+      recurringPaymentId,
+      recurringCompetence,
+      reference,
+      bankingExternalReference,
+      churchId,
+    } = args
+    if (
+      recurringPaymentId === undefined &&
+      recurringCompetence === undefined &&
+      reference?.type !== "RECURRING_PAYMENT"
+    )
+      return undefined
+
+    if (
+      typeof recurringPaymentId !== "string" ||
+      !recurringPaymentId ||
+      typeof recurringCompetence !== "string" ||
+      reference?.type !== "RECURRING_PAYMENT" ||
+      reference.entityId !== recurringPaymentId ||
+      !this.recurringPaymentsRepository
+    ) {
+      throw new RecurringPaymentException("RECURRING_PAYMENT_INVALID")
+    }
+    assertCompetence(recurringCompetence)
+    const recurring = await this.recurringPaymentsRepository.one(
+      { recurringPaymentId, churchId },
+      { transaction }
+    )
+    if (!recurring) {
+      throw new RecurringPaymentException("RECURRING_PAYMENT_NOT_FOUND")
+    }
+    if (bankingExternalReference === undefined) return undefined
+
+    const payment = recurring.getCurrentPayment()
+    if (
+      !payment ||
+      bankingExternalReference !==
+        recurringPaymentExternalReference(
+          recurringPaymentId,
+          recurringCompetence
+        ) ||
+      payment.externalReference !== bankingExternalReference ||
+      payment.competence !== recurringCompetence ||
+      payment.availabilityAccountId !== account.getAvailabilityAccountId() ||
+      account.getType() !== AccountType.BANK ||
+      typeof payment.bankId !== "string" ||
+      !payment.bankId ||
+      payment.bankId !== account.getSource()?.bankId
+    ) {
+      throw new RecurringPaymentException(
+        "RECURRING_PAYMENT_BANKING_REFERENCE_MISMATCH"
+      )
+    }
+    return { recurring, payment, repository: this.recurringPaymentsRepository }
+  }
+
   private assertEquivalent(
     existing: FinanceRecord,
     args: FinancialRecordCreateQueue
@@ -153,6 +247,7 @@ export class CreateFinancialRecord {
     const costCenter = args.costCenter as any
     const availabilityAccount = args.availabilityAccount as any
     if (
+      existing.getFinancialRecordId() !== args.financialRecordId ||
       !existing.matchesRequest({
         churchId: args.churchId,
         amount: args.amount,

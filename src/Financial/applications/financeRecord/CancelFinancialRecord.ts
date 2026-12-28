@@ -353,6 +353,7 @@ export class CancelFinancialRecord {
     const availabilityAccount = await this.availabilityAccountRepository.one(
       {
         availabilityAccountId: financialRecord.getAvailabilityAccountId(),
+        churchId: financialRecord.getChurchId(),
       },
       { transaction }
     )

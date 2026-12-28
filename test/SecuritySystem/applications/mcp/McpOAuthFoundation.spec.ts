@@ -78,6 +78,7 @@ describe("MCP OAuth foundation contracts", () => {
     const user = User.fromPrimitives({
       userId: "user-1",
       churchId: "church-1",
+      name: "Synthetic actor",
       isActive: true,
     })
     const church = Church.fromPrimitives({
@@ -97,6 +98,7 @@ describe("MCP OAuth foundation contracts", () => {
     ).toEqual({
       userId: "user-1",
       churchId: "church-1",
+      name: "Synthetic actor",
     })
     expect(login.execute).toHaveBeenCalledWith(
       "synthetic@example.test",

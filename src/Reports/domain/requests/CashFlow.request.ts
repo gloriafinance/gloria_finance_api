@@ -6,7 +6,7 @@ export interface CashFlowFilters {
   startDate: Date
   endDate: Date
   groupBy: CashFlowGroupBy
-  symbol?: string
+  symbol: string
   method?: string
   availabilityAccountId?: string | string[]
   costCenterId?: string
