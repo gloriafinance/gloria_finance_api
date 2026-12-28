@@ -28,7 +28,7 @@ export class AuthorizeMcpTool {
     token: VerifiedMcpToken,
     requirement: McpToolRequirement
   ): Promise<McpIdentity> {
-    const grant = await this.grants.findByGrantId(token.grantId)
+    const grant = await this.grants.one({ grantId: token.grantId })
     if (!grant || !grant.isActive() || !grant.matches(token)) {
       throw new McpAuthorizationError("MCP_INVALID_GRANT")
     }
@@ -50,7 +50,7 @@ export class AuthorizeMcpTool {
       throw new McpAuthorizationError("MCP_PERMISSION_DENIED")
     }
     // A disconnect may have completed during the identity/RBAC lookups.
-    const current = await this.grants.findByGrantId(token.grantId)
+    const current = await this.grants.one({ grantId: token.grantId })
     if (!current || !current.isActive() || !current.matches(token)) {
       throw new McpAuthorizationError("MCP_INVALID_GRANT")
     }
