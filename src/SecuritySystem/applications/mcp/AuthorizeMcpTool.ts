@@ -79,12 +79,21 @@ export class AuthorizeMcpTool {
 
   // First-party user session plus a server-owned persisted reference. No
   // OAuth token is manufactured; scope comes exclusively from the policy.
-  async authorizeHuman(reference: McpGrantReference, requirement: McpToolRequirement): Promise<McpIdentity> {
+  async authorizeHuman(
+    reference: McpGrantReference,
+    requirement: McpToolRequirement
+  ): Promise<McpIdentity> {
     return this.authorize(reference, [requirement.scope], requirement)
   }
 
-  private async authorize(reference: McpGrantReference, scopes: readonly string[], requirement: McpToolRequirement): Promise<McpIdentity> {
-    const { identity, decisions } = await this.evaluate(reference, scopes, [requirement])
+  private async authorize(
+    reference: McpGrantReference,
+    scopes: readonly string[],
+    requirement: McpToolRequirement
+  ): Promise<McpIdentity> {
+    const { identity, decisions } = await this.evaluate(reference, scopes, [
+      requirement,
+    ])
     if (decisions[0] === "scope")
       throw new McpAuthorizationError("MCP_SCOPE_NOT_GRANTED")
     if (decisions[0] !== "allowed")

@@ -92,7 +92,11 @@ export class McpSecurity {
     )
     try {
       await policy.assertCurrent()
-      const toolAuthorization = new AuthorizeMcpTool(grants, identity, authorization)
+      const toolAuthorization = new AuthorizeMcpTool(
+        grants,
+        identity,
+        authorization
+      )
       return new McpSecurity(
         policy,
         provider,
@@ -170,7 +174,10 @@ export class McpSecurity {
     return this.current(() => this.#provider.disconnect(headers, grantId))
   }
 
-  private incomeSession<T>(headers: Headers, work: (income: ManageMcpIncomeOperation, userId: string) => Promise<T>): Promise<T | null> {
+  private incomeSession<T>(
+    headers: Headers,
+    work: (income: ManageMcpIncomeOperation, userId: string) => Promise<T>
+  ): Promise<T | null> {
     return this.current(async () => {
       if (!this.#income) throw new Error("Income interaction unavailable")
       const userId = await this.#provider.authenticatedUser(headers)
@@ -179,15 +186,21 @@ export class McpSecurity {
   }
 
   previewIncome(headers: Headers, operationId: string) {
-    return this.incomeSession(headers, (income, userId) => income.preview(userId, operationId))
+    return this.incomeSession(headers, (income, userId) =>
+      income.preview(userId, operationId)
+    )
   }
 
   confirmIncome(headers: Headers, operationId: string) {
-    return this.incomeSession(headers, (income, userId) => income.confirm(userId, operationId))
+    return this.incomeSession(headers, (income, userId) =>
+      income.confirm(userId, operationId)
+    )
   }
 
   cancelIncome(headers: Headers, operationId: string) {
-    return this.incomeSession(headers, (income, userId) => income.cancel(userId, operationId))
+    return this.incomeSession(headers, (income, userId) =>
+      income.cancel(userId, operationId)
+    )
   }
 
   async close(): Promise<void> {

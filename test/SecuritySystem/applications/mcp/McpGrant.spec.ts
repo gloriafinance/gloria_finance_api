@@ -79,6 +79,7 @@ function fixture() {
   let user: User | undefined = User.fromPrimitives({
     userId: binding.userId,
     churchId: binding.churchId,
+    name: "Synthetic actor",
     isActive: true,
     isSuperUser: true,
   })
@@ -179,6 +180,29 @@ describe("MCP grant and trusted authorization", () => {
     await expect(
       f.activate.execute({ ...active, consentedScopes: [scope, otherScope] })
     ).rejects.toMatchObject({ name: "MCP_GRANT_INVALID_STATE" })
+  })
+
+  it("admits first-party confirmation from the exact persisted binding and current actor, without a token", async () => {
+    const f = fixture()
+    const active = await f.createActive()
+    const reference = {
+      userId: active.userId,
+      churchId: active.churchId,
+      clientId: active.clientId,
+      grantId: active.grantId,
+    }
+    expect(await f.authorize.authorizeHuman(reference, requirement)).toEqual({
+      userId: binding.userId,
+      churchId: binding.churchId,
+      name: "Synthetic actor",
+    })
+    await expect(f.authorize.authorizeHuman(reference, { ...requirement, scope: otherScope })).rejects.toMatchObject({
+      name: "MCP_SCOPE_NOT_GRANTED",
+    })
+    await f.revoke.execute(reference)
+    await expect(f.authorize.authorizeHuman(reference, requirement)).rejects.toMatchObject({
+      name: "MCP_INVALID_GRANT",
+    })
   })
 
   it("rejects pending, unknown and revoked references; reconnection never revives the old ID", async () => {

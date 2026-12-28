@@ -61,6 +61,8 @@ import { MCP_READ_RESULT_BYTES } from "@/SecuritySystem/infrastructure/mcp/McpRe
 import { MCP_INCOME_OAUTH_SCOPES } from "@/SecuritySystem/infrastructure/mcp/GloriaMcpIncomeCatalog"
 import { MCP_INCOME_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpIncomeToolPolicy"
 import { McpIncomeOperationMongoRepository } from "@/Financial/infrastructure/persistence/McpIncomeOperationMongoRepository"
+import { CreateFinancialRecord } from "@/Financial/applications/financeRecord/CreateFinancialRecord"
+import { DatabaseTransaction } from "@/Shared/adapter"
 import {
   MCP_READ_SCOPES,
   MCP_READ_TOOL_POLICIES,
@@ -276,7 +278,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
   // Both reuse the same real local OAuth, Mongo and Bun listener setup.
   async function startBoundary(mode: "catalog" | "fixture" | "income") {
     if (testTlsEdge)
-      tlsEdge = await McpTlsEdge.prepare("/login", "/consent", edgePort)
+      tlsEdge = await McpTlsEdge.prepare("/login", "/consent", edgePort, mode === "income")
     const enabledScopes =
       mode === "catalog" ? [...MCP_READ_OAUTH_SCOPES] : mode === "income" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES] : scopes
     const oauth = {
@@ -3191,117 +3193,499 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
   )
 
 
-  for (const version of [legacy, modern]) {
-    it(`exercises real income preparation tools on ${version} without accounting effects`, async () => {
-      await startBoundary("income")
-      const scope = MCP_INCOME_TOOL_POLICY.scope
-      const permission = MCP_INCOME_TOOL_POLICY.permissionsAnyOf[0]
-      await storePermissions([permission, contextPermission])
+  async function seedIncomeFixture() {
+    const permission = MCP_INCOME_TOOL_POLICY.permissionsAnyOf[0]
+    await storePermissions([permission, contextPermission])
+    await RolePermissionMongoRepository.getInstance().replacePermissions(
+      churchId,
+      roleId,
+      [permission, contextPermission]
+    )
+    await erp
+      .collection(Church.collectionName())
+      .updateOne({ churchId }, { $set: { name: "Synthetic first church" } })
+    await erp.collection(Church.collectionName()).insertOne(
+      Church.fromPrimitives({
+        churchId: financeOtherChurch,
+        status: ChurchStatus.ACTIVE,
+        name: "Synthetic other church",
+      }).toPrimitives()
+    )
+    await erp.collection(User.collectionName()).insertOne(
+      User.fromPrimitives({
+        userId: financeOtherUser,
+        email: financeOtherEmail,
+        password: hash,
+        name: "Other actor",
+        churchId: financeOtherChurch,
+        isActive: true,
+        isSuperUser: true,
+        createdAt: new Date(),
+      }).toPrimitives()
+    )
+    await erp
+      .collection(UserAssignment.collectionName())
+      .insertOne(
+        UserAssignment.create(financeOtherChurch, financeOtherUser, [
+          roleId,
+        ]).toPrimitives()
+      )
+    await RolePermissionMongoRepository.getInstance().replacePermissions(
+      financeOtherChurch,
+      roleId,
+      [permission]
+    )
+    const now = new Date()
+    const date = now.toISOString().slice(0, 10)
+    const account = (
+      id: string,
+      owner: string,
+      symbol: string,
+      accountType = "CASH",
+      active = true
+    ) => ({
+      availabilityAccountId: id,
+      churchId: owner,
+      accountName: "Same synthetic name",
+      accountType,
+      symbol,
+      balance: 100,
+      active,
+      createdAt: now,
+      lastUpdate: null,
+      source: { name: "private-source" },
+    })
+    await erp
+      .collection("availability_accounts")
+      .insertMany([
+        account("income-cash-brl", churchId, "R$"),
+        account("income-cash-usd", churchId, "US$"),
+        account("income-bank", churchId, "R$", "BANK"),
+        account("income-inactive", churchId, "R$", "CASH", false),
+        account("foreign-cash", financeOtherChurch, "US$"),
+      ])
+    const concept = (
+      id: string,
+      owner: string,
+      type = "INCOME",
+      active = true
+    ) => ({
+      financialConceptId: id,
+      churchId: owner,
+      name: "Same synthetic concept",
+      type,
+      active,
+      description: "private-description",
+      createdAt: now,
+      statementCategory: "REVENUE",
+      affectsResult: true,
+      affectsCashFlow: true,
+      affectsBalance: false,
+      isOperational: true,
+    })
+    await erp
+      .collection("financial_concepts")
+      .insertMany([
+        concept("income-concept-a", churchId),
+        concept("income-concept-b", churchId),
+        concept("outgo", churchId, "OUTGO"),
+        concept("income-inactive", churchId, "INCOME", false),
+        concept("foreign-concept", financeOtherChurch),
+      ])
+    await erp.collection("financial_months").insertMany(
+      [churchId, financeOtherChurch].map((owner) => ({
+        churchId: owner,
+        year: now.getUTCFullYear(),
+        month: now.getUTCMonth() + 1,
+        financialMonthId: `${now.getUTCFullYear()}-${now.getUTCMonth() + 1}:${owner}`,
+        closed: false,
+      }))
+    )
+    return { date, permission, concept }
+  }
+
+  it("confirms or cancels income only through the first-party session and atomically commits the exact ledger receipt", async () => {
+    await startBoundary("income")
+    const { date, permission } = await seedIncomeFixture()
+    const operations = erp.collection("mcp_income_operations")
+    const tokens = await issue(MCP_INCOME_OAUTH_SCOPES)
+    const sdk = await connectForToken(tokens.access_token, modern)
+    const cookie = registrar
+    const otherLogin = await book!.login({ email: financeOtherEmail, password })
+    const otherCookie = new Headers({
+      cookie: otherLogin.headers
+        .getSetCookie()
+        .map((v) => v.split(";")[0])
+        .join("; "),
+    })
+    const args = {
+      availabilityAccountId: "income-cash-brl",
+      financialConceptId: "income-concept-a",
+      symbol: "R$",
+      amount: 10.25,
+      date,
+      description: 'Synthetic <script>alert("never")</script> detail',
+    }
+    async function prepare() {
+      const result = await sdk.callTool({
+        name: "prepare_income",
+        arguments: args,
+      })
+      expect(result.isError).not.toBe(true)
+      return result.structuredContent!.operationId as string
+    }
+    function action(
+      operation: "confirm" | "cancel",
+      id: string,
+      session?: Headers,
+      origin: string | null = publicOrigin
+    ) {
+      return json(
+        "/income-confirmation/" + operation,
+        { operationId: id, [operation]: true },
+        session,
+        origin
+      )
+    }
+    async function effects(records: number) {
+      expect(await erp.collection("financial_records").countDocuments({})).toBe(
+        records
+      )
+      expect(
+        (
+          await erp
+            .collection("availability_accounts")
+            .findOne({ availabilityAccountId: args.availabilityAccountId })
+        )?.balance
+      ).toBe(100 + records * args.amount)
+      expect(
+        (
+          await erp
+            .collection("availability_accounts_master")
+            .findOne({ churchId })
+        )?.totalInput ?? 0
+      ).toBe(records * args.amount)
+      expect(await erp.collection("movement_bank").countDocuments({})).toBe(0)
+      expect(
+        await erp.collection("cost_centers_master").countDocuments({})
+      ).toBe(0)
+    }
+    try {
+      expect((await sdk.listTools()).tools.map((t) => t.name)).not.toContain(
+        "confirm_income"
+      )
+      await expect(
+        McpHttpBoundary.open(
+          { ...config, incomeConfirmationPage: undefined },
+          createGloriaMcpReadCatalog()
+        )
+      ).rejects.toThrow("Invalid MCP boundary")
+      await expect(
+        McpHttpBoundary.open(
+          { ...config, incomeConfirmationPage: config.connectionsPage },
+          createGloriaMcpReadCatalog()
+        )
+      ).rejects.toThrow("Invalid MCP boundary")
+      const id = await prepare()
+      const pageUrl = "/income-confirmation?operationId=" + id
+      const noSession = await request(pageUrl)
+      expect(noSession.status).toBe(200)
+      expect(await noSession.text()).not.toContain(args.description)
+      expect((await action("confirm", id)).status).toBe(401)
+      expect((await action("confirm", id, otherCookie)).status).toBe(404)
+      expect((await request(pageUrl, { headers: otherCookie })).status).toBe(
+        404
+      )
+      expect((await action("confirm", id, cookie, null)).status).toBe(403)
+      expect((await action("confirm", id, cookie, browserOrigin)).status).toBe(
+        403
+      )
+      expect(
+        (
+          await json(
+            "/income-confirmation/confirm",
+            { operationId: id, confirm: true, amount: 10000 },
+            cookie
+          )
+        ).status
+      ).toBe(400)
+      expect(
+        (
+          await request(
+            "/income-confirmation?operationId=" + id + "&operationId=" + id,
+            { headers: cookie }
+          )
+        ).status
+      ).toBe(400)
+      await observeCatalogReads(async () => {
+        const preview = await request(pageUrl, { headers: cookie })
+        expect(preview.status).toBe(200)
+        const html = await preview.text()
+        expect(html).toContain("10.25 R$")
+        expect(html).toContain("Same synthetic concept")
+        expect(html).toContain("&lt;script&gt;")
+        expect(html).not.toContain(args.description)
+        expect(html).not.toContain(tokens.access_token)
+      })
+      await effects(0)
+      await erp
+        .collection(User.collectionName())
+        .updateOne({ userId }, { $set: { churchId: financeOtherChurch } })
+      expect((await request(pageUrl, { headers: cookie })).status).toBe(404)
+      expect((await action("confirm", id, cookie)).status).toBe(403)
+      await erp
+        .collection(User.collectionName())
+        .updateOne({ userId }, { $set: { churchId } })
+
+      // A change to the exact displayed selection or an already closed period
+      // denies the human action; the pending draft and ledger stay unchanged.
+      await erp
+        .collection("availability_accounts")
+        .updateOne(
+          { availabilityAccountId: args.availabilityAccountId },
+          { $set: { accountName: "Changed account" } }
+        )
+      expect((await action("confirm", id, cookie)).status).toBe(409)
+      await erp
+        .collection("availability_accounts")
+        .updateOne(
+          { availabilityAccountId: args.availabilityAccountId },
+          { $set: { accountName: "Same synthetic name" } }
+        )
+      await erp
+        .collection("availability_accounts")
+        .updateOne(
+          { availabilityAccountId: args.availabilityAccountId },
+          { $set: { symbol: "US$" } }
+        )
+      expect((await action("confirm", id, cookie)).status).toBe(409)
+      await erp
+        .collection("availability_accounts")
+        .updateOne(
+          { availabilityAccountId: args.availabilityAccountId },
+          { $set: { symbol: "R$" } }
+        )
+      await erp
+        .collection("financial_months")
+        .updateOne({ churchId }, { $set: { closed: true } })
+      expect((await action("confirm", id, cookie)).status).toBe(409)
+      await erp
+        .collection("financial_months")
+        .updateOne({ churchId }, { $set: { closed: false } })
+      await RolePermissionMongoRepository.getInstance().replacePermissions(
+        churchId,
+        roleId,
+        [contextPermission]
+      )
+      expect((await action("confirm", id, cookie)).status).toBe(403)
       await RolePermissionMongoRepository.getInstance().replacePermissions(
         churchId,
         roleId,
         [permission, contextPermission]
       )
-      await erp
-        .collection(Church.collectionName())
-        .updateOne({ churchId }, { $set: { name: "Synthetic first church" } })
-      await erp.collection(Church.collectionName()).insertOne(
-        Church.fromPrimitives({
-          churchId: financeOtherChurch,
-          status: ChurchStatus.ACTIVE,
-          name: "Synthetic other church",
-        }).toPrimitives()
+      expect((await operations.findOne({ operationId: id }))?.status).toBe(
+        "PENDING"
       )
-      await erp.collection(User.collectionName()).insertOne(
-        User.fromPrimitives({
-          userId: financeOtherUser,
-          email: financeOtherEmail,
-          password: hash,
-          name: "Other actor",
-          churchId: financeOtherChurch,
-          isActive: true,
-          isSuperUser: true,
-          createdAt: new Date(),
-        }).toPrimitives()
-      )
-      await erp
-        .collection(UserAssignment.collectionName())
-        .insertOne(
-          UserAssignment.create(financeOtherChurch, financeOtherUser, [
-            roleId,
-          ]).toPrimitives()
-        )
-      await RolePermissionMongoRepository.getInstance().replacePermissions(
-        financeOtherChurch,
-        roleId,
-        [permission]
-      )
-      const now = new Date()
-      const date = now.toISOString().slice(0, 10)
-      const account = (
-        id: string,
-        owner: string,
-        symbol: string,
-        accountType = "CASH",
-        active = true
-      ) => ({
-        availabilityAccountId: id,
-        churchId: owner,
-        accountName: "Same synthetic name",
-        accountType,
-        symbol,
-        balance: 100,
-        active,
-        createdAt: now,
-        lastUpdate: null,
-        source: { name: "private-source" },
+      await effects(0)
+
+      const [first, second] = await Promise.all([
+        action("confirm", id, cookie),
+        action("confirm", id, cookie),
+      ])
+      expect(first.status).toBe(200)
+      expect(second.status).toBe(200)
+      const receipt = await first.json()
+      expect(await second.json()).toEqual(receipt)
+      expect(receipt).toMatchObject({
+        operationId: id,
+        status: "CONFIRMED",
+        receipt: {
+          financialRecordId: "urn:financialRecord:" + id,
+          confirmedAt: expect.any(String),
+        },
       })
-      await erp
-        .collection("availability_accounts")
-        .insertMany([
-          account("income-cash-brl", churchId, "R$"),
-          account("income-cash-usd", churchId, "US$"),
-          account("income-bank", churchId, "R$", "BANK"),
-          account("income-inactive", churchId, "R$", "CASH", false),
-          account("foreign-cash", financeOtherChurch, "US$"),
-        ])
-      const concept = (
-        id: string,
-        owner: string,
-        type = "INCOME",
-        active = true
-      ) => ({
-        financialConceptId: id,
-        churchId: owner,
-        name: "Same synthetic concept",
-        type,
-        active,
-        description: "private-description",
-        createdAt: now,
-        statementCategory: "REVENUE",
-        affectsResult: true,
-        affectsCashFlow: true,
-        affectsBalance: false,
-        isOperational: true,
+      expect(
+        (
+          await sdk.callTool({
+            name: "get_income_operation_status",
+            arguments: { operationId: id },
+          })
+        ).structuredContent
+      ).toEqual(receipt)
+      const record = await erp
+        .collection("financial_records")
+        .findOne({ financialRecordId: receipt.receipt.financialRecordId })
+      expect(record).toMatchObject({
+        churchId,
+        createdBy: "Synthetic",
+        status: "CLEARED",
+        type: "INCOME",
+        source: "MANUAL",
+        amount: args.amount,
+        description: args.description,
+        date: new Date(date),
       })
-      await erp
-        .collection("financial_concepts")
-        .insertMany([
-          concept("income-concept-a", churchId),
-          concept("income-concept-b", churchId),
-          concept("outgo", churchId, "OUTGO"),
-          concept("income-inactive", churchId, "INCOME", false),
-          concept("foreign-concept", financeOtherChurch),
-        ])
-      await erp.collection("financial_months").insertMany(
-        [churchId, financeOtherChurch].map((owner) => ({
-          churchId: owner,
-          year: now.getUTCFullYear(),
-          month: now.getUTCMonth() + 1,
-          financialMonthId: `${now.getUTCFullYear()}-${now.getUTCMonth() + 1}:${owner}`,
-          closed: false,
-        }))
+      expect(record?.clearedAt).toBeInstanceOf(Date)
+      expect(record?.reconciledAt).toBeUndefined()
+      expect((await action("cancel", id, cookie)).status).toBe(200)
+      await effects(1)
+
+      const cancelled = await prepare()
+      expect(
+        await (await action("cancel", cancelled, cookie)).json()
+      ).toMatchObject({ status: "CANCELLED" })
+      expect(
+        await (await action("confirm", cancelled, cookie)).json()
+      ).toMatchObject({ status: "CANCELLED" })
+      const expired = await prepare()
+      await operations.updateOne(
+        { operationId: expired },
+        { $set: { expiresAt: new Date(Date.now() - 1000) } }
       )
+      expect(
+        await (await action("confirm", expired, cookie)).json()
+      ).toMatchObject({ status: "EXPIRED" })
+      expect(
+        await (await action("cancel", expired, cookie)).json()
+      ).toMatchObject({ status: "EXPIRED" })
+      await effects(1)
+
+      // A real ledger write followed by a synthetic failure must abort every
+      // effect and the CAS receipt. Afterwards the same operation can succeed.
+      const retryId = await prepare()
+      const execute = CreateFinancialRecord.prototype.execute
+      const failure = spyOn(
+        CreateFinancialRecord.prototype,
+        "execute"
+      ).mockImplementationOnce(async function (args, tx) {
+        await execute.call(this, args, tx)
+        throw new Error("Synthetic failure after ledger effects")
+      })
+      try {
+        expect((await action("confirm", retryId, cookie)).status).toBe(503)
+      } finally {
+        failure.mockRestore()
+      }
+      const pending = await operations.findOne({ operationId: retryId })
+      expect(pending?.status).toBe("PENDING")
+      expect(pending).not.toHaveProperty("receipt")
+      await effects(1)
+
+      // Simulate lost acknowledgement after a real commit, and failure to
+      // observe the receipt. Unknown is not a rejection; a same-ID replay
+      // consults the committed receipt and cannot produce a second record.
+      const run = DatabaseTransaction.run
+      const repository = McpIncomeOperationMongoRepository.getInstance()
+      const one = repository.one.bind(repository)
+      let lostAcknowledgement = false
+      const txFailure = spyOn(
+        DatabaseTransaction,
+        "run"
+      ).mockImplementationOnce(async (callback) => {
+        await run(callback)
+        lostAcknowledgement = true
+        throw new Error("Synthetic commit acknowledgement lost")
+      })
+      const receiptFailure = spyOn(repository, "one").mockImplementation(
+        async (...parameters) => {
+          if (lostAcknowledgement) {
+            lostAcknowledgement = false
+            throw new Error("Synthetic receipt read unavailable")
+          }
+          return one(...parameters)
+        }
+      )
+      try {
+        const unknown = await action("confirm", retryId, cookie)
+        expect(unknown.status).toBe(503)
+        expect(await unknown.json()).toEqual({ error: "outcome_unknown" })
+      } finally {
+        receiptFailure.mockRestore()
+        txFailure.mockRestore()
+      }
+      expect((await operations.findOne({ operationId: retryId }))?.status).toBe(
+        "CONFIRMED"
+      )
+      const replay = await action("confirm", retryId, cookie)
+      expect(replay.status).toBe(200)
+      expect(await replay.json()).toMatchObject({
+        operationId: retryId,
+        status: "CONFIRMED",
+        receipt: { financialRecordId: "urn:financialRecord:" + retryId },
+      })
+      await effects(2)
+
+      // Competing cancellation enters the real CAS while confirmation holds
+      // the document in its transaction. Only the committed winner survives.
+      const raceId = await prepare()
+      const claim = repository.confirmPending.bind(repository)
+      const cancel = repository.cancelPending.bind(repository)
+      let claimed!: () => void, entered!: () => void, release!: () => void
+      const claimedGate = new Promise<void>((resolve) => {
+        claimed = resolve
+      })
+      const cancelGate = new Promise<void>((resolve) => {
+        entered = resolve
+      })
+      const hold = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const claimSpy = spyOn(
+        repository,
+        "confirmPending"
+      ).mockImplementationOnce(async (...parameters) => {
+        const result = await claim(...parameters)
+        claimed()
+        await hold
+        return result
+      })
+      const cancelSpy = spyOn(
+        repository,
+        "cancelPending"
+      ).mockImplementationOnce(async (...parameters) => {
+        entered()
+        return cancel(...parameters)
+      })
+      try {
+        const inflight = action("confirm", raceId, cookie)
+        await claimedGate
+        const competing = action("cancel", raceId, cookie)
+        await cancelGate
+        release()
+        expect(await (await inflight).json()).toMatchObject({
+          status: "CONFIRMED",
+        })
+        expect(await (await competing).json()).toMatchObject({
+          status: "CONFIRMED",
+        })
+      } finally {
+        release()
+        cancelSpy.mockRestore()
+        claimSpy.mockRestore()
+      }
+      await effects(3)
+
+      const revokeId = await prepare()
+      const grant = await erp
+        .collection(McpGrant.collectionName())
+        .findOne({ userId, clientId, status: "ACTIVE" })
+      await book!.disconnect(cookie, grant!.grantId)
+      expect((await action("confirm", revokeId, cookie)).status).toBe(403)
+      expect(
+        await (await action("cancel", revokeId, cookie)).json()
+      ).toMatchObject({ status: "CANCELLED" })
+      expect((await action("confirm", id, cookie)).status).toBe(200)
+      expect((await request(pageUrl, { headers: cookie })).status).toBe(200)
+      await effects(3)
+    } finally {
+      await sdk.close()
+    }
+  }, 180000)
+
+  for (const version of [legacy, modern]) {
+    it(`exercises real income preparation tools on ${version} without accounting effects`, async () => {
+      await startBoundary("income")
+      const { date, permission, concept } = await seedIncomeFixture()
       const capabilities = [
         ...MCP_READ_SCOPES,
         ...MCP_INCOME_OAUTH_SCOPES,

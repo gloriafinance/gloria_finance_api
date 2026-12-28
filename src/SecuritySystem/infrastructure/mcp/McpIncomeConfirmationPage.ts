@@ -7,7 +7,8 @@ const copies = {
   "pt-BR": {
     title: "Confirmar receita recebida em caixa",
     login: "Entre na sua conta para revisar a preparação.",
-    pending: "Este é apenas um rascunho. Nenhum lançamento ou saldo foi alterado. Confirme somente se o dinheiro já foi recebido. O acesso e os dados serão verificados novamente.",
+    pending:
+      "Este é apenas um rascunho. Nenhum lançamento ou saldo foi alterado. Confirme somente se o dinheiro já foi recebido. O acesso e os dados serão verificados novamente.",
     confirmed: "Receita registrada.",
     cancelled: "Rascunho cancelado. Nenhum lançamento foi registrado.",
     expired: "Rascunho expirado. Nenhum lançamento foi registrado.",
@@ -21,14 +22,18 @@ const copies = {
     confirm: "Confirmar receita",
     cancel: "Cancelar rascunho",
     reload: "Atualizar estado",
-    denied: "A confirmação não está autorizada. Atualize a página para verificar o estado.",
-    rejected: "Não foi possível registrar com os dados atuais. Atualize a página para verificar o estado.",
-    unknown: "Não foi possível confirmar o resultado. Atualize a página para verificar o estado antes de tentar novamente.",
+    denied:
+      "A confirmação não está autorizada. Atualize a página para verificar o estado.",
+    rejected:
+      "Não foi possível registrar com os dados atuais. Atualize a página para verificar o estado.",
+    unknown:
+      "Não foi possível confirmar o resultado. Atualize a página para verificar o estado antes de tentar novamente.",
   },
   es: {
     title: "Confirmar ingreso recibido en efectivo",
     login: "Ingresa a tu cuenta para revisar la preparación.",
-    pending: "Este es solo un borrador. No se ha registrado ningún movimiento ni modificado saldos. Confirma únicamente si ya recibiste el dinero. Volveremos a verificar el acceso y los datos.",
+    pending:
+      "Este es solo un borrador. No se ha registrado ningún movimiento ni modificado saldos. Confirma únicamente si ya recibiste el dinero. Volveremos a verificar el acceso y los datos.",
     confirmed: "Ingreso registrado.",
     cancelled: "Borrador cancelado. No se registró ningún movimiento.",
     expired: "Borrador vencido. No se registró ningún movimiento.",
@@ -42,14 +47,18 @@ const copies = {
     confirm: "Confirmar ingreso",
     cancel: "Cancelar borrador",
     reload: "Actualizar estado",
-    denied: "La confirmación no está autorizada. Actualiza la página para verificar el estado.",
-    rejected: "No fue posible registrar con los datos actuales. Actualiza la página para verificar el estado.",
-    unknown: "No fue posible confirmar el resultado. Actualiza la página para comprobar el estado antes de intentar nuevamente.",
+    denied:
+      "La confirmación no está autorizada. Actualiza la página para verificar el estado.",
+    rejected:
+      "No fue posible registrar con los datos actuales. Actualiza la página para verificar el estado.",
+    unknown:
+      "No fue posible confirmar el resultado. Actualiza la página para comprobar el estado antes de intentar nuevamente.",
   },
   en: {
     title: "Confirm received cash income",
     login: "Sign in to your account to review the preparation.",
-    pending: "This is only a draft. No financial record or balance has changed. Confirm only if you already received the money. Access and details will be checked again.",
+    pending:
+      "This is only a draft. No financial record or balance has changed. Confirm only if you already received the money. Access and details will be checked again.",
     confirmed: "Income recorded.",
     cancelled: "Draft cancelled. No financial record was created.",
     expired: "Draft expired. No financial record was created.",
@@ -63,9 +72,12 @@ const copies = {
     confirm: "Confirm income",
     cancel: "Cancel draft",
     reload: "Refresh status",
-    denied: "Confirmation is not authorized. Refresh the page to check the status.",
-    rejected: "The income could not be recorded with the current details. Refresh the page to check the status.",
-    unknown: "The outcome could not be confirmed. Refresh the page to check the status before trying again.",
+    denied:
+      "Confirmation is not authorized. Refresh the page to check the status.",
+    rejected:
+      "The income could not be recorded with the current details. Refresh the page to check the status.",
+    unknown:
+      "The outcome could not be confirmed. Refresh the page to check the status before trying again.",
   },
 } as const
 
@@ -136,7 +148,8 @@ export function incomeConfirmationPage(
       [McpIncomeOperationStatus.CANCELLED]: text.cancelled,
       [McpIncomeOperationStatus.EXPIRED]: text.expired,
     }[preview.status]
-    const row = (label: string, value: string) => `<dt>${escape(label)}</dt><dd>${escape(value)}</dd>`
+    const row = (label: string, value: string) =>
+      `<dt>${escape(label)}</dt><dd>${escape(value)}</dd>`
     body = `<p id="income-state">${escape(statusText)}</p><dl>
       ${row(text.account, preview.accountName)}
       ${row(text.concept, preview.financialConceptName)}
@@ -147,7 +160,11 @@ export function incomeConfirmationPage(
       ${preview.receipt === undefined ? "" : row(text.receipt, preview.receipt.financialRecordId + " · " + preview.receipt.confirmedAt)}
       </dl>`
     if (preview.status === McpIncomeOperationStatus.PENDING) {
-      const form = (operation: "confirm" | "cancel", label: string, css: string) =>
+      const form = (
+        operation: "confirm" | "cancel",
+        label: string,
+        css: string
+      ) =>
         `<form method="post" data-operation="${operation}" data-operation-id="${escape(operationId)}" data-endpoint="${escape(pagePath + "/" + operation)}" ${common} data-denied="${escape(text.denied)}" data-rejected="${escape(text.rejected)}"><button type="submit" class="${css}" disabled>${escape(label)}</button></form>`
       body += `<div class="actions">${form("confirm", text.confirm, "primary")}${form("cancel", text.cancel, "secondary")}</div>`
     }

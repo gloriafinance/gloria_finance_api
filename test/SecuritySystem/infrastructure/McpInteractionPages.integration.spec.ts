@@ -37,6 +37,9 @@ import {
   MCP_READ_OAUTH_SCOPES,
 } from "@/SecuritySystem/infrastructure/mcp/GloriaMcpReadCatalog"
 import { MCP_READ_TOOL_POLICIES } from "@/SecuritySystem/infrastructure/mcp/McpReadToolPolicy"
+import { MCP_INCOME_OAUTH_SCOPES } from "@/SecuritySystem/infrastructure/mcp/GloriaMcpIncomeCatalog"
+import { MCP_INCOME_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpIncomeToolPolicy"
+import { McpIncomeOperation } from "@/Financial/domain/McpIncomeOperation"
 
 const testUri = process.env.MONGO_TEST_URI
 const suite = testUri ? describe : describe.skip
@@ -56,7 +59,8 @@ const requested = [
 ]
 const pagePaths = { login: "/mcp-login", consent: "/mcp-consent" }
 
-async function fixture() {
+async function fixture(income = false) {
+  const requestedScopes = income ? [...requested, MCP_INCOME_TOOL_POLICY.scope] : requested
   const temp = await mkdtemp(join(tmpdir(), "gloria-mcp-pages-"))
   const previousUri = process.env.MONGO_URI
   const uri = new URL(testUri!)
@@ -97,7 +101,7 @@ async function fixture() {
   }
   try {
     if (testTlsEdge)
-      edge = await McpTlsEdge.prepare(pagePaths.login, pagePaths.consent)
+      edge = await McpTlsEdge.prepare(pagePaths.login, pagePaths.consent, undefined, income)
     if (!edge) {
       const key = join(temp, "key.pem"),
         cert = join(temp, "cert.pem")
@@ -167,7 +171,7 @@ async function fixture() {
       resource: origin + "/mcp",
       loginPage: origin + pagePaths.login,
       consentPage: origin + pagePaths.consent,
-      scopes: [...MCP_READ_OAUTH_SCOPES],
+      scopes: income ? [...MCP_READ_OAUTH_SCOPES, MCP_INCOME_TOOL_POLICY.scope] : [...MCP_READ_OAUTH_SCOPES],
       secret: randomBytes(32).toString("hex"),
       operatorUserIds: [userId],
     }
@@ -230,6 +234,30 @@ async function fixture() {
       permissionId: "church:search",
     })
 
+    if (income) {
+      await erp.collection(Permission.collectionName()).insertOne(Permission.create({
+        permissionId: "financial_records:create", module: "financial_records", action: "create",
+        description: "Synthetic permission", isSystem: true,
+      }).toPrimitives())
+      await erp.collection("role_permissions").insertOne({
+        churchId, roleId: "synthetic-role", permissionId: "financial_records:create",
+      })
+      const now = new Date()
+      await erp.collection("availability_accounts").insertOne({
+        availabilityAccountId: "browser-income-cash", churchId, accountName: "Synthetic cash",
+        accountType: "CASH", symbol: "R$", balance: 100, active: true, createdAt: now, lastUpdate: null,
+      })
+      await erp.collection("financial_concepts").insertOne({
+        financialConceptId: "browser-income-concept", churchId, name: "Synthetic income",
+        type: "INCOME", active: true, statementCategory: "REVENUE", createdAt: now,
+        affectsResult: true, affectsCashFlow: true, affectsBalance: false, isOperational: true,
+      })
+      await erp.collection("financial_months").insertOne({
+        churchId, year: now.getUTCFullYear(), month: now.getUTCMonth() + 1,
+        financialMonthId: `${now.getUTCFullYear()}-${now.getUTCMonth()+1}:${churchId}`, closed: false,
+      })
+    }
+
     // Test-only command observation on real clients, never exposed via
     // product API. Attach to the actual pools constructed by composition.
     const connect = MongoClient.prototype.connect
@@ -247,6 +275,7 @@ async function fixture() {
     ) as Set<string>
     for (const collection of [User, Church, McpGrant, McpAuthorizationAttempt])
       registry.delete(collection.collectionName())
+    if (income) registry.delete(McpIncomeOperation.collectionName())
     let registrar: Headers,
       host: { clientId: string },
       config: McpHttpBoundaryConfig
@@ -259,7 +288,7 @@ async function fixture() {
         redirectUris: [redirectUri],
         applicationType: "web",
         authMethod: "none",
-        scopes: requested,
+        scopes: requestedScopes,
       })
       const verifier = await book.preregister(registrar, {
         kind: "resource-verifier",
@@ -275,6 +304,7 @@ async function fixture() {
           clientSecret: verifier.clientSecret,
         },
         connectionsPage: origin + "/connections",
+        ...(income ? { incomeConfirmationPage: origin + "/income-confirmation" } : {}),
         browserOrigins: [],
       }
       boundary = await McpHttpBoundary.open(
@@ -307,7 +337,7 @@ async function fixture() {
         client_id: clientId,
         redirect_uri: redirectUri,
         resource: oauth.resource,
-        scope: requested.join(" "),
+        scope: requestedScopes.join(" "),
         state,
         code_challenge: createHash("sha256")
           .update(verifier)
@@ -519,7 +549,8 @@ async function target(response: Response): Promise<URL> {
 async function authorizeConnection(
   f: Awaited<ReturnType<typeof fixture>>,
   clientId: string,
-  account = email
+  account = email,
+  consentedScopes: readonly string[] = [contextScope, "offline_access"]
 ) {
   const flow = f.begin(clientId)
   const loginUrl = await target(
@@ -537,7 +568,7 @@ async function authorizeConnection(
       "/oauth2/consent",
       {
         accept: true,
-        scope: [contextScope, "offline_access"].join(" "),
+        scope: consentedScopes.join(" "),
         oauth_query: consentUrl.search.slice(1),
       },
       cookie
@@ -1687,5 +1718,192 @@ suite("Real same-origin OAuth interaction pages", () => {
       }
     },
     60000
+  )
+
+  const browserIncomeIt = browserEnabled ? it : it.skip
+  browserIncomeIt(
+    "confirms and cancels prepared CASH income through actual Chromium first-party pages",
+    async () => {
+      const f = await fixture(true)
+      let browser: Browser | undefined
+      let sdk: Client | undefined
+      try {
+        const connection = await authorizeConnection(
+          f,
+          f.host.clientId,
+          email,
+          MCP_INCOME_OAUTH_SCOPES
+        )
+        sdk = new Client({ name: "synthetic-income", version: "1.0.0" })
+        await sdk.connect(
+          new StreamableHTTPClientTransport(new URL(f.oauth.resource), {
+            fetch: f.localFetch,
+            authProvider: { token: async () => connection.access_token },
+          })
+        )
+        const args = {
+          availabilityAccountId: "browser-income-cash",
+          financialConceptId: "browser-income-concept",
+          symbol: "R$",
+          amount: 15.125,
+          date: new Date().toISOString().slice(0, 10),
+          description:
+            'Synthetic <script>alert("never")</script> receipt detail',
+        }
+        async function prepare() {
+          const result = await sdk!.callTool({
+            name: "prepare_income",
+            arguments: args,
+          })
+          expect(result.isError).not.toBe(true)
+          return result.structuredContent as {
+            operationId: string
+            confirmationUrl: string
+          }
+        }
+        const draft = await prepare()
+        expect(draft.confirmationUrl).toBe(
+          f.origin + "/income-confirmation?operationId=" + draft.operationId
+        )
+        expect(
+          await f.erp.collection("financial_records").countDocuments({})
+        ).toBe(0)
+
+        browser = await puppeteer.launch({
+          headless: "shell",
+          pipe: true,
+          acceptInsecureCerts: !testTlsEdge,
+          ...(f.edge ? { env: f.edge.browserEnv } : {}),
+          args: [
+            "--no-sandbox",
+            "--disable-setuid-sandbox",
+            "--disable-background-networking",
+            "--disable-dev-shm-usage",
+            "--no-first-run",
+            "--no-proxy-server",
+            "--proxy-bypass-list=*",
+            "--host-resolver-rules=MAP host.localhost 127.0.0.1",
+          ],
+        })
+        const page = await browser.newPage()
+        await page.setExtraHTTPHeaders({ "Accept-Language": "es" })
+        await page.setRequestInterception(true)
+        const mutations: { body: unknown; origin: string | undefined }[] = []
+        page.on("request", (request) => {
+          const url = new URL(request.url())
+          if (url.origin !== f.origin) {
+            void request.abort()
+            return
+          }
+          if (
+            [
+              "/income-confirmation/confirm",
+              "/income-confirmation/cancel",
+            ].includes(url.pathname) &&
+            request.method() === "POST"
+          ) {
+            mutations.push({
+              body: JSON.parse(request.postData()!),
+              origin: request.headers().origin,
+            })
+          }
+          void request.continue()
+        })
+        await page.goto(draft.confirmationUrl, { waitUntil: "networkidle0" })
+        expect(await page.$("#email")).not.toBeNull()
+        expect(await page.$("#income-state")).toBeNull()
+        await page.type("#email", email)
+        await page.type("#password", password)
+        await Promise.all([
+          page.waitForNavigation({ waitUntil: "networkidle0" }),
+          page.click('form[data-operation="login"] button'),
+        ])
+        expect(
+          await page.$eval("#income-state", (el) => el.textContent)
+        ).toContain("solo un borrador")
+        expect(await page.$eval("article", (el) => el.textContent)).toContain(
+          "15.125 R$"
+        )
+        expect(await page.$eval("article", (el) => el.textContent)).toContain(
+          args.description
+        )
+        expect(await page.$("script:not([nonce])")).toBeNull()
+        expect(
+          await f.erp.collection("financial_records").countDocuments({})
+        ).toBe(0)
+        await Promise.all([
+          page.waitForNavigation({ waitUntil: "networkidle0" }),
+          page.click('form[data-operation="confirm"] button'),
+        ])
+        expect(await page.$eval("#income-state", (el) => el.textContent)).toBe(
+          "Ingreso registrado."
+        )
+        expect(await page.$eval("article", (el) => el.textContent)).toContain(
+          "urn:financialRecord:" + draft.operationId
+        )
+        expect(await page.$('form[data-operation="confirm"]')).toBeNull()
+        const status = await sdk.callTool({
+          name: "get_income_operation_status",
+          arguments: { operationId: draft.operationId },
+        })
+        expect(status.structuredContent).toMatchObject({
+          status: "CONFIRMED",
+          receipt: {
+            financialRecordId: "urn:financialRecord:" + draft.operationId,
+          },
+        })
+        const cancel = await prepare()
+        await page.goto(cancel.confirmationUrl, { waitUntil: "networkidle0" })
+        await Promise.all([
+          page.waitForNavigation({ waitUntil: "networkidle0" }),
+          page.click('form[data-operation="cancel"] button'),
+        ])
+        expect(
+          await page.$eval("#income-state", (el) => el.textContent)
+        ).toContain("Borrador cancelado")
+        expect(
+          (
+            await sdk.callTool({
+              name: "get_income_operation_status",
+              arguments: { operationId: cancel.operationId },
+            })
+          ).structuredContent
+        ).toMatchObject({ status: "CANCELLED" })
+        expect(mutations).toEqual([
+          {
+            body: { operationId: draft.operationId, confirm: true },
+            origin: f.origin,
+          },
+          {
+            body: { operationId: cancel.operationId, cancel: true },
+            origin: f.origin,
+          },
+        ])
+        expect(
+          await f.erp.collection("financial_records").countDocuments({})
+        ).toBe(1)
+        expect(
+          (
+            await f.erp
+              .collection("availability_accounts")
+              .findOne({ availabilityAccountId: args.availabilityAccountId })
+          )?.balance
+        ).toBe(115.125)
+        expect(await f.erp.collection("movement_bank").countDocuments({})).toBe(
+          0
+        )
+      } finally {
+        try {
+          await sdk?.close()
+        } finally {
+          try {
+            await browser?.close()
+          } finally {
+            await f.close()
+          }
+        }
+      }
+    },
+    120000
   )
 })

@@ -20,7 +20,9 @@ export const MCP_INCOME_OAUTH_SCOPES = Object.freeze([
 ])
 
 /** Opt-in candidate only. Does not add routes or change the six read tools. */
-export function createGloriaMcpIncomeCatalog(confirmationPage: URL): readonly McpToolRegistration[] {
+export function createGloriaMcpIncomeCatalog(
+  confirmationPage: URL
+): readonly McpToolRegistration[] {
   const accounts = AvailabilityAccountMongoRepository.getInstance()
   const concepts = FinancialConceptMongoRepository.getInstance()
   const operations = McpIncomeOperationMongoRepository.getInstance()

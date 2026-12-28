@@ -95,8 +95,14 @@ const disconnectBody = z.strictObject({
   confirm: z.literal(true),
 })
 const incomeOperationId = z.uuidv4()
-const incomeConfirmBody = z.strictObject({ operationId: incomeOperationId, confirm: z.literal(true) })
-const incomeCancelBody = z.strictObject({ operationId: incomeOperationId, cancel: z.literal(true) })
+const incomeConfirmBody = z.strictObject({
+  operationId: incomeOperationId,
+  confirm: z.literal(true),
+})
+const incomeCancelBody = z.strictObject({
+  operationId: incomeOperationId,
+  cancel: z.literal(true),
+})
 function interactionEndpoint(endpoint: McpEndpoint): boolean {
   return (
     endpoint === "login-page" ||
@@ -413,7 +419,9 @@ export class McpHttpBoundary {
       loginPage = new URL(config.oauth.loginPage),
       consentPage = new URL(config.oauth.consentPage),
       managementPage = new URL(config.connectionsPage),
-      incomePage = config.incomeConfirmationPage ? new URL(config.incomeConfirmationPage) : null
+      incomePage = config.incomeConfirmationPage
+        ? new URL(config.incomeConfirmationPage)
+        : null
     const reservedPage = (path: string) =>
       path === "/" ||
       [MCP_HTTP_PATH, issuer.pathname, "/.well-known"].some(
@@ -425,16 +433,27 @@ export class McpHttpBoundary {
       managementPage.pathname + "/disconnect",
     ]
     const incomePaths = incomePage
-      ? [incomePage.pathname, incomePage.pathname + "/confirm", incomePage.pathname + "/cancel"]
+      ? [
+          incomePage.pathname,
+          incomePage.pathname + "/confirm",
+          incomePage.pathname + "/cancel",
+        ]
       : []
     if (
-      config.oauth.scopes.includes(MCP_INCOME_TOOL_POLICY.scope) !== (incomePage !== null) ||
-      (incomePage !== null && (
-        incomePage.origin !== issuer.origin ||
-        incomePage.pathname.endsWith("/") ||
-        incomePaths.some(path => reservedPage(path) ||
-          [loginPage.pathname, consentPage.pathname, ...managementPaths].includes(path))
-      )) ||
+      config.oauth.scopes.includes(MCP_INCOME_TOOL_POLICY.scope) !==
+        (incomePage !== null) ||
+      (incomePage !== null &&
+        (incomePage.origin !== issuer.origin ||
+          incomePage.pathname.endsWith("/") ||
+          incomePaths.some(
+            (path) =>
+              reservedPage(path) ||
+              [
+                loginPage.pathname,
+                consentPage.pathname,
+                ...managementPaths,
+              ].includes(path)
+          ))) ||
       resource.pathname !== MCP_HTTP_PATH ||
       issuer.origin !== resource.origin ||
       issuer.pathname === MCP_HTTP_PATH ||
@@ -455,7 +474,9 @@ export class McpHttpBoundary {
     )
       throw new Error("Invalid MCP boundary origin/path policy")
     const registry = new McpToolRegistry(
-      incomePage ? [...tools, ...createGloriaMcpIncomeCatalog(incomePage)] : tools,
+      incomePage
+        ? [...tools, ...createGloriaMcpIncomeCatalog(incomePage)]
+        : tools,
       config.oauth.scopes
     )
     const security = await McpSecurity.open(config.oauth)
@@ -676,7 +697,10 @@ export class McpHttpBoundary {
       if (params.size !== 1 || !operationId.success)
         return interactionErrorPage(language, 400)
       try {
-        const preview = await this.#security.previewIncome(request.headers, operationId.data)
+        const preview = await this.#security.previewIncome(
+          request.headers,
+          operationId.data
+        )
         return incomeConfirmationPage(
           preview,
           language,
@@ -688,8 +712,10 @@ export class McpHttpBoundary {
         return interactionErrorPage(
           language,
           error instanceof McpAuthorizationError ||
-            (error instanceof McpIncomeOperationError && error.name === "MCP_INCOME_NOT_FOUND")
-            ? 404 : 503
+            (error instanceof McpIncomeOperationError &&
+              error.name === "MCP_INCOME_NOT_FOUND")
+            ? 404
+            : 503
         )
       }
     }
@@ -792,15 +818,25 @@ export class McpHttpBoundary {
       return this.manageIncome(normalized, endpoint)
     return this.#security.handle(normalized)
   }
-  private async manageIncome(request: Request, endpoint: "income-confirm" | "income-cancel"): Promise<Response> {
+  private async manageIncome(
+    request: Request,
+    endpoint: "income-confirm" | "income-cancel"
+  ): Promise<Response> {
     try {
-      const body = endpoint === "income-confirm"
-        ? await readJson(request, incomeConfirmBody)
-        : await readJson(request, incomeCancelBody)
-      const result = endpoint === "income-confirm"
-        ? await this.#security.confirmIncome(request.headers, body.operationId)
-        : await this.#security.cancelIncome(request.headers, body.operationId)
-      return result ? Response.json(result) : errorResponse(401, "invalid_session")
+      const body =
+        endpoint === "income-confirm"
+          ? await readJson(request, incomeConfirmBody)
+          : await readJson(request, incomeCancelBody)
+      const result =
+        endpoint === "income-confirm"
+          ? await this.#security.confirmIncome(
+              request.headers,
+              body.operationId
+            )
+          : await this.#security.cancelIncome(request.headers, body.operationId)
+      return result
+        ? Response.json(result)
+        : errorResponse(401, "invalid_session")
     } catch (error) {
       if (error instanceof APIError && error.statusCode === 400)
         return errorResponse(400, "invalid_request")
