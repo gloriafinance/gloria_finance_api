@@ -14,7 +14,7 @@ export type VerifiedMcpConsent = McpGrantReference & {
 
 export class ActivateMcpGrant {
   constructor(
-    private readonly grants: IMcpGrantRepository,
+    private readonly grants: Pick<IMcpGrantRepository, "one" | "activate">,
     private readonly identity: ResolveMcpIdentity
   ) {}
 

@@ -10,7 +10,7 @@ export type ProvisionMcpGrantRequest = {
 
 export class ProvisionMcpGrant {
   constructor(
-    private readonly grants: IMcpGrantRepository,
+    private readonly grants: Pick<IMcpGrantRepository, "provision">,
     private readonly identity: ResolveMcpIdentity
   ) {}
 

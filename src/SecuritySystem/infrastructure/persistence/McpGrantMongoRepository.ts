@@ -2,7 +2,7 @@ import {
   MongoRepository,
   type MongoReadOptions,
 } from "@abejarano/ts-mongodb-criteria"
-import { MongoServerError, type Collection } from "mongodb"
+import { MongoServerError, type Collection, type ClientSession } from "mongodb"
 import {
   McpGrant,
   McpGrantStatus,
@@ -34,19 +34,10 @@ export class McpGrantMongoRepository
   }
 
   async provision(grant: McpGrant): Promise<void> {
-    const data = grant.toPrimitives()
-    if (data.status !== McpGrantStatus.PENDING) {
-      throw new McpAuthorizationError("MCP_GRANT_INVALID_STATE")
-    }
-    const collection = await this.collection<McpGrantPrimitives>()
-    try {
-      await collection.insertOne(data, GRANT_WRITE_OPTIONS)
-    } catch (error) {
-      if (error instanceof MongoServerError && error.code === 11000) {
-        throw new McpAuthorizationError("MCP_GRANT_CONFLICT")
-      }
-      throw error
-    }
+    await insertPendingMcpGrant(
+      await this.collection<McpGrantPrimitives>(),
+      grant
+    )
   }
 
   // The base one() cannot express primary/linearizable/timeout. Keep its
@@ -84,46 +75,16 @@ export class McpGrantMongoRepository
   }
 
   async activate(grant: McpGrant): Promise<boolean> {
-    const { grantId, userId, churchId, clientId, status, scopes, updatedAt } =
-      grant.toPrimitives()
-    if (status !== McpGrantStatus.ACTIVE) {
-      throw new McpAuthorizationError("MCP_GRANT_INVALID_STATE")
-    }
-    const collection = await this.collection<McpGrantPrimitives>()
-    const result = await collection.updateOne(
-      {
-        grantId,
-        userId,
-        churchId,
-        clientId,
-        status: McpGrantStatus.PENDING,
-        scopes: { $all: scopes },
-      },
-      { $set: { status, scopes, updatedAt } },
-      GRANT_WRITE_OPTIONS
+    return activatePendingMcpGrant(
+      await this.collection<McpGrantPrimitives>(),
+      grant
     )
-    return result.modifiedCount === 1
   }
 
   async revoke(grant: McpGrant): Promise<void> {
-    const { grantId, userId, churchId, clientId, status, updatedAt } =
-      grant.toPrimitives()
-    if (status !== McpGrantStatus.REVOKED) {
-      throw new McpAuthorizationError("MCP_GRANT_INVALID_STATE")
-    }
+    const { grantId, userId, churchId, clientId } = grant.toPrimitives()
     const collection = await this.collection<McpGrantPrimitives>()
-    const result = await collection.updateOne(
-      {
-        grantId,
-        userId,
-        churchId,
-        clientId,
-        status: { $in: [McpGrantStatus.PENDING, McpGrantStatus.ACTIVE] },
-      },
-      { $set: { status, updatedAt } },
-      GRANT_WRITE_OPTIONS
-    )
-    if (result.modifiedCount === 0) {
+    if (!(await revokeLiveMcpGrant(collection, grant))) {
       // A competing revoke may have changed the local primary but not yet
       // reached majority. Confirm the exact generation durably before
       // acknowledging an idempotent no-op.
@@ -141,21 +102,96 @@ export class McpGrantMongoRepository
   }
 
   protected async ensureIndexes(collection: Collection): Promise<void> {
-    // Same definitions as the formal migration; fail closed if incompatible.
-    await collection.createIndex(
-      { grantId: 1 },
-      { name: "idx_mcp_grant_id_unique", unique: true, ...GRANT_WRITE_OPTIONS }
-    )
-    await collection.createIndex(
-      { userId: 1, churchId: 1, clientId: 1 },
-      {
-        name: "idx_mcp_grant_live_binding_unique",
-        unique: true,
-        ...GRANT_WRITE_OPTIONS,
-        partialFilterExpression: {
-          status: { $in: [McpGrantStatus.PENDING, McpGrantStatus.ACTIVE] },
-        },
-      }
-    )
+    await ensureMcpGrantIndexes(collection)
   }
+}
+
+export async function ensureMcpGrantIndexes(
+  collection: Collection
+): Promise<void> {
+  await collection.createIndex(
+    { grantId: 1 },
+    { name: "idx_mcp_grant_id_unique", unique: true, ...GRANT_WRITE_OPTIONS }
+  )
+  await collection.createIndex(
+    { userId: 1, churchId: 1, clientId: 1 },
+    {
+      name: "idx_mcp_grant_live_binding_unique",
+      unique: true,
+      ...GRANT_WRITE_OPTIONS,
+      partialFilterExpression: {
+        status: { $in: [McpGrantStatus.PENDING, McpGrantStatus.ACTIVE] },
+      },
+    }
+  )
+}
+
+// Only these concrete CAS operations are reused in the native attempt/grant
+// transaction. A transaction owns its write concern; standalone writes keep
+// the existing majority+journal options.
+export async function insertPendingMcpGrant(
+  collection: Collection<McpGrantPrimitives>,
+  grant: McpGrant,
+  session?: ClientSession
+): Promise<void> {
+  const data = grant.toPrimitives()
+  if (data.status !== McpGrantStatus.PENDING)
+    throw new McpAuthorizationError("MCP_GRANT_INVALID_STATE")
+  try {
+    await collection.insertOne(
+      data,
+      session ? { session } : GRANT_WRITE_OPTIONS
+    )
+  } catch (error) {
+    if (error instanceof MongoServerError && error.code === 11000)
+      throw new McpAuthorizationError("MCP_GRANT_CONFLICT")
+    throw error
+  }
+}
+
+export async function activatePendingMcpGrant(
+  collection: Collection<McpGrantPrimitives>,
+  grant: McpGrant,
+  session?: ClientSession
+): Promise<boolean> {
+  const { grantId, userId, churchId, clientId, status, scopes, updatedAt } =
+    grant.toPrimitives()
+  if (status !== McpGrantStatus.ACTIVE)
+    throw new McpAuthorizationError("MCP_GRANT_INVALID_STATE")
+  const result = await collection.updateOne(
+    {
+      grantId,
+      userId,
+      churchId,
+      clientId,
+      status: McpGrantStatus.PENDING,
+      scopes: { $all: scopes },
+    },
+    { $set: { status, scopes, updatedAt } },
+    session ? { session } : GRANT_WRITE_OPTIONS
+  )
+  return result.modifiedCount === 1
+}
+
+export async function revokeLiveMcpGrant(
+  collection: Collection<McpGrantPrimitives>,
+  grant: McpGrant,
+  session?: ClientSession
+): Promise<boolean> {
+  const { grantId, userId, churchId, clientId, status, updatedAt } =
+    grant.toPrimitives()
+  if (status !== McpGrantStatus.REVOKED)
+    throw new McpAuthorizationError("MCP_GRANT_INVALID_STATE")
+  const result = await collection.updateOne(
+    {
+      grantId,
+      userId,
+      churchId,
+      clientId,
+      status: { $in: [McpGrantStatus.PENDING, McpGrantStatus.ACTIVE] },
+    },
+    { $set: { status, updatedAt } },
+    session ? { session } : GRANT_WRITE_OPTIONS
+  )
+  return result.modifiedCount === 1
 }

@@ -12,6 +12,34 @@ const httpsUrl = z.string().refine((value) => {
     !url.search
   )
 })
+// OAuth response parameters cannot be supplied by a registered callback.
+const reservedCallbackFields = new Set([
+  "code",
+  "state",
+  "iss",
+  "error",
+  "error_description",
+  "error_uri",
+  "access_token",
+  "refresh_token",
+  "id_token",
+  "token_type",
+  "expires_in",
+  "scope",
+  "response",
+  "session_state",
+])
+export function isMcpRedirectUri(value: string): boolean {
+  if (!URL.canParse(value)) return false
+  const url = new URL(value)
+  return (
+    url.href === value &&
+    !value.includes("#") &&
+    !url.username &&
+    !url.password &&
+    ![...url.searchParams.keys()].some((key) => reservedCallbackFields.has(key))
+  )
+}
 const scope = z
   .string()
   .min(1)
@@ -55,7 +83,10 @@ export const mcpClientRegistrationSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("host"),
     name: z.string().min(1),
-    redirectUris: z.array(z.url()).min(1).refine(uniqueStrings),
+    redirectUris: z
+      .array(z.url().refine(isMcpRedirectUri))
+      .min(1)
+      .refine(uniqueStrings),
     applicationType: z.enum(["web", "native"]),
     authMethod: z.enum(["none", "client_secret_post"]),
     scopes: z.array(scope).min(1).refine(uniqueStrings),
