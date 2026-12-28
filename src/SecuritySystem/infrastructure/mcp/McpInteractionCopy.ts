@@ -21,6 +21,8 @@ type InteractionCopy = {
   permit: string
   deny: string
   readOnly: string
+  combinedConsentTitle: string
+  combinedNote: string
   expenseConsentTitle: string
   expenseNote: string
   incomeConsentTitle: string
@@ -58,6 +60,10 @@ const copies: Record<Language, InteractionCopy> = {
     deny: "Negar acesso",
     readOnly:
       "Nenhuma destas permissões permite criar ou alterar registros. O acesso também depende das suas permissões atuais na igreja.",
+    combinedConsentTitle:
+      "Autorizar acesso e preparação de receitas e despesas",
+    combinedNote:
+      "Preparar receitas ou despesas não registra dinheiro, não efetua pagamentos nem modifica saldos. A confirmação pessoal no Gloria Finance é obrigatória. O acesso depende das suas permissões atuais.",
     expenseConsentTitle: "Autorizar acesso e preparação de despesas",
     expenseNote:
       "Preparar um lançamento não modifica saldos. Confirmação pessoal obrigatória.",
@@ -138,6 +144,9 @@ const copies: Record<Language, InteractionCopy> = {
     deny: "Denegar acceso",
     readOnly:
       "Ninguno de estos permisos permite crear ni cambiar registros. El acceso también depende de tus permisos actuales en la iglesia.",
+    combinedConsentTitle: "Autorizar acceso y preparación de ingresos y gastos",
+    combinedNote:
+      "Preparar ingresos o gastos no registra dinero, no ejecuta pagos ni modifica saldos. La confirmación personal en Gloria Finance es obligatoria. El acceso depende de tus permisos actuales.",
     expenseConsentTitle: "Autorizar acceso y preparación de gastos",
     expenseNote:
       "Preparar un registro no modifica saldos. Es obligatoria la confirmación personal.",
@@ -217,6 +226,9 @@ const copies: Record<Language, InteractionCopy> = {
     deny: "Deny access",
     readOnly:
       "None of these permissions allow creating or changing records. Access also depends on your current permissions in the church.",
+    combinedConsentTitle: "Authorize access and income and expense preparation",
+    combinedNote:
+      "Preparing income or expenses does not record money, make payments or change balances. Personal confirmation in Gloria Finance is required. Access depends on your current permissions.",
     expenseConsentTitle: "Authorize access and expense preparation",
     expenseNote:
       "Preparing a record does not change balances. Personal confirmation is required.",

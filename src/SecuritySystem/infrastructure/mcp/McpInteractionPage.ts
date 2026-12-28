@@ -188,13 +188,16 @@ export function interactionPage(
   const preparesExpense =
     preview.kind === "consent" &&
     preview.scopes.includes(MCP_EXPENSE_TOOL_POLICY.scope)
+  const preparesBoth = preparesIncome && preparesExpense
   const title = login
     ? copy.loginTitle
-    : preparesExpense
-      ? copy.expenseConsentTitle
-      : preparesIncome
-        ? copy.incomeConsentTitle
-        : copy.consentTitle
+    : preparesBoth
+      ? copy.combinedConsentTitle
+      : preparesExpense
+        ? copy.expenseConsentTitle
+        : preparesIncome
+          ? copy.incomeConsentTitle
+          : copy.consentTitle
   const intro = login
     ? copy.loginIntro
     : preparesIncome || preparesExpense
@@ -222,7 +225,7 @@ export function interactionPage(
         })
         .join(
           ""
-        )}</fieldset><p class="muted">${escapeHtml(preparesExpense ? copy.expenseNote : preparesIncome ? copy.incomeNote : copy.readOnly)}</p>`
+        )}</fieldset><p class="muted">${escapeHtml(preparesBoth ? copy.combinedNote : preparesExpense ? copy.expenseNote : preparesIncome ? copy.incomeNote : copy.readOnly)}</p>`
   }
   const content = `<h1>${escapeHtml(title)}</h1><p>${escapeHtml(intro)}</p>${details}
     <form id="interaction" method="post" data-kind="${preview.kind}" data-endpoint="${escapeHtml(endpoint)}" data-consent-path="${escapeHtml(consentPath)}" data-working="${escapeHtml(copy.working)}" data-restart="${escapeHtml(copy.restart)}" data-invalid-credentials="${escapeHtml(copy.invalidCredentials)}" data-choose="${escapeHtml(choose)}">
