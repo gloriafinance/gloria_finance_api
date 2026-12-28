@@ -49,6 +49,7 @@ const prepareOutput = z.strictObject({
   operationId,
   status: z.literal(McpIncomeOperationStatus.PENDING),
   confirmationRequired: z.literal(true),
+  confirmationUrl: z.url(),
   expiresAt: timestamp,
   amount,
   date: calendarDate,
@@ -94,12 +95,13 @@ export function createIncomeOptionsTool(
 }
 
 export function createPrepareIncomeTool(
-  useCase: PrepareMcpIncome
+  useCase: PrepareMcpIncome,
+  confirmationPage: URL
 ): McpToolRegistration {
   return McpToolRegistration.define({
     name: "prepare_income",
     description:
-      "Prepare a draft of income already received in CASH. Select exact account and income concept IDs from list_income_options and state the currency symbol declared by the user. No financial record, payment, or balance change occurs. Personal confirmation in Gloria Finance is required; this tool cannot confirm the operation.",
+      "Prepare a draft of income already received in CASH. Select exact account and income concept IDs from list_income_options and state the currency symbol declared by the user. No financial record, payment, or balance change occurs. Personal confirmation in Gloria Finance is required; ask the user to open confirmationUrl. This tool cannot confirm the operation.",
     inputSchema: prepareInput,
     outputSchema: prepareOutput,
     annotations: { readOnlyHint: false, destructiveHint: false },
@@ -111,10 +113,13 @@ export function createPrepareIncomeTool(
       })
       context.signal.throwIfAborted()
       const data = operation.toPrimitives()
+      const confirmationUrl = new URL(confirmationPage)
+      confirmationUrl.searchParams.set("operationId", data.operationId)
       return mcpReadResult(prepareOutput, {
         operationId: data.operationId,
         status: data.status,
         confirmationRequired: true,
+        confirmationUrl: confirmationUrl.href,
         expiresAt: data.expiresAt.toISOString(),
         amount: data.amount,
         date: data.date.toISOString().slice(0, 10),

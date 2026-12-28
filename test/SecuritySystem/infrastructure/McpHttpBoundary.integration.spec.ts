@@ -58,7 +58,7 @@ import {
   MCP_READ_OAUTH_SCOPES,
 } from "@/SecuritySystem/infrastructure/mcp/GloriaMcpReadCatalog"
 import { MCP_READ_RESULT_BYTES } from "@/SecuritySystem/infrastructure/mcp/McpReadResult"
-import { createGloriaMcpIncomeCatalog, MCP_INCOME_OAUTH_SCOPES } from "@/SecuritySystem/infrastructure/mcp/GloriaMcpIncomeCatalog"
+import { MCP_INCOME_OAUTH_SCOPES } from "@/SecuritySystem/infrastructure/mcp/GloriaMcpIncomeCatalog"
 import { MCP_INCOME_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpIncomeToolPolicy"
 import { McpIncomeOperationMongoRepository } from "@/Financial/infrastructure/persistence/McpIncomeOperationMongoRepository"
 import {
@@ -321,10 +321,11 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         clientSecret: verifier.clientSecret,
       },
       connectionsPage: publicOrigin + "/connections",
+      ...(mode === "income" ? { incomeConfirmationPage: publicOrigin + "/income-confirmation" } : {}),
       browserOrigins: [browserOrigin],
     }
     const tools =
-      mode === "catalog" ? createGloriaMcpReadCatalog() : mode === "income" ? [...createGloriaMcpReadCatalog(), ...createGloriaMcpIncomeCatalog()] : fixtureTools()
+      mode === "catalog" || mode === "income" ? createGloriaMcpReadCatalog() : fixtureTools()
     boundary = await McpHttpBoundary.open(config, tools)
     const adapter = new ChurchBankingWebhookBunAdapter({
       beforeFetch: (request, server, next) =>
@@ -3510,6 +3511,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         expect(result).not.toHaveProperty("receipt")
         expect(result).not.toHaveProperty("description")
         const operationId = result.operationId as string
+        expect(result.confirmationUrl).toBe(publicOrigin + "/income-confirmation?operationId=" + operationId)
         const draft = await operations.findOne({ operationId })
         expect(draft).toMatchObject({
           operationId,

@@ -27,7 +27,7 @@ export class PrepareMcpIncome {
     private readonly accounts: IAvailabilityAccountRepository,
     private readonly concepts: IFinancialConceptRepository,
     private readonly financialMonth: FinancialMonthValidator,
-    private readonly operations: IMcpIncomeOperationRepository
+    private readonly operations: Pick<IMcpIncomeOperationRepository, "create">
   ) {}
 
   async execute(

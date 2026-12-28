@@ -20,7 +20,7 @@ export class ProvisionMcpGrant {
     // userId is authenticated by the trusted authorization-server integration.
     const identity = await this.identity.execute(request.userId)
     const grant = McpGrant.create(
-      { ...identity, clientId: request.clientId },
+      { userId: identity.userId, churchId: identity.churchId, clientId: request.clientId },
       request.requestedScopes
     )
     await this.grants.provision(grant)
