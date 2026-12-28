@@ -1,6 +1,7 @@
 import { AccountType } from "./enums/AccountType.enum"
 import { IdentifyEntity } from "@/Shared/adapter/IdentifyEntity.adapter"
 import { DateBR } from "@/Shared/helpers/date"
+import { GenericException } from "@/Shared/domain"
 import {
   AggregateRoot,
   type AggregateRelations,
@@ -21,7 +22,7 @@ export class AvailabilityAccount extends AggregateRoot {
   private balance: number
   private active: boolean
   private accountType: AccountType
-  private lastMove: Date
+  private lastUpdate: Date | null | undefined = null
   private createdAt: Date
   private source?: any
   private symbol: string
@@ -57,7 +58,7 @@ export class AvailabilityAccount extends AggregateRoot {
     account.balance = plainData.balance
     account.active = plainData.active
     account.accountType = plainData.accountType
-    account.lastMove = plainData.lastMove
+    account.lastUpdate = plainData.lastUpdate
     account.createdAt = plainData.createdAt
     account.source = plainData.source
     account.symbol = plainData.symbol
@@ -81,6 +82,26 @@ export class AvailabilityAccount extends AggregateRoot {
     return this.availabilityAccountId
   }
 
+  getBalance(): number {
+    return this.balance
+  }
+
+  isActive(): boolean {
+    return this.active
+  }
+
+  /** Last applied movement date, null when no timestamp was recorded. */
+  getLastUpdate(): Date | null {
+    if (this.lastUpdate === null) return null
+    if (
+      !(this.lastUpdate instanceof Date) ||
+      !Number.isFinite(this.lastUpdate.getTime())
+    ) {
+      throw new GenericException("Invalid availability account timestamp")
+    }
+    return this.lastUpdate
+  }
+
   getType(): AccountType {
     return this.accountType
   }
@@ -99,12 +120,12 @@ export class AvailabilityAccount extends AggregateRoot {
 
   decreaseBalance(amount: number) {
     this.balance -= amount
-    this.lastMove = DateBR()
+    this.lastUpdate = DateBR()
   }
 
   increaseBalance(amount: number) {
     this.balance += amount
-    this.lastMove = DateBR()
+    this.lastUpdate = DateBR()
   }
 
   getSymbol() {
@@ -119,7 +140,7 @@ export class AvailabilityAccount extends AggregateRoot {
       balance: this.balance,
       active: this.active,
       accountType: this.accountType,
-      lastUpdate: this.lastMove,
+      lastUpdate: this.lastUpdate,
       createdAt: this.createdAt,
       source: this.source,
       symbol: this.symbol,
