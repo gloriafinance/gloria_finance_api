@@ -167,6 +167,8 @@ describe("MCP grant and trusted authorization", () => {
     expect(await f.authorize.execute(active, requirement)).toEqual({
       userId: binding.userId,
       churchId: binding.churchId,
+      grantId: active.grantId,
+      clientId: active.clientId,
     })
     expect(f.users.one).toHaveBeenCalledWith({ userId: binding.userId })
     expect(f.churches.one).toHaveBeenCalledWith({ churchId: binding.churchId })
@@ -209,6 +211,8 @@ describe("MCP grant and trusted authorization", () => {
     await expect(f.authorize.execute(fresh, requirement)).resolves.toEqual({
       userId: binding.userId,
       churchId: binding.churchId,
+      grantId: fresh.grantId,
+      clientId: fresh.clientId,
     })
   })
 
@@ -540,6 +544,8 @@ describe("MCP grant and trusted authorization", () => {
     expect(await authorize.execute(active, requirement)).toEqual({
       userId: binding.userId,
       churchId: binding.churchId,
+      grantId: active.grantId,
+      clientId: active.clientId,
     })
     permissionIds = []
     await expect(authorize.execute(active, requirement)).rejects.toMatchObject({

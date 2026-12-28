@@ -1,4 +1,6 @@
 import { FindChurchById } from "@/Church/applications/church/FindChurchById"
+import { McpIncomeOperationMongoRepository } from "@/Financial/infrastructure/persistence/McpIncomeOperationMongoRepository"
+import { MCP_INCOME_TOOL_POLICY } from "../mcp/McpIncomeToolPolicy"
 import { ChurchMongoRepository } from "@/Church/infrastructure/persistence/ChurchMongoRepository"
 import { CacheProviderService } from "@/Shared/infrastructure/services/CacheProvider.service"
 import { MakeLogin } from "../../applications/MakeLogin"
@@ -54,6 +56,9 @@ export class McpSecurity {
     await churches.initializeIndexes()
     await grants.initializeIndexes()
     await attempts.initializeIndexes()
+    if (config.scopes.includes(MCP_INCOME_TOOL_POLICY.scope)) {
+      await McpIncomeOperationMongoRepository.getInstance().initializeIndexes()
+    }
     await policy.assertCurrent()
     const identity = new ResolveMcpIdentity(users, churches)
     const authentication = new AuthenticateMcpUser(

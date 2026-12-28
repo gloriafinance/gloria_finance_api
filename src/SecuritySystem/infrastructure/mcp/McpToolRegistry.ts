@@ -9,7 +9,7 @@ import {
   defineMcpToolRequirement,
   type McpToolRequirement,
 } from "../../applications/mcp/AuthorizeMcpTool"
-import type { McpIdentity } from "../../applications/mcp/ResolveMcpIdentity"
+import type { McpGrantReference } from "../../domain/McpGrant"
 export type McpToolContext = {
   signal: AbortSignal
   progress: (progress: number, total: number) => Promise<void>
@@ -17,7 +17,7 @@ export type McpToolContext = {
 type Authorize = (
   auth: AuthInfo,
   requirement: McpToolRequirement
-) => Promise<McpIdentity>
+) => Promise<McpGrantReference>
 type RunAuthorizedTool = (
   work: () => Promise<CallToolResult>
 ) => Promise<CallToolResult>
@@ -46,7 +46,7 @@ export class McpToolRegistration {
     requirement: McpToolRequirement
     execute(
       args: z.output<T>,
-      identity: McpIdentity,
+      identity: McpGrantReference,
       context: McpToolContext
     ): Promise<CallToolResult>
   }): McpToolRegistration {
