@@ -338,7 +338,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       },
       connectionsPage: publicOrigin + "/connections",
       ...((mode === "income" || mode === "expense") ? { incomeConfirmationPage: publicOrigin + (nestedIncome ? "/interaction" : "/income-confirmation") } : {}),
-      ...(mode === "purchase" ? { purchaseConfirmationPage: publicOrigin + "/purchase-confirmation" } : {}),
+      ...(mode === "purchase" ? { purchaseConfirmationPage: publicOrigin + (nestedIncome ? "/interaction" : "/purchase-confirmation") } : {}),
       ...(mode === "expense" ? { expenseConfirmationPage: publicOrigin + "/expense-confirmation" } : {}),
       browserOrigins: [browserOrigin],
     }
@@ -4145,6 +4145,28 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     for (const path of ["/interaction/unknown", "/interaction/oauth/oauth2/register", "/interaction/oauth/oauth2/introspect"]) {
       expect((await request(path)).status).toBe(404)
     }
+  }, 20000)
+
+  it("resolves registered nested OAuth endpoints before blocking unknown purchase descendants", async () => {
+    await startBoundary("purchase", true)
+    const scopes = [MCP_PURCHASE_TOOL_POLICY.scope, "offline_access"]
+    const authorization = await begin(scopes)
+    expect((await request(authorization.login.pathname + authorization.login.search)).status).toBe(200)
+    const flow = await logged(authorization)
+    expect((await request("/interaction/consent?" + flow.query, { headers: flow.cookie })).status).toBe(200)
+    const target = await redirect(await json("/interaction/oauth/oauth2/consent", {
+      accept: true, scope: scopes.join(" "), oauth_query: flow.query,
+    }, flow.cookie))
+    expect(target.searchParams.get("state")).toBe(authorization.state)
+    const response = await exchange({
+      grant_type: "authorization_code", code: target.searchParams.get("code")!,
+      redirect_uri: redirectUri, code_verifier: authorization.codeVerifier,
+    })
+    expect(response.status).toBe(200)
+    const token = (await response.json()) as { access_token: string }
+    expect(Boolean(token.access_token)).toBe(true)
+    for (const path of ["/interaction/unknown", "/interaction/oauth/oauth2/register", "/interaction/oauth/oauth2/introspect"])
+      expect((await request(path)).status).toBe(404)
   }, 20000)
 
   it("confirms or cancels income only through the first-party session and atomically commits the exact ledger receipt", async () => {
