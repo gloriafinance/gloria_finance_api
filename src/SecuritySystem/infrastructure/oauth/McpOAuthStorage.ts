@@ -5,7 +5,12 @@ import { MongoClient, type Db, type IndexSpecification } from "mongodb"
 const { ConnectionString } =
   require("mongodb-connection-string-url") as typeof import("mongodb-connection-string-url")
 
-type ProviderIndex = { key: IndexSpecification; name: string; unique: boolean }
+type ProviderIndex = {
+  key: IndexSpecification
+  name: string
+  unique: boolean
+  expireAfterSeconds?: number
+}
 
 // Better Auth 1.7.32 model names are preserved in the dedicated database.
 // Explicitly create/verify SDK indexes before starting auth: its field-index
@@ -52,6 +57,15 @@ const PROVIDER_INDEXES: Record<string, ProviderIndex[]> = {
     index("oauthAccessToken", "userId"),
     index("oauthAccessToken", "authorizationCodeId"),
     index("oauthAccessToken", "refreshId"),
+  ],
+  mcpRefreshUse: [
+    index("mcpRefreshUse", "tokenHash", true),
+    {
+      key: { expiresAt: 1 },
+      name: "idx_mcp_refresh_use_ttl",
+      unique: false,
+      expireAfterSeconds: 0,
+    },
   ],
   oauthConsent: [
     index("oauthConsent", "clientId"),
@@ -130,6 +144,9 @@ export class McpOAuthStorage {
           await collection.createIndex(definition.key, {
             name: definition.name,
             unique: definition.unique,
+            ...(definition.expireAfterSeconds === undefined
+              ? {}
+              : { expireAfterSeconds: definition.expireAfterSeconds }),
           })
         } catch {
           throw new McpOAuthStorageError(
@@ -146,7 +163,7 @@ export class McpOAuthStorage {
           Boolean(found.unique) !== definition.unique ||
           found.partialFilterExpression ||
           found.sparse ||
-          found.expireAfterSeconds !== undefined ||
+          found.expireAfterSeconds !== definition.expireAfterSeconds ||
           found.collation !== undefined
         ) {
           throw new McpOAuthStorageError(

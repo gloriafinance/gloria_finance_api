@@ -1,6 +1,6 @@
 # MCP-DEV-02.2A · Infraestructura OAuth del proveedor
 
-Se incorpora Better Auth y OAuth Provider **1.7.32**, con Mongo adapter oficial 1.7.32. Esta fase prepara la infraestructura, la autenticación de Gloria y el preregistro interno. **No expone un handler, ninguna ruta OAuth/MCP ni permite emitir código/token**. La instancia Better Auth y su API genérica son privadas en tiempo de ejecución; solo se exponen métodos internos específicos de login, metadata, preregistro y cierre. No se modifica app/bootstrap/REST.
+Se incorpora Better Auth y OAuth Provider **1.7.32**, con Mongo adapter oficial 1.7.32. Esta fase prepara la infraestructura, la autenticación de Gloria y el preregistro interno. **En esta entrega A no se exponía un handler, ninguna ruta OAuth/MCP ni se permitía emitir código/token.** La entrega B agrega únicamente un adapter interno protegido, descrito en [ciclo OAuth y grant](mcp-oauth-grant-lifecycle.md); sigue sin rutas productivas. La instancia Better Auth y su API genérica son privadas en tiempo de ejecución; solo se exponen métodos internos específicos de login, metadata, preregistro y cierre. No se modifica app/bootstrap/REST.
 
 ## Identidad
 

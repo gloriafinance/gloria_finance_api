@@ -15,10 +15,12 @@ export function gloriaLoginPlugin(authentication: AuthenticateMcpUser) {
         "/gloria/login",
         {
           method: "POST",
-          metadata: { SERVER_ONLY: true },
           body: z.strictObject({
             email: z.email(),
             password: z.string().min(1),
+            // Internal operator login has no OAuth flow; the HTTP adapter
+            // requires the provider-signed query before exposing this route.
+            oauth_query: z.string().min(1).optional(),
           }),
         },
         async (ctx) => {
