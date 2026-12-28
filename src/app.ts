@@ -16,8 +16,6 @@ import { RateLimitModule } from "@/Shared/infrastructure/modules/RateLimitModule
 import { MongoDBService } from "@/bootstrap/MongoDB.service.ts"
 import { ChurchBankingWebhookBunAdapter } from "@/Webhook/infrastructure/http/ChurchBankingWebhookBun.adapter.ts"
 
-export const APP_DIR = __dirname
-
 const socketIOService = SocketIOService.getInstance()
 
 const server = new BunKitServer(Number(process.env.APP_PORT || 8080), {
