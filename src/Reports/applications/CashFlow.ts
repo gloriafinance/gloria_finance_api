@@ -6,7 +6,7 @@ export class CashFlow {
   constructor(private readonly repository: ICashFlowRepository) {}
 
   async execute(filter: CashFlowFilters) {
-    this.logger.info("Starting Cash flow Report")
+    this.logger.info("Starting Cash flow Report", filter)
 
     return this.repository.getCashFlowDirectReport(filter)
   }

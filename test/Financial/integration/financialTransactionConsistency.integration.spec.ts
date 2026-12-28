@@ -1273,7 +1273,9 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
           },
         })
       ).rejects.toThrow(
-        typeof bankId === "string" ? "Bank not found" : "has no bank source"
+        typeof bankId === "string"
+          ? "Bank not found"
+          : "Availability account ownership or bank binding mismatch"
       )
       expect(await getAccount(ACCOUNT_BANK_ID)).toMatchObject({ balance: 1000 })
       for (const collection of [
