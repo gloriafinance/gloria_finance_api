@@ -77,7 +77,19 @@ trust store global ni se usa un host externo.
 - Host original exacto incluido puerto antes de sobrescribir al upstream.
   No confía Forwarded/XFF/XFP/X-Real-IP externos; `proxy_pass_request_headers
   off`, headers MCP/OAuth/UI requeridos explícitos, Host fijo,
-  X-Forwarded-Proto https derivado del listener TLS. Origin externo se
+  X-Forwarded-Proto https derivado del listener TLS. Content-Encoding
+  no vacío declarado se conserva para que la frontera rechace codificación
+  distinta de identity antes del cuerpo; no transformar un login con gzip
+  declarado en login válido sin codificación. Pruebas raw TLS rechazan
+  Content-Encoding identity+gzip y Authorization/Origin duplicados; el
+  login identity legítimo conserva su contrato. Con Nginx estándar una
+  variable de header explícitamente vacío equivale a ausente para
+  `proxy_set_header`: verificado Content-Encoding vacío nativo presente
+  (`""`) llega ausente por el proxy. No hay descompresión ni cambio de
+  contenido/autoridad; no se afirma equivalencia de sintaxis vacío/ausente.
+  Origin vacío sigue rechazado en POST UI por Origin obligatorio antes
+  del body, sin mutar sesión/ERP. Si el edge externo exige distinción
+  exacta vacío/ausente, validarla con su parser antes del release. Origin externo se
   preserva exacto si permitido (o ausente), jamás se reemplaza por trusted;
   Bun conserva obligatoriedad CSRF de UI antes del body. Cookie solo
   donde la frontera existente permite; token programático no cookie.

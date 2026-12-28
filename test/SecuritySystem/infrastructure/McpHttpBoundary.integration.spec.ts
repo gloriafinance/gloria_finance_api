@@ -3997,6 +3997,170 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     20000
   )
 
+  edgeIt(
+    "preserves Content-Encoding and rejects ambiguous raw credentials and Origin through trusted TLS",
+    async () => {
+      await startBoundary("fixture")
+      if (!tlsEdge) throw new Error("Missing Nginx TLS fixture")
+      const loginBody = JSON.stringify({ email, password })
+      const original = await erp
+        .collection(User.collectionName())
+        .findOne({ userId })
+      const sessions = await auth
+        .collection("session")
+        .countDocuments({ userId })
+      const requestLogin = (contentEncoding: string) =>
+        request("/connections/login", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Encoding": contentEncoding,
+            Origin: publicOrigin,
+          },
+          body: loginBody,
+        })
+      // Valid credentials and plain JSON intentionally mislabeled as gzip:
+      // the proxy must not silently reinterpret this as unencoded login.
+      const rejected = await requestLogin("gzip")
+      expect(rejected.status).toBe(415)
+      expect(await rejected.json()).toEqual({ error: "unsupported_media_type" })
+      const noLogin = async () => {
+        expect(
+          await auth.collection("session").countDocuments({ userId })
+        ).toBe(sessions)
+        expect(
+          (await erp.collection(User.collectionName()).findOne({ userId }))
+            ?.lastLogin
+        ).toEqual(original?.lastLogin)
+      }
+      await noLogin()
+      const rawPost = (path: string, headers: string[], body: string) =>
+        new Promise<number>((resolve, reject) => {
+          let reply = "",
+            settled = false
+          const socket = tlsConnect(
+            {
+              host: "127.0.0.1",
+              port: Number(new URL(publicOrigin).port),
+              ca: tlsEdge!.ca,
+            },
+            () => {
+              socket.write(
+                [
+                  "POST " + path + " HTTP/1.1",
+                  "Host: " + new URL(publicOrigin).host,
+                  "Content-Type: application/json",
+                  "Content-Length: " + Buffer.byteLength(body),
+                  "Connection: close",
+                  ...headers,
+                  "",
+                  "",
+                ].join("\r\n") + body
+              )
+            }
+          )
+          const fail = (error: Error) => {
+            if (!settled) {
+              settled = true
+              clearTimeout(timer)
+              socket.destroy()
+              reject(error)
+            }
+          }
+          const timer = setTimeout(
+            () => fail(new Error("Raw TLS request deadline")),
+            5000
+          )
+          socket.on("data", (chunk) => {
+            reply += chunk.toString()
+          })
+          socket.on("error", fail)
+          socket.on("end", () => {
+            if (settled) return
+            const match = /^HTTP\/1\.1 (\d{3})/.exec(reply)
+            if (!match) {
+              fail(new Error("Missing raw TLS response status"))
+              return
+            }
+            settled = true
+            clearTimeout(timer)
+            socket.destroy()
+            resolve(Number(match[1]))
+          })
+          socket.on("close", () => {
+            if (!settled) fail(new Error("Raw TLS closed without response"))
+          })
+        })
+      for (const originHeaders of [
+        ["Origin:"],
+        ["Origin: " + publicOrigin, "Origin: https://untrusted.example"],
+        ["Origin: https://untrusted.example", "Origin: " + publicOrigin],
+        ["Origin: " + publicOrigin, "Origin: " + publicOrigin],
+      ]) {
+        const status = await rawPost(
+          "/connections/login",
+          originHeaders,
+          loginBody
+        )
+        expect([400, 403]).toContain(status)
+        await noLogin()
+      }
+      expect(
+        await rawPost(
+          "/connections/login",
+          [
+            "Origin: " + publicOrigin,
+            "Content-Encoding: identity",
+            "Content-Encoding: gzip",
+          ],
+          loginBody
+        )
+      ).toBe(415)
+      await noLogin()
+      const accepted = await requestLogin("identity")
+      expect(accepted.status).toBe(204)
+      expect(accepted.headers.getSetCookie().length).toBe(1)
+      expect(await auth.collection("session").countDocuments({ userId })).toBe(
+        sessions + 1
+      )
+      const tokens = await issue()
+      const bearer = "Bearer " + tokens.access_token
+      expect((await mcp(bearer, "tools/list")).status).toBe(200)
+      const body = JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+        params: {
+          _meta: {
+            [PROTOCOL_VERSION_META_KEY]: modern,
+            [CLIENT_CAPABILITIES_META_KEY]: {},
+          },
+        },
+      })
+      for (const authHeaders of [
+        ["Authorization: " + bearer, "Authorization: Bearer synthetic-invalid"],
+        ["Authorization: Bearer synthetic-invalid", "Authorization: " + bearer],
+        ["Authorization: " + bearer, "Authorization: " + bearer],
+      ]) {
+        const status = await rawPost(
+          "/mcp",
+          [
+            "Accept: application/json, text/event-stream",
+            "MCP-Protocol-Version: " + modern,
+            "MCP-Method: tools/list",
+            ...authHeaders,
+          ],
+          body
+        )
+        expect([400, 401]).toContain(status)
+      }
+      const logs = await tlsEdge.logs()
+      expect(logs.access + logs.error).not.toContain(tokens.access_token)
+      expect(logs.access + logs.error).not.toContain(password)
+    },
+    15000
+  )
+
   it("preserves streaming progress and aborts pending tool without buffering the response", async () => {
     await startBoundary("fixture")
     const tokens = await issue()
