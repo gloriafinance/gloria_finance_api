@@ -1,8 +1,11 @@
 # DEV06.1 · Registro financiero manual REST
 
 **Corrección de frontera del origen financiero.** Backport P1 aislado a partir de main
-`f7a71ce54adbe991703dd87fe8bc955e9ab31f7a`, con los cinco archivos de código
-idénticos a #206 (`45b699d4f8523689550589511fb658e22cc4127a`). No incluye
+`f7a71ce54adbe991703dd87fe8bc955e9ab31f7a`, con cuatro archivos de código
+idénticos a #206 (`45b699d4f8523689550589511fb658e22cc4127a`) y una sola
+adaptación del controller: leer `account.toPrimitives().active` exacto,
+porque el getter `isActive()` existe en integración #195, no en main.
+No alterar el modelo ni sus timestamps. No incluye
 la integración MCP, #195/#196, dependencias ni nuevas migraciones.
 DRAFT retenido: no merge ni despliegue.
 

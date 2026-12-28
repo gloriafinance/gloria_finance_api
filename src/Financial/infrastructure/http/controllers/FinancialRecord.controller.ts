@@ -458,7 +458,7 @@ export class FinancialRecordController {
     if (
       account.getChurchId() !== churchId ||
       account.getAvailabilityAccountId() !== availabilityAccountId ||
-      account.isActive() !== true ||
+      account.toPrimitives().active !== true ||
       !Object.values(AccountType).includes(account.getType()) ||
       account.getType() === AccountType.INVESTMENT
     ) {
