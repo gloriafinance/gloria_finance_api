@@ -56,9 +56,11 @@ const copies: Record<Language, InteractionCopy> = {
     readOnly:
       "Nenhuma destas permissões permite criar ou alterar registros. O acesso também depende das suas permissões atuais na igreja.",
     incomeConsentTitle: "Autorizar acesso e preparação de receitas",
-    incomeConsentIntro: "Escolha quais consultas ou preparações o aplicativo poderá fazer em nome da sua igreja.",
+    incomeConsentIntro:
+      "Escolha quais consultas ou preparações o aplicativo poderá fazer em nome da sua igreja.",
     incomeChoose: "Selecione pelo menos uma permissão.",
-    incomeNote: "Preparar uma receita não registra dinheiro nem modifica saldos. A confirmação pessoal no Gloria Finance é obrigatória. O acesso depende das suas permissões atuais.",
+    incomeNote:
+      "Preparar uma receita não registra dinheiro nem modifica saldos. A confirmação pessoal no Gloria Finance é obrigatória. O acesso depende das suas permissões atuais.",
     working: "Aguarde…",
     invalidCredentials: "E-mail ou senha inválidos. Tente novamente.",
     restart:
@@ -95,7 +97,8 @@ const copies: Record<Language, InteractionCopy> = {
       },
       [MCP_INCOME_TOOL_POLICY.scope]: {
         label: "Preparar receitas em caixa",
-        detail: "Consultar opções de conta e conceito, preparar receitas recebidas e consultar o estado da preparação. Não registra dinheiro; requer confirmação pessoal.",
+        detail:
+          "Consultar opções de conta e conceito, preparar receitas recebidas e consultar o estado da preparação. Não registra dinheiro; requer confirmação pessoal.",
       },
       offline_access: {
         label: "Manter a conexão",
@@ -125,9 +128,11 @@ const copies: Record<Language, InteractionCopy> = {
     readOnly:
       "Ninguno de estos permisos permite crear ni cambiar registros. El acceso también depende de tus permisos actuales en la iglesia.",
     incomeConsentTitle: "Autorizar acceso y preparación de ingresos",
-    incomeConsentIntro: "Elige qué consultas o preparaciones podrá realizar la aplicación en nombre de tu iglesia.",
+    incomeConsentIntro:
+      "Elige qué consultas o preparaciones podrá realizar la aplicación en nombre de tu iglesia.",
     incomeChoose: "Selecciona al menos un permiso.",
-    incomeNote: "Preparar un ingreso no registra dinero ni modifica saldos. La confirmación personal en Gloria Finance es obligatoria. El acceso depende de tus permisos actuales.",
+    incomeNote:
+      "Preparar un ingreso no registra dinero ni modifica saldos. La confirmación personal en Gloria Finance es obligatoria. El acceso depende de tus permisos actuales.",
     working: "Espera un momento…",
     invalidCredentials: "Correo o contraseña no válidos. Intenta de nuevo.",
     restart:
@@ -163,7 +168,8 @@ const copies: Record<Language, InteractionCopy> = {
       },
       [MCP_INCOME_TOOL_POLICY.scope]: {
         label: "Preparar ingresos en efectivo",
-        detail: "Consultar opciones de cuenta y concepto, preparar ingresos recibidos y consultar el estado del borrador. No registra dinero; requiere confirmación personal.",
+        detail:
+          "Consultar opciones de cuenta y concepto, preparar ingresos recibidos y consultar el estado del borrador. No registra dinero; requiere confirmación personal.",
       },
       offline_access: {
         label: "Mantener la conexión",
@@ -193,9 +199,11 @@ const copies: Record<Language, InteractionCopy> = {
     readOnly:
       "None of these permissions allow creating or changing records. Access also depends on your current permissions in the church.",
     incomeConsentTitle: "Authorize access and income preparation",
-    incomeConsentIntro: "Choose which queries or preparations the application can perform on behalf of your church.",
+    incomeConsentIntro:
+      "Choose which queries or preparations the application can perform on behalf of your church.",
     incomeChoose: "Select at least one permission.",
-    incomeNote: "Preparing income does not record money or change balances. Personal confirmation in Gloria Finance is required. Access depends on your current permissions.",
+    incomeNote:
+      "Preparing income does not record money or change balances. Personal confirmation in Gloria Finance is required. Access depends on your current permissions.",
     working: "Please wait…",
     invalidCredentials: "Invalid email or password. Please try again.",
     restart:
@@ -232,7 +240,8 @@ const copies: Record<Language, InteractionCopy> = {
       },
       [MCP_INCOME_TOOL_POLICY.scope]: {
         label: "Prepare received cash income",
-        detail: "List account and concept options, prepare received income and read draft status. Does not record money; requires personal confirmation.",
+        detail:
+          "List account and concept options, prepare received income and read draft status. Does not record money; requires personal confirmation.",
       },
       offline_access: {
         label: "Keep the connection",

@@ -174,10 +174,19 @@ export function interactionPage(
 ): Response {
   const { copy } = interactionCopy(acceptLanguage)
   const login = preview.kind === "login"
-  const preparesIncome = preview.kind === "consent" &&
+  const preparesIncome =
+    preview.kind === "consent" &&
     preview.scopes.includes(MCP_INCOME_TOOL_POLICY.scope)
-  const title = login ? copy.loginTitle : preparesIncome ? copy.incomeConsentTitle : copy.consentTitle
-  const intro = login ? copy.loginIntro : preparesIncome ? copy.incomeConsentIntro : copy.consentIntro
+  const title = login
+    ? copy.loginTitle
+    : preparesIncome
+      ? copy.incomeConsentTitle
+      : copy.consentTitle
+  const intro = login
+    ? copy.loginIntro
+    : preparesIncome
+      ? copy.incomeConsentIntro
+      : copy.consentIntro
   const choose = preparesIncome ? copy.incomeChoose : copy.choose
   const endpoint = issuerPath + (login ? "/gloria/login" : "/oauth2/consent")
   const details = `<dl><dt>${escapeHtml(copy.client)}</dt><dd>${escapeHtml(preview.clientName)}</dd>
@@ -197,7 +206,9 @@ export function interactionPage(
           const text = copy.scopes[scope]!
           return `<label class="option"><input type="checkbox" name="scope" value="${escapeHtml(scope)}"><span><strong>${escapeHtml(text.label)}</strong><small>${escapeHtml(text.detail)}</small></span></label>`
         })
-        .join("")}</fieldset><p class="muted">${escapeHtml(preparesIncome ? copy.incomeNote : copy.readOnly)}</p>`
+        .join(
+          ""
+        )}</fieldset><p class="muted">${escapeHtml(preparesIncome ? copy.incomeNote : copy.readOnly)}</p>`
   }
   const content = `<h1>${escapeHtml(title)}</h1><p>${escapeHtml(intro)}</p>${details}
     <form id="interaction" method="post" data-kind="${preview.kind}" data-endpoint="${escapeHtml(endpoint)}" data-consent-path="${escapeHtml(consentPath)}" data-working="${escapeHtml(copy.working)}" data-restart="${escapeHtml(copy.restart)}" data-invalid-credentials="${escapeHtml(copy.invalidCredentials)}" data-choose="${escapeHtml(choose)}">

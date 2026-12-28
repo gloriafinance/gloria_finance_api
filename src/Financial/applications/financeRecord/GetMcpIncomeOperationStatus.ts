@@ -17,7 +17,12 @@ export class GetMcpIncomeOperationStatus {
       status: operation.statusAt(new Date()),
       expiresAt: data.expiresAt.toISOString(),
       ...(data.status === McpIncomeOperationStatus.CONFIRMED
-        ? { receipt: { financialRecordId: data.receipt.financialRecordId, confirmedAt: data.receipt.confirmedAt.toISOString() } }
+        ? {
+            receipt: {
+              financialRecordId: data.receipt.financialRecordId,
+              confirmedAt: data.receipt.confirmedAt.toISOString(),
+            },
+          }
         : {}),
     }
   }

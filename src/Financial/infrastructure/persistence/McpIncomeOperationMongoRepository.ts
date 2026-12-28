@@ -5,7 +5,8 @@ import type { IMcpIncomeOperationRepository } from "../../domain/interfaces/McpI
 
 export class McpIncomeOperationMongoRepository
   extends MongoRepository<McpIncomeOperation>
-  implements IMcpIncomeOperationRepository {
+  implements IMcpIncomeOperationRepository
+{
   private static instance: McpIncomeOperationMongoRepository
 
   private constructor() {

@@ -1,4 +1,9 @@
-import { AccountType, ConceptType, type IAvailabilityAccountRepository, type IFinancialConceptRepository } from "@/FinanceConfig/domain"
+import {
+  AccountType,
+  ConceptType,
+  type IAvailabilityAccountRepository,
+  type IFinancialConceptRepository,
+} from "@/FinanceConfig/domain"
 import type { FinancialMonthValidator } from "@/ConsolidatedFinancial/applications/FinancialMonthValidator"
 import type { McpGrantReference } from "@/SecuritySystem/domain/McpGrant"
 import { Logger } from "@/Shared/adapter"
@@ -25,7 +30,10 @@ export class PrepareMcpIncome {
     private readonly operations: IMcpIncomeOperationRepository
   ) {}
 
-  async execute(reference: McpGrantReference, request: PrepareMcpIncomeRequest): Promise<McpIncomeOperation> {
+  async execute(
+    reference: McpGrantReference,
+    request: PrepareMcpIncomeRequest
+  ): Promise<McpIncomeOperation> {
     const now = new Date()
     const today = new Date(now.toISOString().slice(0, 10))
     if (request.date > today) {
@@ -45,7 +53,13 @@ export class PrepareMcpIncome {
       active: true,
       type: ConceptType.INCOME,
     }
-    this.logger.info("Preparing received CASH income", { accountFilter, conceptFilter })
+    this.logger.info("Preparing received CASH income", {
+      accountFilter,
+      conceptFilter,
+      amount: request.amount,
+      symbol: request.symbol,
+      date: request.date,
+    })
     const [account, concept] = await Promise.all([
       this.accounts.one(accountFilter),
       this.concepts.one(conceptFilter),
@@ -55,7 +69,9 @@ export class PrepareMcpIncome {
     }
     const symbol = account.getSymbol()
     if (symbol !== request.symbol) {
-      throw new GenericException("Selected account does not match the requested currency")
+      throw new GenericException(
+        "Selected account does not match the requested currency"
+      )
     }
 
     // Early user feedback only. CreateFinancialRecord will check the accounting
@@ -66,14 +82,20 @@ export class PrepareMcpIncome {
       month: request.date.getUTCMonth() + 1,
     })
 
-    const operation = McpIncomeOperation.create(reference, {
-      ...request,
-      symbol,
-      accountName: account.getAccountName(),
-      financialConceptName: concept.getName(),
-    }, now)
+    const operation = McpIncomeOperation.create(
+      reference,
+      {
+        ...request,
+        symbol,
+        accountName: account.getAccountName(),
+        financialConceptName: concept.getName(),
+      },
+      now
+    )
     await this.operations.create(operation)
-    this.logger.info("Income operation prepared", { operationId: operation.toPrimitives().operationId })
+    this.logger.info("Income operation prepared", {
+      operationId: operation.toPrimitives().operationId,
+    })
     return operation
   }
 }

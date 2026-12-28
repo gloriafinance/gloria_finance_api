@@ -58,6 +58,9 @@ import {
   MCP_READ_OAUTH_SCOPES,
 } from "@/SecuritySystem/infrastructure/mcp/GloriaMcpReadCatalog"
 import { MCP_READ_RESULT_BYTES } from "@/SecuritySystem/infrastructure/mcp/McpReadResult"
+import { createGloriaMcpIncomeCatalog, MCP_INCOME_OAUTH_SCOPES } from "@/SecuritySystem/infrastructure/mcp/GloriaMcpIncomeCatalog"
+import { MCP_INCOME_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpIncomeToolPolicy"
+import { McpIncomeOperationMongoRepository } from "@/Financial/infrastructure/persistence/McpIncomeOperationMongoRepository"
 import {
   MCP_READ_SCOPES,
   MCP_READ_TOOL_POLICIES,
@@ -208,6 +211,10 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       "cost_centers_master",
       "financial_records",
       "schedule_events",
+      "financial_concepts",
+      "financial_months",
+      "mcp_income_operations",
+      "movement_bank",
     ])
       await erp.collection(name).deleteMany({})
     for (const name of [
@@ -267,11 +274,11 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
 
   // Explicitly select the product composition or fault-injection fixture.
   // Both reuse the same real local OAuth, Mongo and Bun listener setup.
-  async function startBoundary(mode: "catalog" | "fixture") {
+  async function startBoundary(mode: "catalog" | "fixture" | "income") {
     if (testTlsEdge)
       tlsEdge = await McpTlsEdge.prepare("/login", "/consent", edgePort)
     const enabledScopes =
-      mode === "catalog" ? [...MCP_READ_OAUTH_SCOPES] : scopes
+      mode === "catalog" ? [...MCP_READ_OAUTH_SCOPES] : mode === "income" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES] : scopes
     const oauth = {
       mongoUri: uri,
       issuer,
@@ -317,7 +324,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       browserOrigins: [browserOrigin],
     }
     const tools =
-      mode === "catalog" ? createGloriaMcpReadCatalog() : fixtureTools()
+      mode === "catalog" ? createGloriaMcpReadCatalog() : mode === "income" ? [...createGloriaMcpReadCatalog(), ...createGloriaMcpIncomeCatalog()] : fixtureTools()
     boundary = await McpHttpBoundary.open(config, tools)
     const adapter = new ChurchBankingWebhookBunAdapter({
       beforeFetch: (request, server, next) =>
@@ -3181,6 +3188,523 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     },
     120000
   )
+
+
+  for (const version of [legacy, modern]) {
+    it(`exercises real income preparation tools on ${version} without accounting effects`, async () => {
+      await startBoundary("income")
+      const scope = MCP_INCOME_TOOL_POLICY.scope
+      const permission = MCP_INCOME_TOOL_POLICY.permissionsAnyOf[0]
+      await storePermissions([permission, contextPermission])
+      await RolePermissionMongoRepository.getInstance().replacePermissions(
+        churchId,
+        roleId,
+        [permission, contextPermission]
+      )
+      await erp
+        .collection(Church.collectionName())
+        .updateOne({ churchId }, { $set: { name: "Synthetic first church" } })
+      await erp.collection(Church.collectionName()).insertOne(
+        Church.fromPrimitives({
+          churchId: financeOtherChurch,
+          status: ChurchStatus.ACTIVE,
+          name: "Synthetic other church",
+        }).toPrimitives()
+      )
+      await erp.collection(User.collectionName()).insertOne(
+        User.fromPrimitives({
+          userId: financeOtherUser,
+          email: financeOtherEmail,
+          password: hash,
+          name: "Other actor",
+          churchId: financeOtherChurch,
+          isActive: true,
+          isSuperUser: true,
+          createdAt: new Date(),
+        }).toPrimitives()
+      )
+      await erp
+        .collection(UserAssignment.collectionName())
+        .insertOne(
+          UserAssignment.create(financeOtherChurch, financeOtherUser, [
+            roleId,
+          ]).toPrimitives()
+        )
+      await RolePermissionMongoRepository.getInstance().replacePermissions(
+        financeOtherChurch,
+        roleId,
+        [permission]
+      )
+      const now = new Date()
+      const date = now.toISOString().slice(0, 10)
+      const account = (
+        id: string,
+        owner: string,
+        symbol: string,
+        accountType = "CASH",
+        active = true
+      ) => ({
+        availabilityAccountId: id,
+        churchId: owner,
+        accountName: "Same synthetic name",
+        accountType,
+        symbol,
+        balance: 100,
+        active,
+        createdAt: now,
+        lastUpdate: null,
+        source: { name: "private-source" },
+      })
+      await erp
+        .collection("availability_accounts")
+        .insertMany([
+          account("income-cash-brl", churchId, "R$"),
+          account("income-cash-usd", churchId, "US$"),
+          account("income-bank", churchId, "R$", "BANK"),
+          account("income-inactive", churchId, "R$", "CASH", false),
+          account("foreign-cash", financeOtherChurch, "US$"),
+        ])
+      const concept = (
+        id: string,
+        owner: string,
+        type = "INCOME",
+        active = true
+      ) => ({
+        financialConceptId: id,
+        churchId: owner,
+        name: "Same synthetic concept",
+        type,
+        active,
+        description: "private-description",
+        createdAt: now,
+        statementCategory: "REVENUE",
+        affectsResult: true,
+        affectsCashFlow: true,
+        affectsBalance: false,
+        isOperational: true,
+      })
+      await erp
+        .collection("financial_concepts")
+        .insertMany([
+          concept("income-concept-a", churchId),
+          concept("income-concept-b", churchId),
+          concept("outgo", churchId, "OUTGO"),
+          concept("income-inactive", churchId, "INCOME", false),
+          concept("foreign-concept", financeOtherChurch),
+        ])
+      await erp.collection("financial_months").insertMany(
+        [churchId, financeOtherChurch].map((owner) => ({
+          churchId: owner,
+          year: now.getUTCFullYear(),
+          month: now.getUTCMonth() + 1,
+          financialMonthId: `${now.getUTCFullYear()}-${now.getUTCMonth() + 1}:${owner}`,
+          closed: false,
+        }))
+      )
+      const capabilities = [
+        ...MCP_READ_SCOPES,
+        ...MCP_INCOME_OAUTH_SCOPES,
+      ].sort()
+      const metadata = await discoverAuthorizationServerMetadata(issuer, {
+        fetchFn: edgeFetch,
+        protocolVersion: version,
+      })
+      expect(metadata?.scopes_supported?.slice().sort()).toEqual(capabilities)
+
+      // Verify the real consent preview explicitly explains the draft-only scope.
+      const flow = await begin(MCP_INCOME_OAUTH_SCOPES)
+      const login = await logged(flow)
+      for (const [locale, label] of [
+        ["pt-BR", "Preparar receitas em caixa"],
+        ["es", "Preparar ingresos en efectivo"],
+        ["en", "Prepare received cash income"],
+      ]) {
+        const response = await request("/consent?" + login.query, {
+          headers: {
+            cookie: login.cookie.get("cookie")!,
+            accept: "text/html",
+            "accept-language": locale,
+          },
+        })
+        expect(response.status).toBe(200)
+        const html = await response.text()
+        expect(html).toContain(label)
+        expect(html).toContain('name="scope" value="mcp:income:prepare"')
+      }
+      const target = await redirect(
+        await json(
+          "/oauth/oauth2/consent",
+          {
+            accept: true,
+            scope: MCP_INCOME_OAUTH_SCOPES.join(" "),
+            oauth_query: login.query,
+          },
+          login.cookie
+        )
+      )
+      const exchangeResult = await exchange({
+        grant_type: "authorization_code",
+        code: target.searchParams.get("code")!,
+        redirect_uri: redirectUri,
+        code_verifier: flow.codeVerifier,
+      })
+      expect(exchangeResult.status).toBe(200)
+      const tokensA = (await exchangeResult.json()) as { access_token: string }
+      const tokensB = await issue(MCP_INCOME_OAUTH_SCOPES, financeOtherEmail)
+      const sdk = await connectForToken(tokensA.access_token, version)
+      const other = await connectForToken(tokensB.access_token, version)
+      let readOnly: Client | undefined
+      let reconnect: Client | undefined
+      const operations = erp.collection("mcp_income_operations")
+      const grant = await erp
+        .collection(McpGrant.collectionName())
+        .findOne({ userId, clientId, status: "ACTIVE" })
+      const actual = await MongoClientFactory.createClient()
+      const writes: string[] = []
+      const monitor = (event: CommandStartedEvent) => {
+        if (
+          event.databaseName === erp.databaseName &&
+          ["insert", "update", "delete", "findAndModify"].includes(
+            event.commandName
+          )
+        ) {
+          writes.push(String(event.command[event.commandName]))
+        }
+      }
+      actual.on("commandStarted", monitor)
+      try {
+        const listed = await sdk.listTools()
+        expect(listed.tools.map((tool) => tool.name)).toEqual([
+          "list_income_options",
+          "prepare_income",
+          "get_income_operation_status",
+        ])
+        for (const tool of listed.tools) {
+          expect(tool.annotations?.readOnlyHint).toBe(
+            tool.name !== "prepare_income"
+          )
+          expect(tool.annotations?.destructiveHint).toBe(false)
+          expect(tool.inputSchema.additionalProperties).toBe(false)
+        }
+        const options = await sdk.callTool({
+          name: "list_income_options",
+          arguments: {},
+        })
+        expect(options.isError).not.toBe(true)
+        const data = options.structuredContent!
+        expect(data.accounts).toEqual(
+          expect.arrayContaining([
+            {
+              availabilityAccountId: "income-cash-brl",
+              name: "Same synthetic name",
+              symbol: "R$",
+            },
+            {
+              availabilityAccountId: "income-cash-usd",
+              name: "Same synthetic name",
+              symbol: "US$",
+            },
+          ])
+        )
+        expect(data.accounts).toHaveLength(2)
+        expect(data.concepts).toEqual(
+          expect.arrayContaining([
+            {
+              financialConceptId: "income-concept-a",
+              name: "Same synthetic concept",
+            },
+            {
+              financialConceptId: "income-concept-b",
+              name: "Same synthetic concept",
+            },
+          ])
+        )
+        expect(data.concepts).toHaveLength(2)
+        expect(
+          (await other.callTool({ name: "list_income_options", arguments: {} }))
+            .structuredContent
+        ).toEqual({
+          accounts: [
+            {
+              availabilityAccountId: "foreign-cash",
+              name: "Same synthetic name",
+              symbol: "US$",
+            },
+          ],
+          concepts: [
+            {
+              financialConceptId: "foreign-concept",
+              name: "Same synthetic concept",
+            },
+          ],
+        })
+        expect(JSON.stringify(options)).not.toContain("private-")
+
+        const args = {
+          availabilityAccountId: "income-cash-brl",
+          financialConceptId: "income-concept-a",
+          symbol: "R$",
+          amount: 25.125,
+          date,
+          description: "Synthetic income detail",
+        }
+        for (const invalid of [
+          { ...args, symbol: "US$" },
+          { ...args, symbol: " R$" },
+          { ...args, availabilityAccountId: "foreign-cash" },
+          { ...args, availabilityAccountId: "income-bank" },
+          { ...args, availabilityAccountId: "income-inactive" },
+          { ...args, financialConceptId: "foreign-concept" },
+          { ...args, financialConceptId: "outgo" },
+          { ...args, financialConceptId: "income-inactive" },
+          { ...args, amount: "25.125" },
+          { ...args, amount: 0 },
+          { ...args, amount: -1 },
+          { ...args, date: "2026-02-30" },
+          {
+            ...args,
+            date: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+          },
+          { ...args, churchId: financeOtherChurch },
+          { ...args, status: "CLEARED" },
+          { ...args, symbol: undefined },
+        ]) {
+          expect(
+            (await sdk.callTool({ name: "prepare_income", arguments: invalid }))
+              .isError
+          ).toBe(true)
+        }
+        await erp
+          .collection("financial_months")
+          .updateOne({ churchId }, { $set: { closed: true } })
+        expect(
+          (await sdk.callTool({ name: "prepare_income", arguments: args }))
+            .isError
+        ).toBe(true)
+        await erp
+          .collection("financial_months")
+          .updateOne({ churchId }, { $set: { closed: false } })
+        expect(await operations.countDocuments({})).toBe(0)
+        const prepared = await sdk.callTool({
+          name: "prepare_income",
+          arguments: args,
+        })
+        expect(prepared.isError).not.toBe(true)
+        const result = prepared.structuredContent!
+        expect(result).toMatchObject({
+          status: "PENDING",
+          confirmationRequired: true,
+          amount: 25.125,
+          date,
+          symbol: "R$",
+          accountName: "Same synthetic name",
+          financialConceptName: "Same synthetic concept",
+        })
+        expect(prepared.content).toEqual([
+          { type: "text", text: JSON.stringify(result) },
+        ])
+        expect(result).not.toHaveProperty("financialRecordId")
+        expect(result).not.toHaveProperty("receipt")
+        expect(result).not.toHaveProperty("description")
+        const operationId = result.operationId as string
+        const draft = await operations.findOne({ operationId })
+        expect(draft).toMatchObject({
+          operationId,
+          userId,
+          churchId,
+          clientId,
+          grantId: grant!.grantId,
+          financialRecordId: "urn:financialRecord:" + operationId,
+          ...args,
+          date: new Date(date),
+          status: "PENDING",
+        })
+        expect(draft!.expiresAt.getTime() - draft!.createdAt.getTime()).toBe(
+          15 * 60 * 1000
+        )
+        expect(await operations.countDocuments({})).toBe(1)
+        expect(writes).toEqual(["mcp_income_operations"])
+        expect(
+          await erp.collection("financial_records").countDocuments({})
+        ).toBe(0)
+        expect(
+          await erp
+            .collection("availability_accounts_master")
+            .countDocuments({})
+        ).toBe(0)
+        expect(
+          await erp.collection("cost_centers_master").countDocuments({})
+        ).toBe(0)
+        expect(await erp.collection("movement_bank").countDocuments({})).toBe(0)
+        expect(
+          (
+            await erp
+              .collection("availability_accounts")
+              .findOne({ availabilityAccountId: args.availabilityAccountId })
+          )?.balance
+        ).toBe(100)
+
+        const status = await sdk.callTool({
+          name: "get_income_operation_status",
+          arguments: { operationId },
+        })
+        expect(status.structuredContent).toEqual({
+          operationId,
+          status: "PENDING",
+          expiresAt: result.expiresAt,
+        })
+        expect(
+          (
+            await other.callTool({
+              name: "get_income_operation_status",
+              arguments: { operationId },
+            })
+          ).isError
+        ).toBe(true)
+        expect(
+          (
+            await sdk.callTool({
+              name: "get_income_operation_status",
+              arguments: { operationId: "invalid" },
+            })
+          ).isError
+        ).toBe(true)
+
+        // Duplicate insert is rejected and preserves the entire original draft.
+        const repository = McpIncomeOperationMongoRepository.getInstance()
+        const aggregate = await repository.one({ operationId })
+        expect(aggregate!.toPrimitives()).not.toHaveProperty("_id")
+        await expect(repository.create(aggregate!)).rejects.toThrow()
+        expect(await operations.findOne({ operationId })).toEqual(draft)
+        const expiredAt = new Date(Date.now() - 1000)
+        await operations.updateOne(
+          { operationId },
+          { $set: { expiresAt: expiredAt } }
+        )
+        expect(
+          (
+            await sdk.callTool({
+              name: "get_income_operation_status",
+              arguments: { operationId },
+            })
+          ).structuredContent
+        ).toEqual({
+          operationId,
+          status: "EXPIRED",
+          expiresAt: expiredAt.toISOString(),
+        })
+        expect((await operations.findOne({ operationId }))?.status).toBe(
+          "PENDING"
+        )
+        expect(
+          (await operations.listIndexes().toArray()).some(
+            (index) => index.expireAfterSeconds !== undefined
+          )
+        ).toBe(false)
+
+        // A read-only grant from another client cannot acquire the preparation scope.
+        const initialClient = clientId
+        clientId = (
+          await book!.preregister(registrar, {
+            kind: "host",
+            name: "Read only synthetic client",
+            redirectUris: [redirectUri],
+            applicationType: "web",
+            authMethod: "none",
+            scopes: [contextScope],
+          })
+        ).clientId
+        const narrow = await issue([contextScope])
+        readOnly = await connectForToken(narrow.access_token, version)
+        expect(
+          (await readOnly.listTools()).tools.map((tool) => tool.name)
+        ).toEqual([contextTool])
+        expect(
+          (
+            await mcp(
+              "Bearer " + narrow.access_token,
+              "tools/call",
+              { name: "prepare_income", arguments: args },
+              version
+            )
+          ).status
+        ).toBe(403)
+        clientId = initialClient
+
+        await RolePermissionMongoRepository.getInstance().replacePermissions(
+          churchId,
+          roleId,
+          [contextPermission]
+        )
+        expect((await sdk.listTools()).tools).toEqual([])
+        expect(
+          (
+            await mcp(
+              "Bearer " + tokensA.access_token,
+              "tools/call",
+              { name: "prepare_income", arguments: args },
+              version
+            )
+          ).status
+        ).toBe(403)
+        await RolePermissionMongoRepository.getInstance().replacePermissions(
+          churchId,
+          roleId,
+          [permission, contextPermission]
+        )
+
+        await book!.disconnect(registrar, grant!.grantId)
+        expect(
+          (
+            await mcp(
+              "Bearer " + tokensA.access_token,
+              "tools/list",
+              {},
+              version
+            )
+          ).status
+        ).toBe(401)
+        const fresh = await issue(MCP_INCOME_OAUTH_SCOPES)
+        reconnect = await connectForToken(fresh.access_token, version)
+        expect(
+          (
+            await reconnect.callTool({
+              name: "get_income_operation_status",
+              arguments: { operationId },
+            })
+          ).isError
+        ).toBe(true)
+
+        if (version === modern) {
+          await erp
+            .collection("financial_concepts")
+            .insertMany(
+              Array.from({ length: 999 }, (_, i) =>
+                concept("option-" + i, churchId)
+              )
+            )
+          expect(
+            (
+              await reconnect.callTool({
+                name: "list_income_options",
+                arguments: {},
+              })
+            ).isError
+          ).toBe(true)
+        }
+        expect(await operations.countDocuments({})).toBe(1)
+        expect(
+          await erp.collection("financial_records").countDocuments({})
+        ).toBe(0)
+      } finally {
+        actual.off("commandStarted", monitor)
+        await readOnly?.close()
+        await reconnect?.close()
+        await other.close()
+        await sdk.close()
+      }
+    }, 45000)
+  }
 
   for (const version of [legacy, modern]) {
     it(`exercises the real six-tool catalog on ${version} with exact OAuth capabilities and no ERP data writes`, async () => {

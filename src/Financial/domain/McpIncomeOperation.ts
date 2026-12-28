@@ -36,7 +36,10 @@ type McpIncomeOperationPrimitives = McpGrantReference &
     createdAt: Date
     expiresAt: Date
   } & (
-    | { status: McpIncomeOperationStatus.PENDING | McpIncomeOperationStatus.CANCELLED }
+    | {
+        status:
+          McpIncomeOperationStatus.PENDING | McpIncomeOperationStatus.CANCELLED
+      }
     | { status: McpIncomeOperationStatus.CONFIRMED; receipt: McpIncomeReceipt }
   )
 
@@ -66,14 +69,19 @@ export class McpIncomeOperation extends AggregateRoot {
       ...reference,
       ...selection,
       operationId,
-      financialRecordId: Urn.create({ entity: "financialRecord", entityId: operationId }),
+      financialRecordId: Urn.create({
+        entity: "financialRecord",
+        entityId: operationId,
+      }),
       status: McpIncomeOperationStatus.PENDING,
       createdAt: now,
       expiresAt: new Date(now.getTime() + DRAFT_LIFETIME_MS),
     })
   }
 
-  static fromPrimitives(data: McpIncomeOperationPrimitives): McpIncomeOperation {
+  static fromPrimitives(
+    data: McpIncomeOperationPrimitives
+  ): McpIncomeOperation {
     return new McpIncomeOperation({ ...data })
   }
 
