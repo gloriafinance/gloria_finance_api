@@ -98,6 +98,21 @@ export class McpPurchasePreparation {
     return { account, concept, costCenter }
   }
 
+  private assertSelectionMatchesDraft(
+    selection: Awaited<ReturnType<McpPurchasePreparation["select"]>>,
+    draft: Pick<
+      McpPurchaseSelection,
+      "accountName" | "financialConceptName" | "costCenterName"
+    >
+  ): void {
+    if (
+      selection.account.getAccountName() !== draft.accountName ||
+      selection.concept.getName() !== draft.financialConceptName ||
+      selection.costCenter.getCostCenterName() !== draft.costCenterName
+    )
+      throw new McpPurchaseOperationError("MCP_PURCHASE_SELECTION_CHANGED")
+  }
+
   async status(reference: McpGrantReference, operationId: string) {
     const operation = await this.operations.one({ operationId, ...reference })
     if (!operation) throw new GenericException("Purchase operation not found")
@@ -201,7 +216,8 @@ export class McpPurchasePreparation {
         // An upload may outlive the grant. Re-resolve prior to the protocol claim.
         actor = await this.identity.execute(userId)
         await this.authorization.authorizeHuman(actor, draft, this.requirement)
-        await this.select(actor.churchId, draft)
+        const selection = await this.select(actor.churchId, draft)
+        this.assertSelectionMatchesDraft(selection, draft)
       } catch (error) {
         await cleanup(invoice)
         throw error
@@ -257,8 +273,10 @@ export class McpPurchasePreparation {
       throw new GenericException(
         "Purchase operation conflicts with stored invoice"
       )
-    if (!existing && status === McpPurchaseOperationStatus.CONFIRMING)
-      await this.select(actor.churchId, draft)
+    if (!existing && status === McpPurchaseOperationStatus.CONFIRMING) {
+      const selection = await this.select(actor.churchId, draft)
+      this.assertSelectionMatchesDraft(selection, draft)
+    }
     this.logger.info("Confirming paid purchase", {
       operationId,
       churchId: actor.churchId,
