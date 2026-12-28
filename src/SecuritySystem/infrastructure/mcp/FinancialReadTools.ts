@@ -1,6 +1,7 @@
 import { z } from "zod"
 import type { SearchAvailabilityAccountByChurchId } from "@/FinanceConfig/applications/availabilityAccount/SearchAvailabilityAccountByChurchId"
 import { AccountType } from "@/FinanceConfig/domain/enums/AccountType.enum"
+import type { CashFlow } from "@/Reports/applications/CashFlow"
 import type { IncomeStatement } from "@/Reports/applications/IncomeStatement"
 import type { FetchingFinanceRecord } from "@/Financial/applications/financeRecord/FetchingFinanceRecord"
 import {
@@ -27,6 +28,25 @@ const utcTimestamp = z.iso.datetime({ precision: 3 })
 const yearSchema = z.number().int().min(1000).max(9999)
 const monthSchema = z.number().int().min(1).max(12)
 const dayMs = 86_400_000
+
+function validCalendarRange({
+  startDate,
+  endDate,
+}: {
+  startDate: string
+  endDate: string
+}): boolean {
+  const days =
+    (Date.parse(endDate + "T00:00:00.000Z") -
+      Date.parse(startDate + "T00:00:00.000Z")) /
+      dayMs +
+    1
+  return days >= 1 && days <= 366
+}
+const calendarRangeError = {
+  path: ["endDate"],
+  message: "Use an ordered range of at most 366 inclusive UTC calendar days",
+}
 
 const balancesOutput = z.strictObject({
   accounts: z
@@ -183,21 +203,7 @@ const recordsInput = z
     page: z.number().int().min(1).max(1000),
     perPage: z.number().int().min(1).max(50),
   })
-  .refine(
-    ({ startDate, endDate }) => {
-      const days =
-        (Date.parse(endDate + "T00:00:00.000Z") -
-          Date.parse(startDate + "T00:00:00.000Z")) /
-          dayMs +
-        1
-      return days >= 1 && days <= 366
-    },
-    {
-      path: ["endDate"],
-      message:
-        "Use an ordered range of at most 366 inclusive UTC calendar days",
-    }
-  )
+  .refine(validCalendarRange, calendarRangeError)
 
 const recordsOutput = z.strictObject({
   page: z.number().int().min(1).max(1000),
@@ -274,6 +280,111 @@ export function createFinancialRecordsTool(
             financialConceptName: concept ? concept.getName() : null,
           }
         }),
+      })
+    },
+  })
+}
+
+const groupBySchema = z.enum(["day", "week", "month"])
+const cashFlowInput = z
+  .strictObject({
+    symbol: symbolSchema,
+    startDate: z.iso.date(),
+    endDate: z.iso.date(),
+    groupBy: groupBySchema,
+  })
+  .refine(validCalendarRange, calendarRangeError)
+const cashFlowOutput = z.strictObject({
+  symbol: symbolSchema,
+  startDate: z.iso.date(),
+  endDate: z.iso.date(),
+  groupBy: groupBySchema,
+  summary: z.strictObject({
+    openingBalance: amountSchema,
+    entries: amountSchema,
+    exits: amountSchema,
+    net: amountSchema,
+    closingBalance: amountSchema,
+  }),
+  series: z
+    .array(
+      z.strictObject({
+        period: utcTimestamp,
+        entries: amountSchema,
+        exits: amountSchema,
+        net: amountSchema,
+        runningBalance: amountSchema,
+      })
+    )
+    .max(366),
+})
+
+export function createCashFlowTool(
+  cashFlow: Pick<CashFlow, "execute">
+): McpToolRegistration {
+  return McpToolRegistration.define({
+    name: "get_cash_flow",
+    description:
+      "Read historical realized cash flow of the authorized church in one exact currency symbol, through the current UTC calendar day. Includes cumulative opening, interval entries/exits/net, closing and sparse UTC day/week (Sunday)/month buckets. This is not current available account balance. No projection, currency conversion or details; a valid symbol with no activity does not prove currency configuration.",
+    inputSchema: cashFlowInput,
+    outputSchema: cashFlowOutput,
+    annotations: { readOnlyHint: true, destructiveHint: false },
+    requirement: MCP_READ_TOOL_POLICIES.cashflow,
+    execute: async (args, identity, context) => {
+      if (args.endDate > new Date().toISOString().slice(0, 10))
+        throw new GenericException(
+          "Cash flow requires a historical UTC date range"
+        )
+      const startDate = new Date(args.startDate + "T00:00:00.000Z")
+      const endDate = new Date(args.endDate + "T23:59:59.999Z")
+      const report = await cashFlow.execute({
+        churchId: identity.churchId,
+        symbol: args.symbol,
+        startDate,
+        endDate,
+        groupBy: args.groupBy,
+        includeProjection: false,
+      })
+      context.signal.throwIfAborted()
+      // A week/month bucket can start before startDate. No other out-of-range,
+      // unaligned, repeated or unordered period is a valid source result.
+      const firstBucket = new Date(startDate)
+      if (args.groupBy === "week")
+        firstBucket.setUTCDate(
+          firstBucket.getUTCDate() - firstBucket.getUTCDay()
+        )
+      if (args.groupBy === "month") firstBucket.setUTCDate(1)
+      let previous = -Infinity
+      const series = report.series.map(
+        ({ period, entries, exits, net, runningBalance }) => {
+          if (
+            !(period instanceof Date) ||
+            !Number.isFinite(period.getTime()) ||
+            period < firstBucket ||
+            period > endDate ||
+            period.getTime() <= previous ||
+            period.getTime() % dayMs !== 0 ||
+            (args.groupBy === "week" && period.getUTCDay() !== 0) ||
+            (args.groupBy === "month" && period.getUTCDate() !== 1)
+          ) {
+            throw new GenericException("Invalid realized cash flow period")
+          }
+          previous = period.getTime()
+          return {
+            period: period.toISOString(),
+            entries,
+            exits,
+            net,
+            runningBalance,
+          }
+        }
+      )
+      const { openingBalance, entries, exits, net, closingBalance } =
+        report.summary
+      return mcpReadResult(cashFlowOutput, {
+        ...args,
+        summary: { openingBalance, entries, exits, net, closingBalance },
+        series,
       })
     },
   })
