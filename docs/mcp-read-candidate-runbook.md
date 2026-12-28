@@ -15,6 +15,7 @@ import {
 import { McpHttpBoundary } from "@/SecuritySystem/infrastructure/mcp/McpHttpBoundary"
 
 // config se construye explícitamente con los parámetros del operador;
+// incluir connectionsPage HTTPS del mismo origen (DEV05.2).
 // la identidad del usuario/tenant no forma parte del catálogo ni de los args.
 const boundary = await McpHttpBoundary.open(
   { ...config, oauth: { ...config.oauth, scopes: [...MCP_READ_OAUTH_SCOPES] } },
