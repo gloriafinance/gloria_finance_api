@@ -5,6 +5,7 @@ import { ChurchNotFound } from "@/Church/domain/exceptions/ChurchNotFound.except
 import { ChurchStatus } from "@/Church/domain/enums/ChurchStatus.enum"
 import { McpToolDenied, McpToolRegistration } from "./McpToolRegistry"
 import { MCP_READ_TOOL_POLICIES } from "./McpReadToolPolicy"
+import { mcpReadResult } from "./McpReadResult"
 
 const exactText = z
   .string()
@@ -60,15 +61,11 @@ export function createChurchContextTool(
       ) {
         throw new McpToolDenied()
       }
-      const data = churchContextOutput.parse({
+      return mcpReadResult(churchContextOutput, {
         name: church.getName(),
         effectiveLanguage: church.getLang(),
         effectiveTimezone: church.getTimezone(),
       })
-      return {
-        content: [{ type: "text", text: JSON.stringify(data) }],
-        structuredContent: data,
-      }
     },
   })
 }
