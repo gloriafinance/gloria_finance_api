@@ -4009,18 +4009,18 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         // A catalog rename after preparation invalidates the human's draft.
         // The channel adapter rejects before claiming or writing the purchase.
         const renamed = await makeDraft()
-        await erp.collection(Church.collectionName()).updateOne(
-          { churchId },
-          { $set: { "costCenters.0.name": "Renamed purchase center" } }
+        await erp.collection("availability_accounts").updateOne(
+          { churchId, availabilityAccountId: args.availabilityAccountId },
+          { $set: { accountName: "Renamed purchase account" } }
         )
         const purchasesBeforeRename = await erp.collection("purchases").countDocuments()
         const recordsBeforeRename = await erp.collection("financial_records").countDocuments()
         expect((await confirm(renamed)).status).toBe(409)
         expect(await erp.collection("purchases").countDocuments()).toBe(purchasesBeforeRename)
         expect(await erp.collection("financial_records").countDocuments()).toBe(recordsBeforeRename)
-        await erp.collection(Church.collectionName()).updateOne(
-          { churchId },
-          { $set: { "costCenters.0.name": "Purchase center" } }
+        await erp.collection("availability_accounts").updateOne(
+          { churchId, availabilityAccountId: args.availabilityAccountId },
+          { $set: { accountName: "Same synthetic name" } }
         )
 
         // A draft is only a proposal. The shared manual preparation rejects
@@ -4078,15 +4078,15 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         expect(await erp.collection("financial_records").countDocuments()).toBe(4)
         // A rename while CONFIRMING is also rejected on resume when no
         // deterministic purchase has been created yet.
-        await erp.collection(Church.collectionName()).updateOne(
-          { churchId },
-          { $set: { "costCenters.0.name": "Renamed during resume" } }
+        await erp.collection("financial_concepts").updateOne(
+          { churchId, financialConceptId: args.financialConceptId },
+          { $set: { name: "Renamed during resume" } }
         )
         expect((await resume(interrupted)).status).toBe(409)
         expect(await erp.collection("financial_records").countDocuments()).toBe(4)
-        await erp.collection(Church.collectionName()).updateOne(
-          { churchId },
-          { $set: { "costCenters.0.name": "Purchase center" } }
+        await erp.collection("financial_concepts").updateOne(
+          { churchId, financialConceptId: args.financialConceptId },
+          { $set: { name: "Same synthetic concept" } }
         )
         await erp.collection("mcp_purchase_operations").updateOne({operationId:interrupted}, {$set:{expiresAt:new Date(0)}})
         const cancellation = await json("/purchase-confirmation/cancel", {operationId:interrupted, cancel:true}, registrar)
@@ -4178,6 +4178,17 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
 
   it("resolves registered nested OAuth endpoints before blocking unknown purchase descendants", async () => {
     await startBoundary("purchase", true)
+    const permission = MCP_PURCHASE_TOOL_POLICY.permissionsAnyOf[0]
+    await storePermissions([permission])
+    await RolePermissionMongoRepository.getInstance().replacePermissions(
+      churchId,
+      roleId,
+      [permission]
+    )
+    await erp.collection(Church.collectionName()).updateOne(
+      { churchId },
+      { $set: { name: "Synthetic first church" } }
+    )
     const scopes = [MCP_PURCHASE_TOOL_POLICY.scope, "offline_access"]
     const authorization = await begin(scopes)
     expect((await request(authorization.login.pathname + authorization.login.search)).status).toBe(200)
