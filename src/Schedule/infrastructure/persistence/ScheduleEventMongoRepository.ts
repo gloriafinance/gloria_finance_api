@@ -39,7 +39,7 @@ export class ScheduleEventMongoRepository
     options?: MongoReadOptions
   ): Promise<Paginate<ScheduleEvent>> {
     const query = new MongoCriteriaConverter().convert(criteria)
-    if (Object.hasOwn(query.filter, "churchId")) {
+    if ("churchId" in query.filter) {
       const tenant: unknown = query.filter.churchId
       if (
         typeof tenant !== "object" ||

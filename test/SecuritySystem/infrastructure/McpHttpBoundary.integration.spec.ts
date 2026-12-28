@@ -38,6 +38,7 @@ import {
   createAccountBalancesTool,
   createFinancialSummaryTool,
   createFinancialRecordsTool,
+  createCashFlowTool,
 } from "@/SecuritySystem/infrastructure/mcp/FinancialReadTools"
 import { SearchAvailabilityAccountByChurchId } from "@/FinanceConfig/applications/availabilityAccount/SearchAvailabilityAccountByChurchId"
 import { AvailabilityAccountMongoRepository } from "@/FinanceConfig/infrastructure/presistence/AvailabilityAccountMongoRepository"
@@ -46,6 +47,12 @@ import { FetchingFinanceRecord } from "@/Financial/applications/financeRecord/Fe
 import { FinanceRecordMongoRepository } from "@/Financial/infrastructure/persistence/FinanceRecordMongoRepository"
 import { CostCenterMasterMongoRepository } from "@/Financial/infrastructure/persistence/CostCenterMasterMongoRepository"
 import { AvailabilityAccountMasterMongoRepository } from "@/Financial/infrastructure/persistence/AvailabilityAccountMasterMongoRepository"
+import { createUpcomingEventsTool } from "@/SecuritySystem/infrastructure/mcp/UpcomingEventsTool"
+import { ListUpcomingScheduleEvents } from "@/Schedule/application/ListUpcomingScheduleEvents"
+import { ScheduleEventMongoRepository } from "@/Schedule/infrastructure/persistence/ScheduleEventMongoRepository"
+import { CashFlow } from "@/Reports/applications/CashFlow"
+import { CashFlowMongoRepository } from "@/Reports/infrastructure/persistence/CashFlowMongoRepository"
+import roles from "@/fixtures/rbacRoles.json"
 import { MCP_READ_RESULT_BYTES } from "@/SecuritySystem/infrastructure/mcp/McpReadResult"
 import {
   MCP_READ_SCOPES,
@@ -95,7 +102,16 @@ const contextTool = "get_church_context"
 const accountBalancesTool = "get_account_balances"
 const financialSummaryTool = "get_financial_summary"
 const financialRecordsTool = "list_financial_records"
-const syntheticAgenda = "get_synthetic_agenda_policy"
+const agendaTool = "list_upcoming_events"
+const cashFlowTool = "get_cash_flow"
+const agendaFrom = "2026-12-28T12:00:00.000Z"
+const agendaArgs = { to: "2026-12-29T12:00:00.000Z", page: 1, perPage: 2 }
+const cashArgs = {
+  startDate: "2026-11-02",
+  endDate: "2026-11-30",
+  symbol: "R$",
+  groupBy: "week" as const,
+}
 const requirement = {
   scope: "context:read",
   permissionsAnyOf: ["synthetic:read"] as const,
@@ -113,7 +129,9 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     findChurch: FindChurchById,
     searchBalances: SearchAvailabilityAccountByChurchId,
     incomeStatement: IncomeStatement,
-    fetchFinancialRecords: FetchingFinanceRecord
+    fetchFinancialRecords: FetchingFinanceRecord,
+    upcoming: ListUpcomingScheduleEvents,
+    cashFlow: CashFlow
   let boundary: McpHttpBoundary | undefined,
     adapterServer: { close(): void } | undefined,
     local: URL,
@@ -164,6 +182,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       "availability_accounts_master",
       "cost_centers_master",
       "financial_records",
+      "schedule_events",
     ])
       await erp.collection(name).deleteMany({})
     for (const name of [
@@ -347,14 +366,15 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     const balances = createAccountBalancesTool(searchBalances)
     const summary = createFinancialSummaryTool(incomeStatement)
     const financialRecords = createFinancialRecordsTool(fetchFinancialRecords)
-    // Agenda still has a test-only callback in DEV-04.2.
-    const agendaPolicy = McpToolRegistration.define({
-      name: syntheticAgenda,
-      description: "Synthetic agenda policy, no data",
-      inputSchema: z.strictObject({}),
-      requirement: MCP_READ_TOOL_POLICIES.agenda,
-      execute: async () => ({ content: [{ type: "text", text: "synthetic" }] }),
-    })
+    upcoming = new ListUpcomingScheduleEvents(
+      ScheduleEventMongoRepository.getInstance()
+    )
+    cashFlow = new CashFlow(CashFlowMongoRepository.getInstance())
+    const agenda = createUpcomingEventsTool(
+      upcoming,
+      () => new Date(agendaFrom)
+    )
+    const cash = createCashFlowTool(cashFlow)
     boundary = await McpHttpBoundary.open(config, [
       tool,
       other,
@@ -362,7 +382,8 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       forbidden,
       actualContext,
       balances,
-      agendaPolicy,
+      agenda,
+      cash,
       summary,
       financialRecords,
     ])
@@ -904,11 +925,16 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         )
         expect((await sdk.listTools()).tools.map((tool) => tool.name)).toEqual([
           accountBalancesTool,
-          syntheticAgenda,
+          agendaTool,
         ])
-        for (const name of [accountBalancesTool, syntheticAgenda]) {
+        for (const name of [accountBalancesTool, agendaTool]) {
           expect(
-            (await sdk.callTool({ name, arguments: {} })).isError
+            (
+              await sdk.callTool({
+                name,
+                arguments: name === agendaTool ? agendaArgs : {},
+              })
+            ).isError
           ).not.toBe(true)
         }
       }
@@ -941,12 +967,12 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         ["financial_configuration:*", "schedule:*", contextPermission]
       )
       expect((await sdk.listTools()).tools).toEqual([])
-      for (const name of [accountBalancesTool, syntheticAgenda]) {
+      for (const name of [accountBalancesTool, agendaTool]) {
         expect(
           (
             await mcp("Bearer " + tokens.access_token, "tools/call", {
               name,
-              arguments: {},
+              arguments: name === agendaTool ? agendaArgs : {},
             })
           ).status
         ).toBe(403)
@@ -1771,6 +1797,714 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       await sdk.close()
     }
   }, 60000)
+
+  const agendaPolicy = MCP_READ_TOOL_POLICIES.agenda
+  const cashPolicy = MCP_READ_TOOL_POLICIES.cashflow
+  const agendaCashScopes = [
+    agendaPolicy.scope,
+    cashPolicy.scope,
+    "offline_access",
+  ]
+
+  function scheduleRow(
+    id: string,
+    owner: string | string[],
+    start: string,
+    end: string,
+    extras: Record<string, unknown> = {}
+  ) {
+    return {
+      scheduleId: "private-schedule-" + id,
+      churchId: owner,
+      title: id,
+      type: "SUNDAY_SERVICE",
+      startsAt: new Date(start),
+      endsAt: new Date(end),
+      timezone: "America/Caracas",
+      location: { name: "Synthetic public location" },
+      visibility: "PUBLIC",
+      status: "PUBLISHED",
+      description: "private-agenda-description",
+      director: {
+        memberId: "private-director-id",
+        name: "private-director-name",
+      },
+      preacher: {
+        memberId: "private-preacher-id",
+        name: "private-preacher-name",
+      },
+      teams: [
+        {
+          departmentId: "private-department-id",
+          departmentName: "private-department-name",
+          participants: [
+            { name: "private-participant", memberId: "private-participant-id" },
+          ],
+        },
+      ],
+      createdByUserId: "private-agenda-actor",
+      createdAt: new Date(agendaFrom),
+      ...extras,
+    }
+  }
+
+  async function seedAgendaAndCashFlow() {
+    await seedFinancialReads()
+    const rolePermissions: string[] = [
+      ...agendaPolicy.permissionsAnyOf,
+      ...cashPolicy.permissionsAnyOf,
+    ]
+    await storePermissions(rolePermissions)
+    for (const role of roles) {
+      const permissions = role.permissions.filter((permission) =>
+        rolePermissions.includes(permission)
+      )
+      for (const owner of [churchId, financeOtherChurch])
+        await RolePermissionMongoRepository.getInstance().replacePermissions(
+          owner,
+          role.roleId,
+          permissions
+        )
+    }
+    await erp
+      .collection(UserAssignment.collectionName())
+      .updateOne({ churchId, userId }, { $set: { roles: ["ADMIN"] } })
+    await erp
+      .collection(UserAssignment.collectionName())
+      .updateOne(
+        { churchId: financeOtherChurch, userId: financeOtherUser },
+        { $set: { roles: ["PASTOR"] } }
+      )
+    await erp
+      .collection("schedule_events")
+      .insertMany([
+        scheduleRow(
+          "Multi-day",
+          churchId,
+          "2026-12-27T23:00:00.000Z",
+          "2026-12-28T13:00:00.000Z"
+        ),
+        scheduleRow(
+          "Ends now",
+          churchId,
+          "2026-12-28T10:00:00.000Z",
+          agendaFrom
+        ),
+        scheduleRow(
+          "Starts now",
+          churchId,
+          agendaFrom,
+          "2026-12-28T14:00:00.000Z",
+          { type: "BIBLE_STUDY" }
+        ),
+        scheduleRow(
+          "Starts at to",
+          churchId,
+          agendaArgs.to,
+          "2026-12-29T13:00:00.000Z"
+        ),
+        scheduleRow(
+          "Expired",
+          churchId,
+          "2026-12-28T08:00:00.000Z",
+          "2026-12-28T11:59:59.999Z"
+        ),
+        scheduleRow(
+          "After window",
+          churchId,
+          "2026-12-29T12:00:00.001Z",
+          "2026-12-29T13:00:00.000Z"
+        ),
+        scheduleRow(
+          "private-internal",
+          churchId,
+          agendaFrom,
+          "2026-12-28T14:00:00.000Z",
+          { visibility: "INTERNAL_LEADERS" }
+        ),
+        scheduleRow(
+          "private-draft",
+          churchId,
+          agendaFrom,
+          "2026-12-28T14:00:00.000Z",
+          { status: "DRAFT" }
+        ),
+        scheduleRow(
+          "Other tenant event",
+          financeOtherChurch,
+          agendaFrom,
+          "2026-12-28T14:00:00.000Z"
+        ),
+        scheduleRow(
+          "Ambiguous event",
+          [churchId, financeOtherChurch],
+          "2026-12-29T10:00:00.000Z",
+          "2026-12-29T11:00:00.000Z"
+        ),
+      ])
+    await erp
+      .collection("financial_records")
+      .insertMany([
+        financialRow(
+          "cash-opening",
+          churchId,
+          "2026-11-01T23:59:59.999Z",
+          50,
+          "R$"
+        ),
+        financialRow(
+          "cash-first",
+          churchId,
+          "2026-11-02T00:00:00.000Z",
+          20,
+          "R$"
+        ),
+        financialRow(
+          "cash-exit",
+          churchId,
+          "2026-11-08T00:00:00.000Z",
+          5.25,
+          "R$",
+          "OUTGO"
+        ),
+        financialRow(
+          "cash-us",
+          churchId,
+          "2026-11-02T00:00:00.000Z",
+          60,
+          "US$"
+        ),
+        financialRow(
+          "cash-void",
+          churchId,
+          "2026-11-03T00:00:00.000Z",
+          1000,
+          "R$",
+          "INCOME",
+          "VOID"
+        ),
+        financialRow(
+          "cash-pending",
+          churchId,
+          "2026-11-03T00:00:00.000Z",
+          2000,
+          "R$",
+          "INCOME",
+          "PENDING"
+        ),
+        financialRow(
+          "cash-other",
+          financeOtherChurch,
+          "2026-11-10T00:00:00.000Z",
+          77,
+          "R$"
+        ),
+        financialRow(
+          "cash-ambiguous",
+          [churchId, financeOtherChurch],
+          "2026-11-10T00:00:00.000Z",
+          9999,
+          "R$"
+        ),
+      ])
+  }
+
+  for (const version of [legacy, modern]) {
+    it(`reads real agenda and historical cash flow with exact roles, tenants and scopes on ${version}`, async () => {
+      await seedAgendaAndCashFlow()
+      const tokens = await issue(agendaCashScopes)
+      const sdk = await connectForToken(tokens.access_token, version)
+      const agendaRead = spyOn(upcoming, "execute")
+      const cashRead = spyOn(cashFlow, "execute")
+      try {
+        const list = await sdk.listTools()
+        expect(list.tools.map(({ name }) => name)).toEqual([
+          agendaTool,
+          cashFlowTool,
+        ])
+        for (const tool of list.tools) {
+          expect(tool.annotations).toMatchObject({
+            readOnlyHint: true,
+            destructiveHint: false,
+          })
+          expect(tool.inputSchema.additionalProperties).toBe(false)
+          expect(tool.outputSchema?.additionalProperties).toBe(false)
+        }
+        const first = await sdk.callTool({
+          name: agendaTool,
+          arguments: agendaArgs,
+        })
+        const expectedEvent = (
+          title: string,
+          startsAt: string,
+          endsAt: string,
+          type = "SUNDAY_SERVICE"
+        ) => ({
+          title,
+          startsAt,
+          endsAt,
+          type,
+          timezone: "America/Caracas",
+          location: { name: "Synthetic public location" },
+        })
+        expect(first.isError).not.toBe(true)
+        expect(first.structuredContent).toEqual({
+          ...agendaArgs,
+          from: agendaFrom,
+          count: 4,
+          nextPag: 2,
+          events: [
+            expectedEvent(
+              "Multi-day",
+              "2026-12-27T23:00:00.000Z",
+              "2026-12-28T13:00:00.000Z"
+            ),
+            expectedEvent("Ends now", "2026-12-28T10:00:00.000Z", agendaFrom),
+          ],
+        })
+        const second = await sdk.callTool({
+          name: agendaTool,
+          arguments: { ...agendaArgs, page: 2 },
+        })
+        expect(second.structuredContent).toEqual({
+          ...agendaArgs,
+          page: 2,
+          from: agendaFrom,
+          count: 4,
+          nextPag: null,
+          events: [
+            expectedEvent(
+              "Starts now",
+              agendaFrom,
+              "2026-12-28T14:00:00.000Z",
+              "BIBLE_STUDY"
+            ),
+            expectedEvent(
+              "Starts at to",
+              agendaArgs.to,
+              "2026-12-29T13:00:00.000Z"
+            ),
+          ],
+        })
+        const typed = await sdk.callTool({
+          name: agendaTool,
+          arguments: { ...agendaArgs, type: "BIBLE_STUDY" },
+        })
+        expect(typed.structuredContent).toEqual({
+          ...agendaArgs,
+          from: agendaFrom,
+          count: 1,
+          nextPag: null,
+          events: [
+            expectedEvent(
+              "Starts now",
+              agendaFrom,
+              "2026-12-28T14:00:00.000Z",
+              "BIBLE_STUDY"
+            ),
+          ],
+        })
+        expect(agendaRead).toHaveBeenCalledWith({
+          churchId,
+          from: new Date(agendaFrom),
+          to: new Date(agendaArgs.to),
+          page: 1,
+          perPage: 2,
+        })
+        const source = await upcoming.execute({
+          churchId,
+          from: new Date(agendaFrom),
+          to: new Date(agendaArgs.to),
+          page: 1,
+          perPage: 2,
+        })
+        expect(first.structuredContent).toMatchObject({
+          count: source.count,
+          nextPag: source.nextPag,
+          events: JSON.parse(JSON.stringify(source.results)),
+        })
+        for (const groupBy of ["day", "week", "month"] as const) {
+          const args = { ...cashArgs, groupBy }
+          const cash = await sdk.callTool({
+            name: cashFlowTool,
+            arguments: args,
+          })
+          expect(cash.isError).not.toBe(true)
+          const query = {
+            ...args,
+            churchId,
+            startDate: new Date("2026-11-02T00:00:00.000Z"),
+            endDate: new Date("2026-11-30T23:59:59.999Z"),
+            includeProjection: false,
+          }
+          expect(cashRead).toHaveBeenCalledWith(query)
+          const report = await cashFlow.execute(query)
+          expect(cash.structuredContent).toEqual({
+            ...args,
+            summary: report.summary,
+            series: JSON.parse(JSON.stringify(report.series)),
+          })
+          expect(report.summary).toEqual({
+            openingBalance: 50,
+            entries: 920,
+            exits: 5.25,
+            net: 914.75,
+            closingBalance: 964.75,
+          })
+          expect(report.projection.buckets).toEqual([])
+          if (groupBy !== "day")
+            expect(report.series[0]?.period.toISOString()).toBe(
+              "2026-11-01T00:00:00.000Z"
+            )
+          expect(JSON.stringify(cash)).not.toContain("projection")
+        }
+        const usd = await sdk.callTool({
+          name: cashFlowTool,
+          arguments: { ...cashArgs, symbol: "US$" },
+        })
+        expect(usd.structuredContent).toMatchObject({
+          symbol: "US$",
+          summary: {
+            openingBalance: 0,
+            entries: 60,
+            exits: 0,
+            net: 60,
+            closingBalance: 60,
+          },
+        })
+        const empty = await sdk.callTool({
+          name: cashFlowTool,
+          arguments: { ...cashArgs, symbol: "UNCONFIGURED" },
+        })
+        expect(empty.structuredContent).toEqual({
+          ...cashArgs,
+          symbol: "UNCONFIGURED",
+          summary: {
+            openingBalance: 0,
+            entries: 0,
+            exits: 0,
+            net: 0,
+            closingBalance: 0,
+          },
+          series: [],
+        })
+        for (const result of [first, second, typed, usd, empty]) {
+          expect(result.content).toEqual([
+            { type: "text", text: JSON.stringify(result.structuredContent) },
+          ])
+          for (const value of [
+            "private-",
+            "churchId",
+            "scheduleId",
+            "participants",
+            "Other tenant event",
+            "Ambiguous event",
+            tokens.access_token,
+          ])
+            expect(JSON.stringify(result)).not.toContain(value)
+        }
+        const queryCounts = [
+          agendaRead.mock.calls.length,
+          cashRead.mock.calls.length,
+        ]
+        for (const [name, args] of [
+          [agendaTool, { ...agendaArgs, churchId: financeOtherChurch }],
+          [agendaTool, { ...agendaArgs, from: agendaFrom }],
+          [agendaTool, { ...agendaArgs, status: "DRAFT" }],
+          [agendaTool, { ...agendaArgs, visibility: "INTERNAL_LEADERS" }],
+          [agendaTool, { ...agendaArgs, type: "invalid" }],
+          [agendaTool, { ...agendaArgs, to: "2026-12-29T12:00:00Z" }],
+          [agendaTool, { ...agendaArgs, to: "2026-12-29T12:00:00.000+00:00" }],
+          [agendaTool, { ...agendaArgs, to: "2026-12-28T11:59:59.999Z" }],
+          [
+            agendaTool,
+            {
+              ...agendaArgs,
+              to: new Date(
+                Date.parse(agendaFrom) + 90 * 86_400_000 + 1
+              ).toISOString(),
+            },
+          ],
+          [agendaTool, { ...agendaArgs, page: "1" }],
+          [agendaTool, { ...agendaArgs, page: 1001 }],
+          [agendaTool, { ...agendaArgs, perPage: 51 }],
+          [cashFlowTool, { ...cashArgs, churchId: financeOtherChurch }],
+          [cashFlowTool, { ...cashArgs, includeProjection: true }],
+          [cashFlowTool, { ...cashArgs, method: "PIX" }],
+          [cashFlowTool, { ...cashArgs, symbol: " R$" }],
+          [cashFlowTool, { ...cashArgs, symbol: undefined }],
+          [cashFlowTool, { ...cashArgs, groupBy: undefined }],
+          [cashFlowTool, { ...cashArgs, groupBy: "year" }],
+          [cashFlowTool, { ...cashArgs, endDate: "2026-02-30" }],
+          [cashFlowTool, { ...cashArgs, startDate: "2025-01-01" }],
+          [cashFlowTool, { ...cashArgs, startDate: "2026-12-01" }],
+          [
+            cashFlowTool,
+            {
+              ...cashArgs,
+              endDate: new Date(Date.now() + 86_400_000)
+                .toISOString()
+                .slice(0, 10),
+            },
+          ],
+        ] as const)
+          expect((await sdk.callTool({ name, arguments: args })).isError).toBe(
+            true
+          )
+        expect([
+          agendaRead.mock.calls.length,
+          cashRead.mock.calls.length,
+        ]).toEqual(queryCounts)
+        const otherTokens = await issue(agendaCashScopes, financeOtherEmail)
+        const otherSdk = await connectForToken(
+          otherTokens.access_token,
+          version
+        )
+        try {
+          expect(
+            (
+              await otherSdk.callTool({
+                name: agendaTool,
+                arguments: agendaArgs,
+              })
+            ).structuredContent
+          ).toEqual({
+            ...agendaArgs,
+            from: agendaFrom,
+            count: 1,
+            nextPag: null,
+            events: [
+              expectedEvent(
+                "Other tenant event",
+                agendaFrom,
+                "2026-12-28T14:00:00.000Z"
+              ),
+            ],
+          })
+          expect(
+            (
+              await otherSdk.callTool({
+                name: cashFlowTool,
+                arguments: cashArgs,
+              })
+            ).structuredContent
+          ).toMatchObject({
+            summary: {
+              openingBalance: 0,
+              entries: 77,
+              exits: 0,
+              net: 77,
+              closingBalance: 77,
+            },
+          })
+        } finally {
+          await otherSdk.close()
+        }
+        await CacheProviderService.getInstance().set(
+          `auth:${churchId}:${userId}:perms`,
+          {
+            roles: ["ADMIN"],
+            permissions: [
+              ...agendaPolicy.permissionsAnyOf,
+              ...cashPolicy.permissionsAnyOf,
+            ],
+          },
+          300
+        )
+        for (const [roleId, allowed, denied] of [
+          ["MEMBER", agendaTool, cashFlowTool],
+          ["TREASURER", cashFlowTool, agendaTool],
+        ] as const) {
+          await erp
+            .collection(UserAssignment.collectionName())
+            .updateOne({ churchId, userId }, { $set: { roles: [roleId] } })
+          expect((await sdk.listTools()).tools.map(({ name }) => name)).toEqual(
+            [allowed]
+          )
+          expect(
+            (
+              await sdk.callTool({
+                name: allowed,
+                arguments: allowed === agendaTool ? agendaArgs : cashArgs,
+              })
+            ).isError
+          ).not.toBe(true)
+          expect(
+            (
+              await mcp(
+                "Bearer " + tokens.access_token,
+                "tools/call",
+                {
+                  name: denied,
+                  arguments: denied === agendaTool ? agendaArgs : cashArgs,
+                },
+                version
+              )
+            ).status
+          ).toBe(403)
+        }
+      } finally {
+        agendaRead.mockRestore()
+        cashRead.mockRestore()
+        await sdk.close()
+      }
+    }, 65000)
+  }
+
+  it("rejects missing agenda/cash scopes, corrupt source fields and complete results exceeding cap", async () => {
+    await seedAgendaAndCashFlow()
+    const tokens = await issue([agendaPolicy.scope, "offline_access"])
+    const otherTokens = await issue(
+      [cashPolicy.scope, "offline_access"],
+      financeOtherEmail
+    )
+    const sdk = await connectForToken(tokens.access_token, modern)
+    const otherSdk = await connectForToken(otherTokens.access_token, modern)
+    try {
+      expect((await sdk.listTools()).tools.map(({ name }) => name)).toEqual([
+        agendaTool,
+      ])
+      expect(
+        (await otherSdk.listTools()).tools.map(({ name }) => name)
+      ).toEqual([cashFlowTool])
+      for (const [token, name, args] of [
+        [tokens.access_token, cashFlowTool, cashArgs],
+        [otherTokens.access_token, agendaTool, agendaArgs],
+      ] as const) {
+        const denied = await mcp("Bearer " + token, "tools/call", {
+          name,
+          arguments: args,
+        })
+        expect(denied.status).toBe(403)
+        expect(denied.headers.get("www-authenticate")).toContain(
+          "insufficient_scope"
+        )
+      }
+      const corruptAgenda = erp.collection("schedule_events")
+      const rowFilter = { scheduleId: "private-schedule-Multi-day" }
+      for (const patch of [
+        { title: 123 },
+        { "location.name": 123 },
+        { timezone: "not/a-zone" },
+      ]) {
+        await corruptAgenda.updateOne(rowFilter, { $set: patch })
+        const failure = await sdk.callTool({
+          name: agendaTool,
+          arguments: agendaArgs,
+        })
+        expect(failure.isError).toBe(true)
+        expect(failure.structuredContent).toBeUndefined()
+        expect(JSON.stringify(failure)).not.toContain("private-")
+        await corruptAgenda.updateOne(rowFilter, {
+          $set: {
+            title: "Multi-day",
+            location: { name: "Synthetic public location" },
+            timezone: "America/Caracas",
+          },
+        })
+      }
+      await corruptAgenda.updateOne(rowFilter, {
+        $set: { "location.name": "界".repeat(12000) },
+      })
+      const oversized = await sdk.callTool({
+        name: agendaTool,
+        arguments: agendaArgs,
+      })
+      expect(oversized.isError).toBe(true)
+      expect(oversized.structuredContent).toBeUndefined()
+      expect(JSON.stringify(oversized)).toContain("64 KiB")
+      await corruptAgenda.updateOne(rowFilter, {
+        $set: { "location.name": "Synthetic public location" },
+      })
+      expect(
+        (await sdk.callTool({ name: agendaTool, arguments: agendaArgs }))
+          .isError
+      ).not.toBe(true)
+      const cashRecords = erp.collection("financial_records")
+      const cashFilter = { financialRecordId: "cash-other" }
+      for (const patch of [
+        { amount: null },
+        { amount: "77" },
+        { amount: Decimal128.fromString("77") },
+        { "availabilityAccount.symbol": null },
+        { "availabilityAccount.symbol": " R$" },
+      ]) {
+        await cashRecords.updateOne(cashFilter, { $set: patch })
+        const failure = await otherSdk.callTool({
+          name: cashFlowTool,
+          arguments: cashArgs,
+        })
+        expect(failure.isError).toBe(true)
+        expect(failure.structuredContent).toBeUndefined()
+        expect(JSON.stringify(failure)).not.toContain("private-")
+        await cashRecords.updateOne(cashFilter, {
+          $set: { amount: 77, "availabilityAccount.symbol": "R$" },
+        })
+      }
+      const older = financialRow(
+        "cash-bad-opening",
+        financeOtherChurch,
+        "2026-11-01T00:00:00.000Z",
+        1,
+        "R$"
+      )
+      await cashRecords.insertOne({
+        ...older,
+        availabilityAccount: {
+          ...older.availabilityAccount,
+          symbol: undefined,
+        },
+      })
+      expect(
+        (await otherSdk.callTool({ name: cashFlowTool, arguments: cashArgs }))
+          .isError
+      ).toBe(true)
+      await cashRecords.deleteOne({ financialRecordId: "cash-bad-opening" })
+      expect(
+        (await otherSdk.callTool({ name: cashFlowTool, arguments: cashArgs }))
+          .isError
+      ).not.toBe(true)
+      await cashRecords.insertMany(
+        Array.from({ length: 365 }, (_, i) =>
+          financialRow(
+            "cash-cap-" + i,
+            financeOtherChurch,
+            new Date(Date.UTC(2025, 0, 1 + i)).toISOString(),
+            1.23,
+            "R$"
+          )
+        )
+      )
+      const whole = await otherSdk.callTool({
+        name: cashFlowTool,
+        arguments: {
+          symbol: "R$",
+          groupBy: "day",
+          startDate: "2025-01-01",
+          endDate: "2025-12-31",
+        },
+      })
+      expect(whole.isError).toBe(true)
+      expect(whole.structuredContent).toBeUndefined()
+      expect(JSON.stringify(whole)).toContain("64 KiB")
+      const month = await otherSdk.callTool({
+        name: cashFlowTool,
+        arguments: {
+          symbol: "R$",
+          groupBy: "month",
+          startDate: "2025-01-01",
+          endDate: "2025-12-31",
+        },
+      })
+      expect(month.isError).not.toBe(true)
+      expect(
+        (month.structuredContent as { series: unknown[] }).series
+      ).toHaveLength(12)
+    } finally {
+      await sdk.close()
+      await otherSdk.close()
+    }
+  }, 65000)
 
   for (const version of [legacy, modern])
     it(`discovers OAuth and invokes scoped synthetic tool using actual MCP ${version}`, async () => {

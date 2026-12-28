@@ -3,6 +3,10 @@ import { randomUUID } from "node:crypto"
 import { MongoClientFactory } from "@abejarano/ts-mongodb-criteria"
 import type { CommandStartedEvent, Db, MongoClient } from "mongodb"
 import { ListUpcomingScheduleEvents } from "@/Schedule/application/ListUpcomingScheduleEvents"
+import { CompleteFinishedScheduleEvents } from "@/Schedule/application/jobs/CompleteFinishedScheduleEvents"
+import { NotifyScheduleDay } from "@/Schedule/application/jobs/NotifyScheduleDay"
+import { Church } from "@/Church/domain/Church"
+import { ChurchStatus } from "@/Church/domain/enums/ChurchStatus.enum"
 import { ListScheduleEvents } from "@/Schedule/application/ListScheduleEvents"
 import { ScheduleEventMongoRepository } from "@/Schedule/infrastructure/persistence/ScheduleEventMongoRepository"
 import {
@@ -180,6 +184,15 @@ suite("Public upcoming schedule on isolated MongoDB replica set", () => {
       status: { $eq: ScheduleEventStatus.PUBLISHED },
       endsAt: { $gte: from },
       startsAt: { $lte: to },
+      $expr: {
+        $and: [
+          { $eq: [{ $type: "$churchId" }, "string"] },
+          { $eq: [{ $type: "$visibility" }, "string"] },
+          { $eq: [{ $type: "$status" }, "string"] },
+          { $eq: [{ $type: "$startsAt" }, "date"] },
+          { $eq: [{ $type: "$endsAt" }, "date"] },
+        ],
+      },
     })
     expect(commands[0]?.command.sort).toEqual(new Map([["startsAt", 1]]))
     expect(commands[0]?.command.limit).toBe(2)
@@ -318,5 +331,164 @@ suite("Public upcoming schedule on isolated MongoDB replica set", () => {
         ),
       })
     )
+  })
+
+  it("excludes ambiguous tenant/status/visibility/date arrays from the same page and count", async () => {
+    const base = event(
+      "Ambiguous",
+      "2026-12-29T00:00:00.000Z",
+      "2026-12-29T01:00:00.000Z"
+    )
+    const rows = [
+      { ...base, scheduleId: "ambiguous-two", churchId: [churchId, other] },
+      { ...base, scheduleId: "ambiguous-one", churchId: [churchId] },
+      {
+        ...base,
+        scheduleId: "ambiguous-status",
+        status: [ScheduleEventStatus.PUBLISHED, ScheduleEventStatus.DRAFT],
+      },
+      {
+        ...base,
+        scheduleId: "ambiguous-visibility",
+        visibility: [
+          ScheduleEventVisibility.PUBLIC,
+          ScheduleEventVisibility.INTERNAL_LEADERS,
+        ],
+      },
+      { ...base, scheduleId: "ambiguous-start", startsAt: [base.startsAt] },
+      { ...base, scheduleId: "ambiguous-end", endsAt: [base.endsAt] },
+      {
+        ...base,
+        scheduleId: "ambiguous-type",
+        type: [ScheduleEventType.SUNDAY_SERVICE],
+      },
+    ]
+    try {
+      await db.collection("schedule_events").insertMany(rows.slice(0, -1))
+      const first = await upcoming.execute({ ...request, perPage: 1 })
+      const foreign = await upcoming.execute({
+        ...request,
+        churchId: other,
+        perPage: 1,
+      })
+      expect(first.count).toBe(5)
+      expect(first.nextPag).toBe(2)
+      expect(foreign.count).toBe(1)
+      expect(foreign.nextPag).toBeNull()
+      expect(foreign.results[0]?.title).toBe("Other church")
+      await db.collection("schedule_events").insertOne(rows.at(-1)!)
+      const typed = await upcoming.execute({
+        ...request,
+        type: ScheduleEventType.SUNDAY_SERVICE,
+        perPage: 1,
+      })
+      expect(typed.count).toBe(4)
+      expect(typed.results[0]?.title).toBe("Multi-day")
+    } finally {
+      await db
+        .collection("schedule_events")
+        .deleteMany({ scheduleId: { $in: rows.map((row) => row.scheduleId) } })
+    }
+  })
+
+  it("rejects malformed projected fields on a returned page without coercion", async () => {
+    const collection = db.collection("schedule_events")
+    const key = { scheduleId: "synthetic-id-Multi-day" }
+    const original = await collection.findOne(key)
+    expect(original).not.toBeNull()
+    try {
+      for (const patch of [
+        { title: 12 },
+        { "location.name": 12 },
+        { timezone: " America/Caracas " },
+      ]) {
+        await collection.updateOne(key, { $set: patch })
+        await expect(upcoming.execute(request)).rejects.toThrow(
+          "Invalid stored schedule display field"
+        )
+        await collection.updateOne(key, {
+          $set: {
+            title: original!.title,
+            location: original!.location,
+            timezone: original!.timezone,
+          },
+        })
+      }
+      const result = await upcoming.execute(request)
+      expect(result.count).toBe(5)
+    } finally {
+      await collection.replaceOne(key, original!)
+    }
+  })
+
+  it("preserves global completion and per-church notification jobs with actual repository", async () => {
+    const collection = db.collection("schedule_events")
+    const rows = [
+      event("job-A", "2026-01-01T14:00:00.000Z", "2026-01-01T15:00:00.000Z"),
+      event("job-B", "2026-01-01T14:00:00.000Z", "2026-01-01T15:00:00.000Z", {
+        churchId: other,
+      }),
+      event(
+        "job-draft",
+        "2026-01-01T14:00:00.000Z",
+        "2026-01-01T15:00:00.000Z",
+        { status: ScheduleEventStatus.DRAFT }
+      ),
+      event(
+        "job-future",
+        "2026-01-03T14:00:00.000Z",
+        "2026-01-03T15:00:00.000Z"
+      ),
+    ]
+    const ids = rows.map((row) => row.scheduleId)
+    await collection.insertMany(rows)
+    try {
+      const churches = [churchId, other].map((churchId) =>
+        Church.fromPrimitives({
+          churchId,
+          status: ChurchStatus.ACTIVE,
+          timezone: "America/Caracas",
+          notificationTime: "09:00",
+        })
+      )
+      // Stub only external queue/cache/notification generation; Mongo is real.
+      const dispatch = mock(() => undefined)
+      const notification = new NotifyScheduleDay(
+        { all: async () => churches } as never,
+        repository,
+        { dispatch } as never,
+        { get: async () => false, set: async () => undefined } as never,
+        {
+          execute: async () => ({
+            title: "Synthetic title",
+            body: "Synthetic message",
+          }),
+        } as never
+      )
+      await notification.handle({ referenceDate: "2026-01-01T12:00:00.000Z" })
+      expect(dispatch).toHaveBeenCalledTimes(2)
+      const completion = new CompleteFinishedScheduleEvents(repository)
+      await completion.handle({ referenceDate: "2026-01-02T00:00:00.000Z" })
+      const persisted = await collection
+        .find({ scheduleId: { $in: ids } })
+        .toArray()
+      expect(
+        Object.fromEntries(persisted.map((row) => [row.title, row.status]))
+      ).toEqual({
+        "job-A": "COMPLETED",
+        "job-B": "COMPLETED",
+        "job-draft": "DRAFT",
+        "job-future": "PUBLISHED",
+      })
+      await completion.handle({ referenceDate: "2026-01-02T00:00:00.000Z" })
+      expect(
+        await collection.countDocuments({
+          scheduleId: { $in: ids },
+          status: "COMPLETED",
+        })
+      ).toBe(2)
+    } finally {
+      await collection.deleteMany({ scheduleId: { $in: ids } })
+    }
   })
 })
