@@ -4,7 +4,6 @@ import type {
   FilterFinanceRecordRequest,
   FinanceRecordReportFormat,
   FinanceRecordReportRequest,
-  FinancialRecordCreateQueue,
   FinancialRecordRequest,
   InternalTransferRequest,
 } from "../../../domain"
@@ -12,7 +11,6 @@ import {
   AccountType,
   ConceptType,
   CostCenter,
-  FinancialConcept,
   FinancialRecordSource,
   FinancialRecordStatus,
 } from "../../../domain"
@@ -33,6 +31,7 @@ import {
   StorageProviderService,
 } from "@/Shared/infrastructure"
 import { FinancialYearMongoRepository } from "@/ConsolidatedFinancial/infrastructure"
+import { FinancialMonthValidator } from "@/ConsolidatedFinancial/applications/FinancialMonthValidator"
 import {
   AvailabilityAccountMongoRepository,
   FinanceRecordMongoRepository,
@@ -136,13 +135,21 @@ export class FinancialRecordController {
     FinancialRecordValidator,
   ])
   async financialRecordController(
-    @Body() body: FinancialRecordRequest & { createdBy: string },
+    @Body() body: FinancialRecordRequest,
     @Req() req: AuthenticatedRequest,
     @Res() res: ServerResponse
   ) {
-    const request = {
-      ...body,
-      churchId: req.auth.churchId,
+    const { churchId, name: createdBy } = req.auth
+    if (
+      typeof churchId !== "string" ||
+      !churchId ||
+      churchId.trim() !== churchId ||
+      typeof createdBy !== "string" ||
+      !createdBy.trim()
+    ) {
+      return res
+        .status(HttpStatus.FORBIDDEN)
+        .send({ message: "Invalid financial record actor" })
     }
     let confirmed = false
     let uploadedVoucher: string | undefined
@@ -151,18 +158,26 @@ export class FinancialRecordController {
       const financialConcept =
         await new FindFinancialConceptByChurchIdAndFinancialConceptId(
           FinancialConceptMongoRepository.getInstance()
-        ).execute(request.churchId, request.financialConceptId)
+        ).execute(churchId, body.financialConceptId)
 
+      if (
+        financialConcept.getChurchId() !== churchId ||
+        financialConcept.getFinancialConceptId() !== body.financialConceptId ||
+        financialConcept.toPrimitives().active !== true ||
+        !Object.values(ConceptType).includes(financialConcept.getType())
+      ) {
+        throw new GenericException("Financial concept is not available")
+      }
       const availabilityAccount = await this.searchAvailabilityAccount(
-        request,
-        financialConcept
+        churchId,
+        body.availabilityAccountId
       )
 
       let costCenter: CostCenter | undefined
 
       if (
         financialConcept.getType() === ConceptType.OUTGO &&
-        !request.costCenterId
+        !body.costCenterId
       ) {
         //TODO message em portugues, should be internationalized
         res.status(HttpStatus.BAD_REQUEST).send({
@@ -175,29 +190,49 @@ export class FinancialRecordController {
       }
       if (
         financialConcept.getType() === ConceptType.OUTGO &&
-        request.costCenterId
+        body.costCenterId
       ) {
         costCenter = await new FindCostCenterByCostCenterId(
           FinancialConfigurationMongoRepository.getInstance()
-        ).execute(request.churchId, request.costCenterId)
+        ).execute(churchId, body.costCenterId)
+        if (
+          costCenter.getChurchId() !== churchId ||
+          costCenter.getCostCenterId() !== body.costCenterId ||
+          costCenter.toPrimitives().active !== true
+        ) {
+          throw new GenericException("Cost center is not available")
+        }
       }
 
       if (req?.files?.file) {
+        // Avoid uploading for an already unavailable accounting month. The
+        // core still revalidates inside its transaction before persistence.
+        await new FinancialMonthValidator(
+          FinancialYearMongoRepository.getInstance()
+        ).validate({
+          churchId,
+          month: body.date.getUTCMonth() + 1,
+          year: body.date.getUTCFullYear(),
+        })
         uploadedVoucher = await StorageProviderService.getInstance().uploadFile(
           req?.files?.file
         )
-        request.voucher = uploadedVoucher
       }
 
       await new CreateFinancialRecordJob(createCreateFinancialRecord()).handle({
-        ...request,
+        churchId,
+        createdBy,
+        amount: body.amount,
+        date: body.date,
+        description: body.description,
+        voucher: uploadedVoucher,
         costCenter,
         financialConcept,
         financialRecordType: toFinancialRecordType(financialConcept.getType()),
         availabilityAccount,
         status: FinancialRecordStatus.CLEARED,
         source: FinancialRecordSource.MANUAL,
-      } as FinancialRecordCreateQueue)
+      })
       confirmed = true
 
       res.status(HttpStatus.CREATED).send({
@@ -413,17 +448,21 @@ export class FinancialRecordController {
   }
 
   private async searchAvailabilityAccount(
-    request: FinancialRecordRequest,
-    financialConcept: FinancialConcept
+    churchId: string,
+    availabilityAccountId: string
   ) {
     const account = await new SearchAvailabilityAccount(
       AvailabilityAccountMongoRepository.getInstance()
-    ).execute({ availabilityAccountId: request.availabilityAccountId })
+    ).execute({ availabilityAccountId, churchId, active: true })
 
-    if (account.getType() === AccountType.INVESTMENT) {
-      throw new GenericException(
-        `Selected availability account does not allow this ${financialConcept.getName()}`
-      )
+    if (
+      account.getChurchId() !== churchId ||
+      account.getAvailabilityAccountId() !== availabilityAccountId ||
+      account.isActive() !== true ||
+      !Object.values(AccountType).includes(account.getType()) ||
+      account.getType() === AccountType.INVESTMENT
+    ) {
+      throw new GenericException("Availability account is not available")
     }
 
     return account
