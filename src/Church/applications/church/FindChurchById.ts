@@ -7,7 +7,7 @@ export class FindChurchById {
   constructor(private readonly churchRepository: IChurchRepository) {}
 
   async execute(churchId: string): Promise<Church> {
-    this.logger.info(`Search church by id: ${churchId}`)
+    this.logger.info("Search church by id")
 
     const church: Church | null = await this.churchRepository.one({
       churchId,
