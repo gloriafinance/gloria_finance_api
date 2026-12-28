@@ -522,21 +522,6 @@ describe("Telegram financial conversation", () => {
     expect(f.session?.action).toBe("INCOME")
   })
 
-  it("continues to recognize the previous purchase and help labels", () => {
-    const previousLabels = [
-      ["PURCHASE", "🛒Registrar uma compra"],
-      ["PURCHASE", "🛒Registrar una compra"],
-      ["PURCHASE", "🛒Register purchase"],
-      ["HELP", "❔ Ajuda"],
-      ["HELP", "❔ Ayuda"],
-      ["HELP", "❔ Help"],
-    ] as const
-
-    for (const [action, label] of previousLabels) {
-      expect(resolveTelegramMenuAction(label, "es")).toBe(action)
-    }
-  })
-
   it("renders operation-specific expense prompts without changing purchase prompts", async () => {
     const expected = [
       {

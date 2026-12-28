@@ -42,15 +42,6 @@ const CATALOGS_OPTS: Record<TelegramLinkReplyLocale, TelegramCatalogOptions> = {
   },
 }
 
-const LEGACY_MENU_OPTIONS: TelegramCatalogOptions["options"] = [
-  { action: "PURCHASE", text: "🛒Registrar uma compra" },
-  { action: "PURCHASE", text: "🛒Registrar una compra" },
-  { action: "PURCHASE", text: "🛒Register purchase" },
-  { action: "HELP", text: "❔ Ajuda" },
-  { action: "HELP", text: "❔ Ayuda" },
-  { action: "HELP", text: "❔ Help" },
-]
-
 const CATALOGS: Record<TelegramLinkReplyLocale, TelegramLinkReplyCatalog> = {
   "pt-BR": {
     status: {
@@ -155,7 +146,5 @@ export function resolveTelegramMenuAction(
     )
     if (option) return option.action
   }
-  const legacy = LEGACY_MENU_OPTIONS.find((option) => option.text === text)
-  if (legacy) return legacy.action
   return undefined
 }
