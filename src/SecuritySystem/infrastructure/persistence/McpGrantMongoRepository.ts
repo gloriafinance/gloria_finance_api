@@ -129,6 +129,10 @@ export async function ensureMcpGrantIndexes(
       },
     }
   )
+  await collection.createIndex(
+    { userId: 1, status: 1, grantId: 1 },
+    { name: "idx_mcp_grant_owner_active_cursor", ...GRANT_WRITE_OPTIONS }
+  )
 }
 
 // Only these concrete CAS operations are reused in the native attempt/grant

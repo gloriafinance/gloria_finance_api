@@ -10,6 +10,7 @@ describe("MCP native inbound limits", () => {
     for (let index = 0; index < 10; index++)
       expect(rate.take("login", "peer", "same")).toBe(true)
     expect(rate.take("login", "peer", "same")).toBe(false)
+    expect(rate.take("connections-login", "peer", "same")).toBe(false)
     let accepted = 0
     for (let index = 0; index < 4095; index++)
       if (rate.take("mcp", "grant", `synthetic-${index}`)) accepted++

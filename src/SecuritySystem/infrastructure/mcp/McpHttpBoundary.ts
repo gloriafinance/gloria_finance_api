@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
 import { APIError } from "better-auth/api"
+import { connectionsPage } from "./McpConnectionsPage"
+import { isMcpGrantId } from "../../domain/McpGrant"
+import { operatorLoginBody, readJson } from "../oauth/McpOAuthRequest"
 import { interactionPage, interactionErrorPage } from "./McpInteractionPage"
 import {
   McpServer,
@@ -53,6 +56,7 @@ const originSchema = z
   )
 const boundarySchema = z.strictObject({
   oauth: mcpOAuthConfigSchema,
+  connectionsPage: mcpOAuthConfigSchema.shape.loginPage,
   verifier: z.strictObject({
     clientId: z.string().min(1),
     clientSecret: z.string().min(1),
@@ -70,9 +74,31 @@ const ALLOWED_METHODS: Record<McpEndpoint, readonly string[]> = {
   consent: ["POST"],
   "login-page": ["GET"],
   "consent-page": ["GET"],
+  "connections-page": ["GET"],
+  "connections-login": ["POST"],
+  "connections-disconnect": ["POST"],
   token: ["POST"],
   metadata: ["GET", "HEAD"],
   blocked: [],
+}
+const disconnectBody = z.strictObject({
+  grantId: z.string().refine(isMcpGrantId),
+  confirm: z.literal(true),
+})
+function interactionEndpoint(endpoint: McpEndpoint): boolean {
+  return (
+    endpoint === "login-page" ||
+    endpoint === "consent-page" ||
+    endpoint === "connections-page"
+  )
+}
+function interactionMutation(endpoint: McpEndpoint): boolean {
+  return (
+    endpoint === "login" ||
+    endpoint === "consent" ||
+    endpoint === "connections-login" ||
+    endpoint === "connections-disconnect"
+  )
 }
 const MCP_HEADERS = [
   "authorization",
@@ -370,12 +396,18 @@ export class McpHttpBoundary {
       resource = new URL(config.oauth.resource),
       issuer = new URL(config.oauth.issuer),
       loginPage = new URL(config.oauth.loginPage),
-      consentPage = new URL(config.oauth.consentPage)
+      consentPage = new URL(config.oauth.consentPage),
+      managementPage = new URL(config.connectionsPage)
     const reservedPage = (path: string) =>
       path === "/" ||
       [MCP_HTTP_PATH, issuer.pathname, "/.well-known"].some(
         (prefix) => path === prefix || path.startsWith(prefix + "/")
       )
+    const managementPaths = [
+      managementPage.pathname,
+      managementPage.pathname + "/login",
+      managementPage.pathname + "/disconnect",
+    ]
     if (
       resource.pathname !== MCP_HTTP_PATH ||
       issuer.origin !== resource.origin ||
@@ -384,6 +416,13 @@ export class McpHttpBoundary {
       issuer.pathname.startsWith("/.well-known") ||
       loginPage.origin !== issuer.origin ||
       consentPage.origin !== issuer.origin ||
+      managementPage.origin !== issuer.origin ||
+      managementPage.pathname.endsWith("/") ||
+      managementPaths.some(
+        (path) =>
+          reservedPage(path) ||
+          [loginPage.pathname, consentPage.pathname].includes(path)
+      ) ||
       loginPage.pathname === consentPage.pathname ||
       reservedPage(loginPage.pathname) ||
       reservedPage(consentPage.pathname)
@@ -435,6 +474,10 @@ export class McpHttpBoundary {
   }
   private endpoint(path: string): McpEndpoint | undefined {
     if (path === MCP_HTTP_PATH) return "mcp"
+    const managementPath = new URL(this.#config.connectionsPage).pathname
+    if (path === managementPath) return "connections-page"
+    if (path === managementPath + "/login") return "connections-login"
+    if (path === managementPath + "/disconnect") return "connections-disconnect"
     if (path === new URL(this.#config.oauth.loginPage).pathname)
       return "login-page"
     if (path === new URL(this.#config.oauth.consentPage).pathname)
@@ -590,6 +633,28 @@ export class McpHttpBoundary {
     mcpRequestId: string
   ): Promise<Response> {
     if (endpoint === "blocked") return errorResponse(404, "not_found")
+    if (endpoint === "connections-page") {
+      const language = request.headers.get("accept-language")
+      const params = new URL(request.url).searchParams
+      const after = params.get("after")
+      if (
+        [...params.keys()].some((key) => key !== "after") ||
+        params.getAll("after").length > 1 ||
+        (after !== null && !isMcpGrantId(after))
+      )
+        return interactionErrorPage(language, 400)
+      try {
+        const preview = await this.#security.connections(request.headers, after)
+        return connectionsPage(
+          preview,
+          language,
+          new URL(this.#config.connectionsPage).pathname,
+          after
+        )
+      } catch {
+        return interactionErrorPage(language, 503)
+      }
+    }
     if (endpoint === "login-page" || endpoint === "consent-page") {
       const language = request.headers.get("accept-language")
       try {
@@ -658,7 +723,72 @@ export class McpHttpBoundary {
     const normalized = canonicalRequest(request, new URL(request.url), body)
     if (endpoint === "mcp")
       return this.serveMcp(normalized, parsedBody, mcpRequestId)
+    if (
+      endpoint === "connections-login" ||
+      endpoint === "connections-disconnect"
+    )
+      return this.manageConnection(normalized, endpoint)
     return this.#security.handle(normalized)
+  }
+  private async manageConnection(
+    request: Request,
+    endpoint: "connections-login" | "connections-disconnect"
+  ): Promise<Response> {
+    try {
+      if (endpoint === "connections-disconnect") {
+        const body = await readJson(request, disconnectBody)
+        await this.#security.disconnect(request.headers, body.grantId)
+        return new Response(null, { status: 204 })
+      }
+      const body = await readJson(request, operatorLoginBody)
+      const response = await this.#security.login(body)
+      if (response.status === 401)
+        return errorResponse(401, "invalid_credentials")
+      if (response.status !== 200)
+        return errorResponse(
+          response.status >= 500 ? 503 : 400,
+          response.status >= 500 ? "temporarily_unavailable" : "invalid_request"
+        )
+      // Only a secure SDK session cookie; never the raw provider body or redirects.
+      const cookies = response.headers.getSetCookie()
+      const cookie = cookies[0]
+      const attrs =
+        cookie
+          ?.split(";")
+          .slice(1)
+          .map((value) => value.trim().toLowerCase()) ?? []
+      if (
+        cookies.length !== 1 ||
+        !cookie ||
+        !cookie.startsWith("__Secure-") ||
+        !attrs.includes("secure") ||
+        !attrs.includes("httponly") ||
+        !attrs.includes("samesite=lax") ||
+        !attrs.includes("path=/") ||
+        attrs.some((value) => value.startsWith("domain="))
+      )
+        throw new Error("Invalid SDK session cookie")
+      return new Response(null, {
+        status: 204,
+        headers: { "Set-Cookie": cookie },
+      })
+    } catch (error) {
+      if (error instanceof APIError && error.statusCode === 401)
+        return errorResponse(
+          401,
+          endpoint === "connections-login"
+            ? "invalid_credentials"
+            : "invalid_session"
+        )
+      if (error instanceof APIError && error.statusCode === 400)
+        return errorResponse(400, "invalid_request")
+      if (
+        error instanceof McpAuthorizationError &&
+        error.name === "MCP_INVALID_GRANT"
+      )
+        return errorResponse(404, "not_found")
+      return errorResponse(503, "temporarily_unavailable")
+    }
   }
   async fetch(
     request: Request,
@@ -714,8 +844,8 @@ export class McpHttpBoundary {
       )
         response = errorResponse(413, "payload_too_large")
       else {
-        const page = endpoint === "login-page" || endpoint === "consent-page"
-        const ui = endpoint === "login" || endpoint === "consent"
+        const page = interactionEndpoint(endpoint)
+        const ui = interactionMutation(endpoint)
         try {
           origin = allowedOrigin(
             request,
@@ -799,11 +929,7 @@ export class McpHttpBoundary {
       status: response.status,
       durationMs: Date.now() - start,
     })
-    return decorate(
-      response,
-      origin,
-      endpoint === "login-page" || endpoint === "consent-page"
-    )
+    return decorate(response, origin, interactionEndpoint(endpoint))
   }
   async close(): Promise<void> {
     if (this.#closed) return

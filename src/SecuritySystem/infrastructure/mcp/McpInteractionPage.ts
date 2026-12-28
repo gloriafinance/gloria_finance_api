@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto"
 import type { McpInteractionPreview } from "../oauth/McpOAuthProvider"
 import { interactionCopy } from "./McpInteractionCopy"
 
-const escapeHtml = (value: string): string =>
+export const escapeHtml = (value: string): string =>
   value.replace(
     /[&<>"']/g,
     (character) =>
@@ -119,12 +119,12 @@ const script = `
 })();
 `
 
-function page(
+export function interactionDocument(
   acceptLanguage: string | null,
   title: string,
   contents: string,
   status: number,
-  interactive: boolean
+  clientScript: string | null
 ): Response {
   const { language, copy } = interactionCopy(acceptLanguage)
   const nonce = randomBytes(18).toString("base64url")
@@ -134,12 +134,12 @@ function page(
     "frame-ancestors 'none'",
     "form-action 'none'",
     `style-src 'nonce-${nonce}'`,
-    ...(interactive
+    ...(clientScript !== null
       ? [`script-src 'nonce-${nonce}'`, "connect-src 'self'"]
       : []),
   ].join("; ")
   return new Response(
-    `<!doctype html><html lang="${language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)} · Gloria Finance</title><style nonce="${nonce}">${style}</style></head><body><main><header><div class="brand">Gloria Finance</div><div class="secure">${escapeHtml(copy.secure)}</div></header><article>${contents}</article></main>${interactive ? `<script nonce="${nonce}">${script}</script>` : ""}</body></html>`,
+    `<!doctype html><html lang="${language}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)} · Gloria Finance</title><style nonce="${nonce}">${style}</style></head><body><main><header><div class="brand">Gloria Finance</div><div class="secure">${escapeHtml(copy.secure)}</div></header><article>${contents}</article></main>${clientScript !== null ? `<script nonce="${nonce}">${clientScript}</script>` : ""}</body></html>`,
     {
       status,
       headers: {
@@ -156,12 +156,12 @@ export function interactionErrorPage(
   status: number
 ): Response {
   const { copy } = interactionCopy(acceptLanguage)
-  return page(
+  return interactionDocument(
     acceptLanguage,
     copy.errorTitle,
     `<h1>${escapeHtml(copy.errorTitle)}</h1><p>${escapeHtml(copy.restart)}</p>`,
     status,
-    false
+    null
   )
 }
 
@@ -200,5 +200,5 @@ export function interactionPage(
       ${fields}<div class="actions">${login ? "" : `<button id="deny" type="submit" class="secondary" disabled>${escapeHtml(copy.deny)}</button>`}
       <button id="primary" type="submit" class="primary" disabled>${escapeHtml(login ? copy.signIn : copy.permit)}</button></div><p id="message" role="status" aria-live="polite" tabindex="-1"></p>
     </form><noscript><p>${escapeHtml(copy.noScript)}</p></noscript>`
-  return page(acceptLanguage, title, content, 200, true)
+  return interactionDocument(acceptLanguage, title, content, 200, script)
 }

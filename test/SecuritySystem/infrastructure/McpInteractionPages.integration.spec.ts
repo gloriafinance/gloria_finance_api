@@ -230,6 +230,13 @@ async function fixture() {
         return client
       }
     )
+    // A new test namespace must simulate cold Criteria registry for indexes.
+    const registry = Reflect.get(
+      MongoRepository,
+      "indexRegistry"
+    ) as Set<string>
+    for (const collection of [User, Church, McpGrant, McpAuthorizationAttempt])
+      registry.delete(collection.collectionName())
     let registrar: Headers,
       host: { clientId: string },
       config: McpHttpBoundaryConfig
@@ -257,6 +264,7 @@ async function fixture() {
           clientId: verifier.clientId,
           clientSecret: verifier.clientSecret,
         },
+        connectionsPage: origin + "/connections",
         browserOrigins: [],
       }
       boundary = await McpHttpBoundary.open(
@@ -278,13 +286,13 @@ async function fixture() {
         tls: { rejectUnauthorized: false },
       })
     }
-    function begin() {
+    function begin(clientId = host.clientId) {
       const verifier = randomBytes(32).toString("base64url"),
         state = randomUUID()
       const url = new URL(oauth.issuer + "/oauth2/authorize")
       url.search = new URLSearchParams({
         response_type: "code",
-        client_id: host.clientId,
+        client_id: clientId,
         redirect_uri: redirectUri,
         resource: oauth.resource,
         scope: requested.join(" "),
@@ -307,6 +315,22 @@ async function fixture() {
       headers.set("Accept", "application/json")
       headers.set("Content-Type", "application/json")
       return localFetch(oauth.issuer + path, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      })
+    }
+    function managementPost(
+      action: "login" | "disconnect",
+      body: Record<string, unknown>,
+      cookie?: Headers,
+      requestOrigin: string | null = origin
+    ) {
+      const headers = new Headers(cookie)
+      if (requestOrigin !== null) headers.set("Origin", requestOrigin)
+      headers.set("Accept", "application/json")
+      headers.set("Content-Type", "application/json")
+      return localFetch(config.connectionsPage + "/" + action, {
         method: "POST",
         headers,
         body: JSON.stringify(body),
@@ -440,6 +464,7 @@ async function fixture() {
     }
     return {
       restartBoundary,
+      managementPost,
       origin,
       callbackOrigin,
       redirectUri,
@@ -477,6 +502,86 @@ async function target(response: Response): Promise<URL> {
   const body = (await response.json()) as { redirect: boolean; url: string }
   expect(body.redirect).toBe(true)
   return new URL(body.url)
+}
+async function authorizeConnection(
+  f: Awaited<ReturnType<typeof fixture>>,
+  clientId: string,
+  account = email
+) {
+  const flow = f.begin(clientId)
+  const loginUrl = await target(
+    await f.localFetch(flow.url, { headers: { accept: "text/html" } })
+  )
+  const logged = await f.post("/gloria/login", {
+    email: account,
+    password,
+    oauth_query: loginUrl.search.slice(1),
+  })
+  const cookie = cookies(logged)
+  const consentUrl = await target(logged)
+  const approved = await target(
+    await f.post(
+      "/oauth2/consent",
+      {
+        accept: true,
+        scope: [contextScope, "offline_access"].join(" "),
+        oauth_query: consentUrl.search.slice(1),
+      },
+      cookie
+    )
+  )
+  const exchange = await f.localFetch(f.oauth.issuer + "/oauth2/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      client_id: clientId,
+      code: approved.searchParams.get("code")!,
+      redirect_uri: f.redirectUri,
+      code_verifier: flow.verifier,
+      resource: f.oauth.resource,
+    }),
+  })
+  expect(exchange.status).toBe(200)
+  const credentials = (await exchange.json()) as {
+    access_token: string
+    refresh_token: string
+  }
+  expect(credentials.access_token).toBeTruthy()
+  expect(credentials.refresh_token).toBeTruthy()
+  const grant = await f.erp.collection(McpGrant.collectionName()).findOne({
+    clientId,
+    userId: account === email ? userId : "other-user",
+    status: "ACTIVE",
+  })
+  expect(grant).not.toBeNull()
+  return { ...credentials, clientId, grantId: grant!.grantId, cookie }
+}
+function refreshConnection(
+  f: Awaited<ReturnType<typeof fixture>>,
+  grant: Awaited<ReturnType<typeof authorizeConnection>>
+) {
+  return f.localFetch(f.oauth.issuer + "/oauth2/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      client_id: grant.clientId,
+      refresh_token: grant.refresh_token,
+      resource: f.oauth.resource,
+    }),
+  })
+}
+async function accessConnection(
+  f: Awaited<ReturnType<typeof fixture>>,
+  grant: Awaited<ReturnType<typeof authorizeConnection>>,
+  valid: boolean
+) {
+  expect(
+    Boolean(
+      await f.book!.verifyAccessToken(grant.access_token, f.config.verifier)
+    )
+  ).toBe(valid)
 }
 function securePage(response: Response, html: string) {
   expect(response.status).toBe(200)
@@ -783,6 +888,444 @@ suite("Real same-origin OAuth interaction pages", () => {
     }
   }, 45000)
 
+  it("manages own active generations with standalone login, previous/inactive revocation and no replacement or foreign effect", async () => {
+    const f = await fixture()
+    try {
+      const url = new URL(f.config.connectionsPage)
+      await f.readOnlyPreview(async () => {
+        const page = await f.get(url),
+          html = await page.text()
+        securePage(page, html)
+        expect(html).toContain('id="connection-login"')
+        expect(html).not.toContain("data-grant-id=")
+        for (const q of [
+          "?after=",
+          "?after=garbage",
+          "?tenant=other",
+          "?after=" + randomUUID() + "&after=" + randomUUID(),
+        ])
+          expect((await f.get(new URL(url.href + q))).status).toBe(400)
+      }, false)
+      const input = { email, password }
+      await f.readOnlyPreview(async () => {
+        expect(
+          (await f.managementPost("login", input, undefined, null)).status
+        ).toBe(403)
+        expect(
+          (
+            await f.managementPost(
+              "login",
+              input,
+              undefined,
+              "https://evil.example"
+            )
+          ).status
+        ).toBe(403)
+        expect(
+          (
+            await f.managementPost("login", {
+              ...input,
+              oauth_query: "not-allowed",
+            })
+          ).status
+        ).toBe(400)
+        expect(
+          (await f.managementPost("login", { ...input, email: " " + email }))
+            .status
+        ).toBe(400)
+      }, false)
+      const logged = await f.managementPost("login", input)
+      expect(logged.status).toBe(204)
+      expect(logged.headers.get("location")).toBeNull()
+      expect(await logged.text()).toBe("")
+      const cookie = cookies(logged)
+      expect(logged.headers.getSetCookie().length).toBe(1)
+      for (const attr of ["; secure", "; httponly", "samesite=lax", "path=/"])
+        expect(logged.headers.getSetCookie()[0]!.toLowerCase()).toContain(attr)
+      const users = f.erp.collection(User.collectionName()),
+        grants = f.erp.collection(McpGrant.collectionName())
+      expect(await grants.countDocuments()).toBe(0)
+      expect(await f.auth.collection("oauthAccessToken").countDocuments()).toBe(
+        0
+      )
+      await users.updateOne({ userId }, { $set: { churchId: otherChurch } })
+      const previous = await authorizeConnection(f, f.host.clientId)
+      await users.updateOne({ userId }, { $set: { churchId } })
+      const currentHost = await f.book!.preregister(f.registrar, {
+        kind: "host",
+        name: "Current & safe <script>host</script>",
+        redirectUris: [f.redirectUri],
+        applicationType: "web",
+        authMethod: "none",
+        scopes: requested,
+      })
+      const current = await authorizeConnection(f, currentHost.clientId)
+      const foreign = await authorizeConnection(
+        f,
+        currentHost.clientId,
+        "other@example.invalid"
+      )
+      await f.auth
+        .collection("oauthClient")
+        .updateOne({ clientId: f.host.clientId }, { $set: { disabled: true } })
+      await accessConnection(f, current, true)
+      await accessConnection(f, foreign, true)
+      await f.readOnlyPreview(async () => {
+        for (const language of ["es", "pt-BR", "en"]) {
+          const response = await f.get(url, cookie, language),
+            html = await response.text()
+          securePage(response, html)
+          expect(html).toContain('lang="' + language + '"')
+          expect(html).toContain(current.grantId)
+          expect(html).toContain(previous.grantId)
+          for (const excluded of [
+            foreign.grantId,
+            currentHost.clientId,
+            f.host.clientId,
+            otherChurch,
+            current.access_token,
+          ])
+            expect(html).not.toContain(excluded)
+          expect(html).toContain(
+            "Current &amp; safe &lt;script&gt;host&lt;/script&gt;"
+          )
+          const currentSection = html
+            .split('id="current-connections"')[1]!
+            .split("</section>")[0]!
+          const previousSection = html
+            .split('id="previous-connections"')[1]!
+            .split("</section>")[0]!
+          expect(currentSection).toContain(current.grantId)
+          expect(previousSection).toContain(previous.grantId)
+          expect(previousSection).not.toContain(current.grantId)
+          expect(previousSection).toContain(
+            "Synthetic &lt;script&gt;alert(&quot;never&quot;)&lt;/script&gt; &amp; host"
+          )
+          if (language === "es") {
+            expect(currentSection).toContain(
+              "Aplicación registrada y disponible"
+            )
+            expect(currentSection).toContain("Contexto de la iglesia")
+            expect(previousSection).toContain("Aplicación no disponible")
+            expect(previousSection).not.toContain("Contexto de la iglesia")
+          }
+        }
+        const others = await (await f.get(url, foreign.cookie)).text()
+        expect(others).toContain(foreign.grantId)
+        expect(others).not.toContain(current.grantId)
+        expect(others).not.toContain(previous.grantId)
+      })
+      // A tenant change during the actual owner query must discard the
+      // entire page, never classify previous grants as current.
+      const grantRepository = McpGrantMongoRepository.getInstance()
+      const many = grantRepository.many.bind(grantRepository)
+      const identityRace = spyOn(
+        grantRepository,
+        "many"
+      ).mockImplementationOnce(async (filter, options) => {
+        const rows = await many(filter, options)
+        await users.updateOne({ userId }, { $set: { churchId: otherChurch } })
+        return rows
+      })
+      try {
+        const response = await f.get(url, cookie)
+        expect(response.status).toBe(503)
+        expect(await response.text()).not.toContain("data-grant-id=")
+      } finally {
+        identityRace.mockRestore()
+        await users.updateOne({ userId }, { $set: { churchId } })
+      }
+      const failure = spyOn(
+        UserMongoRepository.getInstance(),
+        "one"
+      ).mockImplementationOnce(async () => {
+        throw new Error("synthetic unavailable")
+      })
+      try {
+        const response = await f.get(url, cookie)
+        expect(response.status).toBe(503)
+        expect(await response.text()).not.toContain("data-grant-id=")
+      } finally {
+        failure.mockRestore()
+      }
+      const revoke = (
+        grantId: string,
+        owner = cookie,
+        origin: string | null = f.origin
+      ) =>
+        f.managementPost(
+          "disconnect",
+          { grantId, confirm: true },
+          owner,
+          origin
+        )
+      for (const body of [
+        { grantId: current.grantId },
+        { grantId: current.grantId, confirm: false },
+        { grantId: current.grantId, confirm: true, churchId },
+        { grantId: " " + current.grantId, confirm: true },
+      ])
+        expect(
+          (await f.managementPost("disconnect", body, cookie)).status
+        ).toBe(400)
+      expect((await revoke(current.grantId, cookie, null)).status).toBe(403)
+      expect(
+        (await revoke(current.grantId, cookie, "https://evil.example")).status
+      ).toBe(403)
+      expect(
+        (
+          await f.managementPost("disconnect", {
+            grantId: current.grantId,
+            confirm: true,
+          })
+        ).status
+      ).toBe(401)
+      expect((await revoke(current.grantId, foreign.cookie)).status).toBe(404)
+      expect((await revoke(randomUUID())).status).toBe(404)
+      expect((await grants.findOne({ grantId: current.grantId }))?.status).toBe(
+        "ACTIVE"
+      )
+      expect((await revoke(previous.grantId)).status).toBe(204)
+      expect(
+        (await grants.findOne({ grantId: previous.grantId }))?.status
+      ).toBe("REVOKED")
+      await users.updateOne({ userId }, { $set: { isActive: false } })
+      await f.readOnlyPreview(async () => {
+        const response = await f.get(url, cookie),
+          html = await response.text()
+        securePage(response, html)
+        expect(html).toContain("Tu asignación actual no permite consultas")
+        expect(html).not.toContain('id="current-connections"')
+        expect(html).toContain(current.grantId)
+        expect(html).not.toContain("Contexto de la iglesia")
+      })
+      expect((await f.managementPost("login", input)).status).toBe(401)
+      const revoked = await Promise.all([
+        revoke(current.grantId),
+        revoke(current.grantId),
+      ])
+      expect(revoked.map((response) => response.status)).toEqual([204, 204])
+      expect((await grants.findOne({ grantId: current.grantId }))?.status).toBe(
+        "REVOKED"
+      )
+      await users.updateOne({ userId }, { $set: { isActive: true } })
+      await accessConnection(f, current, false)
+      expect((await refreshConnection(f, current)).status).toBe(400)
+      const replacement = await authorizeConnection(f, currentHost.clientId)
+      expect(replacement.grantId).not.toBe(current.grantId)
+      expect((await revoke(current.grantId)).status).toBe(204)
+      expect(
+        (await grants.findOne({ grantId: replacement.grantId }))?.status
+      ).toBe("ACTIVE")
+      await accessConnection(f, replacement, true)
+      await accessConnection(f, foreign, true)
+      expect((await refreshConnection(f, replacement)).status).toBe(200)
+      expect((await refreshConnection(f, foreign)).status).toBe(200)
+      const sessions = await f.auth
+        .collection("session")
+        .find({ userId })
+        .toArray()
+      const standalone = sessions.find((row) =>
+        decodeURIComponent(cookie.get("cookie")!).includes(row.token)
+      )
+      expect(standalone).toBeDefined()
+      const expiresAt = new Date(Date.now() - 1000)
+      await f.auth
+        .collection("session")
+        .updateOne({ _id: standalone!._id }, { $set: { expiresAt } })
+      await f.readOnlyPreview(async () => {
+        const response = await f.get(url, cookie)
+        expect(response.status).toBe(200)
+        expect(await response.text()).toContain('id="connection-login"')
+        expect(response.headers.getSetCookie()).toEqual([])
+      }, false)
+      expect(
+        (await f.auth.collection("session").findOne({ _id: standalone!._id }))
+          ?.expiresAt
+      ).toEqual(expiresAt)
+      expect((await revoke(replacement.grantId)).status).toBe(401)
+      expect(
+        (await grants.findOne({ grantId: replacement.grantId }))?.status
+      ).toBe("ACTIVE")
+    } finally {
+      await f.close()
+    }
+  }, 60000)
+
+  it("paginates owner-only active scalar rows and rejects a corrupt own grant without partial results", async () => {
+    const f = await fixture()
+    try {
+      const collection = f.erp.collection(McpGrant.collectionName())
+      const prepare = (owner: string, clientId: string, church = churchId) => {
+        const grant = McpGrant.create(
+          { userId: owner, churchId: church, clientId },
+          [contextScope]
+        )
+        grant.activate([contextScope])
+        return grant.toPrimitives()
+      }
+      const own = Array.from({ length: 45 }, (_, i) =>
+        prepare(
+          userId,
+          "fixture-host-" + i,
+          i % 2 === 0 ? churchId : otherChurch
+        )
+      )
+      const other = Array.from({ length: 45 }, (_, i) =>
+        prepare("other-user", "other-fixture-" + i)
+      )
+      const ambiguousOwner = {
+        ...prepare(userId, "corrupt-owner"),
+        userId: [userId, "other-user"],
+      }
+      const ambiguousStatus = {
+        ...prepare(userId, "corrupt-status"),
+        status: ["ACTIVE"],
+      }
+      await collection.insertMany([
+        ...own,
+        ...other,
+        ambiguousOwner,
+        ambiguousStatus,
+      ])
+      const logged = await f.managementPost("login", { email, password })
+      expect(logged.status).toBe(204)
+      const cookie = cookies(logged),
+        expected = own.map((g) => g.grantId).sort(),
+        received: string[] = []
+      await f.readOnlyPreview(async () => {
+        const headers = new Headers(cookie)
+        headers.set("Origin", f.origin)
+        headers.set("Content-Type", "application/json")
+        for (const action of ["login", "disconnect"]) {
+          const response = await f.localFetch(
+            f.config.connectionsPage +
+              "/" +
+              action +
+              "?returnTo=https://untrusted.example",
+            {
+              method: "POST",
+              headers,
+              body: JSON.stringify(
+                action === "login"
+                  ? { email, password }
+                  : { grantId: expected[0], confirm: true }
+              ),
+            }
+          )
+          expect(response.status).toBe(400)
+          expect(response.headers.get("location")).toBeNull()
+        }
+      }, false)
+
+      let url = new URL(f.config.connectionsPage)
+      await f.readOnlyPreview(async () => {
+        for (const size of [20, 20, 5]) {
+          const response = await f.get(url, cookie),
+            html = await response.text()
+          securePage(response, html)
+          const ids = [...html.matchAll(/data-grant-id="([^"]+)"/g)].map(
+            (m) => m[1]!
+          )
+          expect(ids.length).toBe(size)
+          received.push(...ids)
+          expect(html).not.toContain(ambiguousOwner.grantId)
+          expect(html).not.toContain(ambiguousStatus.grantId)
+          expect(other.every((row) => !html.includes(row.grantId))).toBe(true)
+          expect(html).toContain("Aplicación sin nombre disponible")
+          const next = html.match(/id="next" href="([^"]+)"/)
+          if (size === 20) {
+            expect(next).not.toBeNull()
+            url = new URL(next![1]!, f.origin)
+          } else expect(next).toBeNull()
+        }
+      })
+      expect([...received].sort()).toEqual(expected)
+      expect(new Set(received).size).toBe(45)
+      expect(await collection.listIndexes().toArray()).toContainEqual(
+        expect.objectContaining({
+          name: "idx_mcp_grant_owner_active_cursor",
+          key: { userId: 1, status: 1, grantId: 1 },
+        })
+      )
+      await collection.insertOne({
+        ...prepare(userId, "bad-own"),
+        grantId: "not-a-canonical-grant",
+      })
+      const result = await f.get(
+        new URL(f.config.connectionsPage + "?after=" + expected.at(-1)),
+        cookie
+      )
+      expect(result.status).toBe(503)
+      expect(await result.text()).not.toContain("data-grant-id=")
+      await collection.deleteOne({ grantId: "not-a-canonical-grant" })
+      // Source hydration must reject actual stored strings/invalid arrays;
+      // never normalize "abc" into ["a","b","c"], even for revoke.
+      const lastId = "ffffffff-ffff-4fff-bfff-ffffffffffff"
+      const lastPage = new URL(
+        f.config.connectionsPage + "?after=" + expected.at(-1)
+      )
+      for (const scopes of [
+        "abc",
+        [contextScope, 5],
+        [contextScope, contextScope],
+      ]) {
+        await collection.insertOne({
+          ...prepare(userId, "corrupt-scopes"),
+          grantId: lastId,
+          scopes,
+        })
+        const corrupt = await f.get(lastPage, cookie)
+        expect(corrupt.status).toBe(503)
+        expect(await corrupt.text()).not.toContain("data-grant-id=")
+        expect(
+          (
+            await f.managementPost(
+              "disconnect",
+              { grantId: lastId, confirm: true },
+              cookie
+            )
+          ).status
+        ).toBe(503)
+        expect((await collection.findOne({ grantId: lastId }))?.status).toBe(
+          "ACTIVE"
+        )
+        await collection.deleteOne({ grantId: lastId })
+      }
+      const obsolete = McpGrant.create(
+        { userId, churchId, clientId: "old-registered-scope" },
+        ["legacy:read"]
+      )
+      obsolete.activate(["legacy:read"])
+      await collection.insertOne({
+        ...obsolete.toPrimitives(),
+        grantId: lastId,
+      })
+      const validOld = await f.get(lastPage, cookie)
+      expect(validOld.status).toBe(200)
+      const oldHtml = await validOld.text()
+      expect(oldHtml).toContain(lastId)
+      expect(oldHtml).toContain(
+        "Permisos guardados no disponibles para mostrar"
+      )
+      expect(oldHtml).not.toContain("legacy:read")
+      expect(
+        (
+          await f.managementPost(
+            "disconnect",
+            { grantId: lastId, confirm: true },
+            cookie
+          )
+        ).status
+      ).toBe(204)
+      expect((await collection.findOne({ grantId: lastId }))?.status).toBe(
+        "REVOKED"
+      )
+    } finally {
+      await f.close()
+    }
+  }, 45000)
+
   const browserIt = browserEnabled ? it : it.skip
   browserIt(
     "runs actual Chromium HTTPS login, explicit consent and denial callbacks, then SDK tools under narrowed grant",
@@ -979,7 +1522,95 @@ suite("Real same-origin OAuth interaction pages", () => {
           .collection(McpGrant.collectionName())
           .findOne({ userId, clientId: f.host.clientId, status: "ACTIVE" })
         expect(grant?.scopes).toEqual([contextScope])
-        await f.book!.disconnect(f.registrar, grant!.grantId)
+        // A separate browser context has no OAuth interaction cookie: the
+        // standalone management login must create only a secure session.
+        const managementContext = await browser.createBrowserContext()
+        const management = await managementContext.newPage()
+        await management.setViewport({
+          width: 390,
+          height: 844,
+          deviceScaleFactor: 1,
+        })
+        await management.setExtraHTTPHeaders({ "Accept-Language": "es" })
+        await management.setRequestInterception(true)
+        const posts: { grantId: string; confirm: boolean; origin?: string }[] =
+          []
+        management.on("request", (request) => {
+          const url = new URL(request.url())
+          if (url.origin !== f.origin) {
+            void request.abort()
+            return
+          }
+          if (
+            url.pathname === "/connections/disconnect" &&
+            request.method() === "POST"
+          ) {
+            const body = JSON.parse(request.postData()!)
+            posts.push({
+              grantId: body.grantId,
+              confirm: body.confirm,
+              origin: request.headers().origin,
+            })
+          }
+          void request.continue()
+        })
+        await management.goto(f.config.connectionsPage, {
+          waitUntil: "domcontentloaded",
+        })
+        expect(await management.$("#connection-login")).not.toBeNull()
+        await management.type("#email", email)
+        await management.type("#password", "incorrect-synthetic-password")
+        await management.click("#primary")
+        await management.waitForFunction(() =>
+          document
+            .getElementById("message")
+            ?.textContent?.includes("no válidos")
+        )
+        await management.type("#password", password)
+        await Promise.all([
+          management.waitForNavigation({ waitUntil: "domcontentloaded" }),
+          management.click("#primary"),
+        ])
+        expect(new URL(management.url()).pathname).toBe("/connections")
+        expect(
+          await management.$eval(
+            "#current-connections",
+            (node) => node.textContent
+          )
+        ).toContain(clientName)
+        expect(
+          await management.evaluate(
+            () => document.documentElement.scrollWidth <= window.innerWidth
+          )
+        ).toBe(true)
+        const button = 'form[data-operation="disconnect"] button'
+        management.once("dialog", (dialog) => void dialog.dismiss())
+        await management.click(button)
+        expect(posts).toEqual([])
+        expect(
+          (
+            await f.erp
+              .collection(McpGrant.collectionName())
+              .findOne({ grantId: grant!.grantId })
+          )?.status
+        ).toBe("ACTIVE")
+        management.once("dialog", (dialog) => void dialog.accept())
+        await Promise.all([
+          management.waitForNavigation({ waitUntil: "domcontentloaded" }),
+          management.click(button),
+        ])
+        expect(posts).toEqual([
+          { grantId: grant!.grantId, confirm: true, origin: f.origin },
+        ])
+        expect(await management.$(button)).toBeNull()
+        expect(
+          await f.book!.verifyAccessToken(
+            tokens.access_token,
+            f.config.verifier
+          )
+        ).toBeNull()
+        await managementContext.close()
+
         const second = f.begin()
         await page.goto(second.url.href, { waitUntil: "domcontentloaded" })
         // Existing live session can go directly to a new consent page.

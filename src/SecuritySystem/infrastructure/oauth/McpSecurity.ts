@@ -11,6 +11,7 @@ import {
   type McpToolRequirement,
   type VerifiedMcpToken,
 } from "../../applications/mcp/AuthorizeMcpTool"
+import { ListMcpConnections } from "../../applications/mcp/ListMcpConnections"
 import { McpAuthorizationLifecycle } from "../../applications/mcp/McpAuthorizationLifecycle"
 import { ResolveMcpIdentity } from "../../applications/mcp/ResolveMcpIdentity"
 import { AuthorizationService } from "../../applications/rbac/AuthorizationService"
@@ -73,6 +74,7 @@ export class McpSecurity {
         identity,
         lifecycle,
         findChurch: new FindChurchById(churches),
+        listConnections: new ListMcpConnections(grants, identity),
       },
       policy.topology
     )
@@ -109,6 +111,9 @@ export class McpSecurity {
   }
   preview(kind: "login" | "consent", query: string, headers: Headers) {
     return this.current(() => this.#provider.preview(kind, query, headers))
+  }
+  connections(headers: Headers, after: string | null) {
+    return this.current(() => this.#provider.connections(headers, after))
   }
   handle(request: Request) {
     return this.current(() => this.#provider.handle(request))
