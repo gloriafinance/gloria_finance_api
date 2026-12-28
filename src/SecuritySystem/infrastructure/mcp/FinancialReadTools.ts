@@ -299,6 +299,11 @@ const cashFlowOutput = z.strictObject({
   startDate: z.iso.date(),
   endDate: z.iso.date(),
   groupBy: groupBySchema,
+  coverage: z.strictObject({
+    excludedLegacyMissingSymbolBeforeStart: z.number().int().nonnegative(),
+    excludedLegacyMissingSymbolInRange: z.number().int().nonnegative(),
+    warning: z.string().nullable(),
+  }),
   summary: z.strictObject({
     openingBalance: amountSchema,
     entries: amountSchema,
@@ -325,7 +330,7 @@ export function createCashFlowTool(
   return McpToolRegistration.define({
     name: "get_cash_flow",
     description:
-      "Read historical realized cash flow of the authorized church in one exact currency symbol, through the current UTC calendar day. Includes cumulative opening, interval entries/exits/net, closing and sparse UTC day/week (Sunday)/month buckets. This is not current available account balance. No projection, currency conversion or details; a valid symbol with no activity does not prove currency configuration.",
+      "Read historical realized cash flow of the authorized church in one exact currency symbol, through the current UTC calendar day. Includes cumulative opening, interval entries/exits/net, closing and sparse UTC day/week (Sunday)/month buckets. This is not current available account balance. No projection, currency conversion or details; a valid symbol with no activity does not prove currency configuration. Coverage reports pre-2026 records without a snapshot currency excluded from the figures; when nonzero, the identified-currency totals are partial and must not be represented as an exact historical balance.",
     inputSchema: cashFlowInput,
     outputSchema: cashFlowOutput,
     annotations: { readOnlyHint: true, destructiveHint: false },
@@ -381,8 +386,17 @@ export function createCashFlowTool(
       )
       const { openingBalance, entries, exits, net, closingBalance } =
         report.summary
+      const coverage = report.coverage
       return mcpReadResult(cashFlowOutput, {
         ...args,
+        coverage: {
+          ...coverage,
+          warning:
+            coverage.excludedLegacyMissingSymbolBeforeStart > 0 ||
+            coverage.excludedLegacyMissingSymbolInRange > 0
+              ? "Pre-2026 records without an identified currency were excluded. These figures cover only the identified currency and are not an exact historical balance."
+              : null,
+        },
         summary: { openingBalance, entries, exits, net, closingBalance },
         series,
       })

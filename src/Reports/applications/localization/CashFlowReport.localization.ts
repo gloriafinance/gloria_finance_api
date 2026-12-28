@@ -12,6 +12,7 @@ type CashFlowLocaleCatalog = {
     noData: string
     projectionUnavailable: string
     projectionDegraded: string
+    legacyCurrencyExcluded: string
   }
   groupBy: Record<CashFlowGroupBy, string>
   accountTypes: Record<string, string>
@@ -32,6 +33,8 @@ const CATALOGS: Record<SupportedLocale, CashFlowLocaleCatalog> = {
         "Projeção indisponível por histórico insuficiente.",
       projectionDegraded:
         "Projeção calculada com menos de 3 meses de histórico.",
+      legacyCurrencyExcluded:
+        "Movimentos anteriores a 2026 sem moeda identificada foram excluídos. Os valores abrangem somente a moeda identificada e não representam um saldo histórico exato.",
     },
     groupBy: {
       day: "Dia",
@@ -63,6 +66,8 @@ const CATALOGS: Record<SupportedLocale, CashFlowLocaleCatalog> = {
         "Proyección indisponible por histórico insuficiente.",
       projectionDegraded:
         "Proyección calculada con menos de 3 meses de histórico.",
+      legacyCurrencyExcluded:
+        "Se excluyeron movimientos anteriores a 2026 sin moneda identificada. Las cifras abarcan solo la moneda identificada y no representan un saldo histórico exacto.",
     },
     groupBy: {
       day: "Día",
