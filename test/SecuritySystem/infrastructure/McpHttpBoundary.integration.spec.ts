@@ -1,3 +1,6 @@
+import { PDFDocument } from "pdf-lib"
+import { StorageProviderService } from "@/Shared/infrastructure"
+import { MCP_PURCHASE_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpPurchaseToolPolicy"
 import {
   afterAll,
   afterEach,
@@ -217,6 +220,8 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       "financial_concepts",
       "financial_months",
       "mcp_income_operations",
+      "mcp_purchase_operations",
+      "purchases",
       "movement_bank",
     ])
       await erp.collection(name).deleteMany({})
@@ -277,13 +282,13 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
 
   // Explicitly select the product composition or fault-injection fixture.
   // Both reuse the same real local OAuth, Mongo and Bun listener setup.
-  async function startBoundary(mode: "catalog" | "fixture" | "income", nestedIncome = false) {
+  async function startBoundary(mode: "catalog" | "fixture" | "income" | "purchase", nestedIncome = false) {
     // Nested paths exercise the boundary with the actual loopback Bun peer,
     // independently of the fixture's fixed Nginx path allowlist.
-    if (testTlsEdge && !nestedIncome)
+    if (testTlsEdge && !nestedIncome && mode !== "purchase")
       tlsEdge = await McpTlsEdge.prepare("/login", "/consent", edgePort, mode === "income")
     const enabledScopes =
-      mode === "catalog" ? [...MCP_READ_OAUTH_SCOPES] : mode === "income" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES] : scopes
+      mode === "catalog" ? [...MCP_READ_OAUTH_SCOPES] : mode === "income" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES] : mode === "purchase" ? [...MCP_READ_OAUTH_SCOPES, MCP_PURCHASE_TOOL_POLICY.scope] : scopes
     const oauth = {
       mongoUri: uri,
       issuer: nestedIncome ? publicOrigin + "/interaction/oauth" : issuer,
@@ -327,10 +332,11 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       },
       connectionsPage: publicOrigin + "/connections",
       ...(mode === "income" ? { incomeConfirmationPage: publicOrigin + (nestedIncome ? "/interaction" : "/income-confirmation") } : {}),
+      ...(mode === "purchase" ? { purchaseConfirmationPage: publicOrigin + "/purchase-confirmation" } : {}),
       browserOrigins: [browserOrigin],
     }
     const tools =
-      mode === "catalog" || mode === "income" ? createGloriaMcpReadCatalog() : fixtureTools()
+      mode !== "fixture" ? createGloriaMcpReadCatalog() : fixtureTools()
     boundary = await McpHttpBoundary.open(config, tools)
     const adapter = new ChurchBankingWebhookBunAdapter({
       beforeFetch: (request, server, next) =>
@@ -3492,6 +3498,221 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     )
     return { date, permission, concept }
   }
+
+  it("prepares paid purchases through the SDK and commits exactly once after original PDF confirmation", async () => {
+    let uploads = 0
+    const deleted: string[] = []
+    const storage = spyOn(
+      StorageProviderService,
+      "getInstance"
+    ).mockReturnValue({
+      uploadFile: async () => "synthetic-invoice-" + ++uploads,
+      deleteFile: async (key: string) => {
+        deleted.push(key)
+      },
+    } as never)
+    try {
+      await startBoundary("purchase")
+      const { date } = await seedIncomeFixture()
+      const permission = MCP_PURCHASE_TOOL_POLICY.permissionsAnyOf[0]
+      await storePermissions([permission, contextPermission])
+      await RolePermissionMongoRepository.getInstance().replacePermissions(
+        churchId,
+        roleId,
+        [permission, contextPermission]
+      )
+      await erp
+        .collection("financial_concepts")
+        .updateOne(
+          { financialConceptId: "outgo" },
+          { $set: { type: "PURCHASE" } }
+        )
+      await erp
+        .collection(Church.collectionName())
+        .updateOne(
+          { churchId },
+          {
+            $set: {
+              costCenters: [
+                {
+                  costCenterId: "purchase-center",
+                  name: "Purchase center",
+                  active: true,
+                  churchId,
+                  category: "ESPECIAL_PROJECT",
+                  description: "",
+                  createdAt: new Date(),
+                },
+              ],
+            },
+          }
+        )
+      await erp
+        .collection("availability_accounts")
+        .updateOne(
+          { availabilityAccountId: "income-cash-usd" },
+          { $set: { accountType: "WALLET" } }
+        )
+      // BANK links use the same existing transaction/effect pipeline.
+      await erp
+        .collection(Church.collectionName())
+        .updateOne(
+          { churchId },
+          {
+            $set: {
+              banks: [
+                {
+                  bankId: "purchase-bank",
+                  churchId,
+                  name: "Synthetic Bank",
+                  tag: "BANK",
+                  active: true,
+                  accountType: "CHECKING",
+                  addressInstancePayment: "",
+                  bankInstruction: "",
+                },
+              ],
+            },
+          }
+        )
+      await erp
+        .collection("availability_accounts")
+        .updateOne(
+          { availabilityAccountId: "income-bank" },
+          { $set: { source: { bankId: "purchase-bank" } } }
+        )
+      const scopes = [MCP_PURCHASE_TOOL_POLICY.scope, "offline_access"]
+      const token = await issue(scopes)
+      const sdk = await connectForToken(token.access_token, modern)
+      const doc = await PDFDocument.create()
+      doc.addPage()
+      const pdf = new Uint8Array(await doc.save())
+      async function confirm(
+        id: string,
+        body: BodyInit = pdf,
+        origin = publicOrigin
+      ) {
+        const headers = new Headers(registrar)
+        headers.set("origin", origin)
+        headers.set("content-type", "application/pdf")
+        return request("/purchase-confirmation/confirm?operationId=" + id, {
+          method: "POST",
+          headers,
+          body,
+        })
+      }
+      try {
+        expect((await sdk.listTools()).tools.map((t) => t.name)).toEqual([
+          "list_purchase_options",
+          "prepare_purchase",
+          "get_purchase_operation_status",
+        ])
+        const options = await sdk.callTool({
+          name: "list_purchase_options",
+          arguments: {},
+        })
+        expect(JSON.stringify(options)).not.toContain("foreign-cash")
+        for (const [id, symbol, status] of [
+          ["income-cash-brl", "R$", "RECONCILED"],
+          ["income-bank", "R$", "CLEARED"],
+          ["income-cash-usd", "US$", "CLEARED"],
+        ]) {
+          const result = await sdk.callTool({
+            name: "prepare_purchase",
+            arguments: {
+              availabilityAccountId: id,
+              financialConceptId: "outgo",
+              costCenterId: "purchase-center",
+              symbol,
+              purchaseDate: date,
+              total: 10,
+              tax: 0,
+              description: "Synthetic purchase",
+              items: [{ name: "Item", quantity: 1, price: 10, total: 10 }],
+            },
+          })
+          expect(result.isError).not.toBe(true)
+          const operationId = result.structuredContent!.operationId as string
+          expect(
+            await erp
+              .collection("financial_records")
+              .findOne({ availabilityAccountId: id })
+          ).toBeNull()
+          expect((await confirm(operationId, "not a PDF")).status).toBe(400)
+          expect(
+            (await confirm(operationId, pdf, "https://evil.test")).status
+          ).toBe(403)
+          const [a, b] = await Promise.all([
+            confirm(operationId),
+            confirm(operationId),
+          ])
+          expect(a.status).toBe(200)
+          expect(b.status).toBe(200)
+          const ra = (await a.json()) as any,
+            rb = (await b.json()) as any
+          expect(ra.receipt.purchaseId).toBe(rb.receipt.purchaseId)
+          const stored = await erp
+            .collection("purchases")
+            .findOne({ purchaseId: ra.receipt.purchaseId })
+          expect(stored?.paymentType).toBe("cash")
+          expect(deleted).not.toContain(stored?.invoice)
+          const financial = await erp
+            .collection("financial_records")
+            .findOne({ "reference.entityId": ra.receipt.purchaseId })
+          expect(financial?.status).toBe(status)
+          expect(
+            await erp
+              .collection("financial_records")
+              .countDocuments({ "reference.entityId": ra.receipt.purchaseId })
+          ).toBe(1)
+          expect(
+            (
+              await erp
+                .collection("availability_accounts")
+                .findOne({ availabilityAccountId: id })
+            )?.balance
+          ).toBe(90)
+        }
+        expect(await erp.collection("purchases").countDocuments()).toBe(3)
+        expect(await erp.collection("financial_records").countDocuments()).toBe(
+          3
+        )
+
+        const args = { availabilityAccountId: "income-cash-brl", financialConceptId: "outgo", costCenterId: "purchase-center", symbol: "R$", purchaseDate: date, total: 10, tax: 0, description: "Synthetic purchase", items: [{name: "Item", quantity: 1, price: 10}] }
+        const makeDraft = async () => {
+          const result = await sdk.callTool({name: "prepare_purchase", arguments: args})
+          expect(result.isError).not.toBe(true)
+          return result.structuredContent!.operationId as string
+        }
+        const cancelled = await makeDraft()
+        expect((await json("/purchase-confirmation/cancel", {operationId: cancelled, cancel:true}, registrar)).status).toBe(200)
+        const cancelledResult = await confirm(cancelled)
+        expect((await cancelledResult.json() as {status:string}).status).toBe("CANCELLED")
+        expect(await erp.collection("purchases").countDocuments()).toBe(3)
+        const uncertain = await makeDraft()
+        const run = DatabaseTransaction.run
+        const lost = spyOn(DatabaseTransaction, "run").mockImplementationOnce(async callback => {
+          await run(callback)
+          throw new Error("Synthetic commit acknowledgement lost")
+        })
+        try {
+          const response = await confirm(uncertain)
+          expect(response.status).toBe(200)
+          const {receipt} = await response.json() as {receipt: {purchaseId:string}}
+          const stored = await erp.collection("purchases").findOne({purchaseId:receipt.purchaseId})
+          expect(stored).not.toBeNull()
+          expect(deleted).not.toContain(stored?.invoice)
+          const replay = await (await confirm(uncertain)).json() as {receipt:{purchaseId:string}}
+          expect(replay.receipt.purchaseId).toBe(receipt.purchaseId)
+          expect(await erp.collection("financial_records").countDocuments()).toBe(4)
+        } finally { lost.mockRestore() }
+      } finally {
+        await sdk.close()
+      }
+    } finally {
+      storage.mockRestore()
+    }
+  }, 60000)
 
   it("resolves registered nested OAuth endpoints before blocking unknown income descendants", async () => {
     await startBoundary("income", true)

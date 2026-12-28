@@ -59,6 +59,10 @@ export class PurchaseMongoRepository
     )
   }
 
+  async initializeIndexes(): Promise<void> {
+    await this.ensureIndexesOnce()
+  }
+
   protected ensureIndexes(collection: Collection): Promise<void> {
     return collection
       .createIndex(

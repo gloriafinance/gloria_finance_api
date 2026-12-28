@@ -1,3 +1,9 @@
+import { ManageMcpPurchaseOperation } from "@/Purchases/applications/ManageMcpPurchaseOperation"
+import { McpPurchaseOperationMongoRepository } from "@/Purchases/infrastructure/persistence/McpPurchaseOperationMongoRepository"
+import { PurchaseMongoRepository } from "@/Purchases/infrastructure/persistence/PurchaseMongoRepository"
+import { createRecordPurchase } from "@/Purchases/infrastructure/factories/PurchaseUseCaseFactory"
+import { StorageProviderService } from "@/Shared/infrastructure"
+import { MCP_PURCHASE_TOOL_POLICY } from "../mcp/McpPurchaseToolPolicy"
 import { FindChurchById } from "@/Church/applications/church/FindChurchById"
 import { ManageMcpIncomeOperation } from "@/Financial/applications/financeRecord/ManageMcpIncomeOperation"
 import { createCreateFinancialRecord } from "@/Financial/infrastructure/factories/FinancialRecordUseCaseFactory"
@@ -38,17 +44,20 @@ export class McpSecurity {
   #policy: McpMongoPolicy
   #provider: McpOAuthProvider
   #toolAuthorization: AuthorizeMcpTool
+  #purchase: ManageMcpPurchaseOperation | null
   #income: ManageMcpIncomeOperation | null
   private constructor(
     policy: McpMongoPolicy,
     provider: McpOAuthProvider,
     toolAuthorization: AuthorizeMcpTool,
-    income: ManageMcpIncomeOperation | null
+    income: ManageMcpIncomeOperation | null,
+    purchase: ManageMcpPurchaseOperation | null
   ) {
     this.#policy = policy
     this.#provider = provider
     this.#toolAuthorization = toolAuthorization
     this.#income = income
+    this.#purchase = purchase
   }
 
   static async open(config: McpOAuthConfig): Promise<McpSecurity> {
@@ -65,6 +74,10 @@ export class McpSecurity {
     await attempts.initializeIndexes()
     if (config.scopes.includes(MCP_INCOME_TOOL_POLICY.scope)) {
       await McpIncomeOperationMongoRepository.getInstance().initializeIndexes()
+    }
+    if (config.scopes.includes(MCP_PURCHASE_TOOL_POLICY.scope)) {
+      await McpPurchaseOperationMongoRepository.getInstance().initializeIndexes()
+      await PurchaseMongoRepository.getInstance().initializeIndexes()
     }
     await policy.assertCurrent()
     const identity = new ResolveMcpIdentity(users, churches)
@@ -110,6 +123,16 @@ export class McpSecurity {
               AvailabilityAccountMongoRepository.getInstance(),
               FinancialConceptMongoRepository.getInstance(),
               createCreateFinancialRecord()
+            )
+          : null,
+        config.scopes.includes(MCP_PURCHASE_TOOL_POLICY.scope)
+          ? new ManageMcpPurchaseOperation(
+              McpPurchaseOperationMongoRepository.getInstance(),
+              identity,
+              toolAuthorization,
+              MCP_PURCHASE_TOOL_POLICY,
+              createRecordPurchase(),
+              StorageProviderService.getInstance()
             )
           : null
       )
@@ -200,6 +223,33 @@ export class McpSecurity {
   cancelIncome(headers: Headers, operationId: string) {
     return this.incomeSession(headers, (income, userId) =>
       income.cancel(userId, operationId)
+    )
+  }
+
+  private purchaseSession<T>(
+    headers: Headers,
+    work: (purchase: ManageMcpPurchaseOperation, userId: string) => Promise<T>
+  ): Promise<T | null> {
+    return this.current(async () => {
+      if (!this.#purchase) throw new Error("Purchase interaction unavailable")
+      const userId = await this.#provider.authenticatedUser(headers)
+      return userId ? work(this.#purchase, userId) : null
+    })
+  }
+
+  previewPurchase(headers: Headers, operationId: string) {
+    return this.purchaseSession(headers, (purchase, userId) =>
+      purchase.preview(userId, operationId)
+    )
+  }
+  confirmPurchase(headers: Headers, operationId: string, invoice: File) {
+    return this.purchaseSession(headers, (purchase, userId) =>
+      purchase.confirm(userId, operationId, invoice)
+    )
+  }
+  cancelPurchase(headers: Headers, operationId: string) {
+    return this.purchaseSession(headers, (purchase, userId) =>
+      purchase.cancel(userId, operationId)
     )
   }
 

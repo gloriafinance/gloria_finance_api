@@ -166,3 +166,43 @@ and [TLS runbook](mcp-tls-edge-staging.md) as the source of truth:
 No staging service is required by these steps. Do not enable before the
 operator, verifier, exact host registration, TLS/edge and ERP migration
 gates are complete.
+
+## Paid purchase candidate (DEV-10, opt-in)
+
+`MCP_PURCHASE_ENABLED=false` by default. When explicitly enabled, add the
+`mcp:purchase:prepare` scope to an authorized host registration and user
+consent; the existing ERP permission `purchases:manage` is still required.
+No new payment capability, credit purchase, supplier or accounts payable
+workflow is exposed. Existing income and read scopes are unchanged.
+
+Add the exact first-party HTTPS routes to the MCP Nginx allowlist, only
+before opting in: GET `/purchase-confirmation`, POST
+`/purchase-confirmation/confirm` (query exactly one operationId; raw
+application/pdf, 5 MiB maximum), POST `/purchase-confirmation/cancel` (JSON,
+existing 16 KiB limit). Keep the existing origin/Host restrictions,
+cookie forwarding, rate and timeout policy. Safe access logs must record
+only the fixed route name, not query, cookie, filename or PDF. Set
+`client_max_body_size 5m` on the exact confirm location, preserve other
+limits. No production changes made by this PR.
+
+The SDK prepares structured invoice data only. No invoice URL, file path,
+base64, external fetch or client-supplied actor/tenant may enter the tool.
+The user opens first-party confirmation, reviews amount/tax/items/center/
+account/concept and attaches the real PDF. The original PDF is parsed and
+stored using the existing storage service (single PDF needs no merge).
+The PDF is not independently interpreted or a proof the contents match
+the fields; the human confirms that. The ERP accounting case is the
+existing `RecordPurchase`; both its writes and draft receipt are inside
+the same Mongo transaction. The existing REST/Telegram idempotency
+sessionId is not changed or used. Storage cleanup removes a losing upload
+only when its reference is proven unused, never based solely on an
+unacknowledged commit. An unresolved commit may leave an orphan upload for
+operational investigation; it must not delete a possibly referenced invoice.
+
+Test through the synthetic OAuth/SDK boundary (no production URI):
+```sh
+MONGO_TEST_URI='mongodb://127.0.0.1:39127/gloria_dev10?replicaSet=dev10' \
+CACHE_DRIVER=memory NODE_ENV=test BUCKET_FILES=synthetic-mcp-test CLOUD_PROVIDER=gcp \
+bun test test/SecuritySystem/infrastructure/McpHttpBoundary.integration.spec.ts \
+  -t 'prepares paid purchases'
+```

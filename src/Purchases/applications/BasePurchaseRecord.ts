@@ -37,7 +37,11 @@ export class BasePurchaseRecord {
     >,
     transaction?: DatabaseTransactionContext
   ): Promise<{ purchase: Purchase; costCenter: CostCenter }> {
-    this.logger.info(`RecordPurchase`, request)
+    this.logger.info("RecordPurchase", {
+      churchId: request.churchId,
+      costCenterId: request.costCenterId,
+      paymentType: request.paymentType,
+    })
 
     const costCenter = await new FindCostCenterByCostCenterId(
       this.financialConfigurationRepository
@@ -59,7 +63,10 @@ export class BasePurchaseRecord {
       request.sessionId
     )
 
-    this.logger.info(`RecordPurchase saving purchase`, purchase)
+    this.logger.info("RecordPurchase saving purchase", {
+      purchaseId: purchase.getPurchaseId(),
+      churchId: request.churchId,
+    })
     await this.purchaseRepository.upsert(purchase, transaction)
 
     return { purchase, costCenter }

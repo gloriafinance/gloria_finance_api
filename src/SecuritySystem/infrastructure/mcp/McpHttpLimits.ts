@@ -13,6 +13,9 @@ export type McpEndpoint =
   | "connections-page"
   | "connections-login"
   | "connections-disconnect"
+  | "purchase-page"
+  | "purchase-confirm"
+  | "purchase-cancel"
   | "income-page"
   | "income-confirm"
   | "income-cancel"
@@ -29,6 +32,9 @@ const LIMITS: Record<McpEndpoint, number> = {
   "connections-page": 30,
   "connections-login": 10,
   "connections-disconnect": 20,
+  "purchase-page": 30,
+  "purchase-confirm": 20,
+  "purchase-cancel": 20,
   "income-page": 30,
   "income-confirm": 20,
   "income-cancel": 20,
@@ -82,10 +88,17 @@ export class McpHttpInputError extends Error {
   }
 }
 // The SDK helper limits bytes but neither cancels overflow nor imposes a deadline.
+export function readMcpBody(request: Request, limit: number): Promise<string>
+export function readMcpBody(
+  request: Request,
+  limit: number,
+  binary: true
+): Promise<Uint8Array>
 export async function readMcpBody(
   request: Request,
-  limit: number
-): Promise<string> {
+  limit: number,
+  binary = false
+): Promise<string | Uint8Array> {
   const length = request.headers.get("content-length")
   if (length !== null && !/^(0|[1-9]\d*)$/.test(length))
     throw new McpHttpInputError(400, "invalid_request")
@@ -97,11 +110,12 @@ export async function readMcpBody(
   if (!reader) {
     if (length !== null && Number(length) !== 0)
       throw new McpHttpInputError(400, "invalid_request")
-    return ""
+    return binary ? new Uint8Array() : ""
   }
   let timedOut = false,
     total = 0,
     text = ""
+  const chunks: Uint8Array[] = []
   const decoder = new TextDecoder("utf-8", { fatal: true })
   const abort = () => {
     timedOut = true
@@ -120,11 +134,12 @@ export async function readMcpBody(
         void reader.cancel().catch(() => {})
         throw new McpHttpInputError(413, "payload_too_large")
       }
-      text += decoder.decode(value, { stream: true })
+      if (binary) chunks.push(value)
+      else text += decoder.decode(value, { stream: true })
     }
     if (length !== null && Number(length) !== total)
       throw new McpHttpInputError(400, "invalid_request")
-    return text + decoder.decode()
+    return binary ? Buffer.concat(chunks, total) : text + decoder.decode()
   } catch (error) {
     if (error instanceof McpHttpInputError) throw error
     void reader.cancel().catch(() => {})

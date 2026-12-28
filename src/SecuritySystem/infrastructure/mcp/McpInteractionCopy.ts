@@ -1,4 +1,5 @@
 import { MCP_READ_TOOL_POLICIES } from "./McpReadToolPolicy"
+import { MCP_PURCHASE_TOOL_POLICY } from "./McpPurchaseToolPolicy"
 import { MCP_INCOME_TOOL_POLICY } from "./McpIncomeToolPolicy"
 
 type Language = "pt-BR" | "es" | "en"
@@ -20,6 +21,8 @@ type InteractionCopy = {
   permit: string
   deny: string
   readOnly: string
+  purchaseConsentTitle: string
+  purchaseNote: string
   incomeConsentTitle: string
   incomeConsentIntro: string
   incomeChoose: string
@@ -55,6 +58,9 @@ const copies: Record<Language, InteractionCopy> = {
     deny: "Negar acesso",
     readOnly:
       "Nenhuma destas permissões permite criar ou alterar registros. O acesso também depende das suas permissões atuais na igreja.",
+    purchaseConsentTitle: "Autorizar acesso e preparações",
+    purchaseNote:
+      "Preparar operações não modifica saldos. A confirmação pessoal no Gloria Finance é obrigatória. O acesso depende das suas permissões atuais.",
     incomeConsentTitle: "Autorizar acesso e preparação de receitas",
     incomeConsentIntro:
       "Escolha quais consultas ou preparações o aplicativo poderá fazer em nome da sua igreja.",
@@ -100,6 +106,11 @@ const copies: Record<Language, InteractionCopy> = {
         detail:
           "Consultar opções de conta e conceito, preparar receitas recebidas e consultar o estado da preparação. Não registra dinheiro; requer confirmação pessoal.",
       },
+      [MCP_PURCHASE_TOOL_POLICY.scope]: {
+        label: "Preparar compras pagas",
+        detail:
+          "Preparar compras já pagas; exige fatura PDF e confirmação pessoal. Não realiza pagamentos.",
+      },
       offline_access: {
         label: "Manter a conexão",
         detail:
@@ -127,6 +138,9 @@ const copies: Record<Language, InteractionCopy> = {
     deny: "Denegar acceso",
     readOnly:
       "Ninguno de estos permisos permite crear ni cambiar registros. El acceso también depende de tus permisos actuales en la iglesia.",
+    purchaseConsentTitle: "Autorizar acceso y preparaciones",
+    purchaseNote:
+      "Preparar operaciones no modifica saldos. La confirmación personal en Gloria Finance es obligatoria. El acceso depende de tus permisos actuales.",
     incomeConsentTitle: "Autorizar acceso y preparación de ingresos",
     incomeConsentIntro:
       "Elige qué consultas o preparaciones podrá realizar la aplicación en nombre de tu iglesia.",
@@ -171,6 +185,11 @@ const copies: Record<Language, InteractionCopy> = {
         detail:
           "Consultar opciones de cuenta y concepto, preparar ingresos recibidos y consultar el estado del borrador. No registra dinero; requiere confirmación personal.",
       },
+      [MCP_PURCHASE_TOOL_POLICY.scope]: {
+        label: "Preparar compras pagadas",
+        detail:
+          "Preparar compras ya pagadas; exige factura PDF y confirmación personal. No realiza pagos.",
+      },
       offline_access: {
         label: "Mantener la conexión",
         detail:
@@ -198,6 +217,9 @@ const copies: Record<Language, InteractionCopy> = {
     deny: "Deny access",
     readOnly:
       "None of these permissions allow creating or changing records. Access also depends on your current permissions in the church.",
+    purchaseConsentTitle: "Authorize access and preparations",
+    purchaseNote:
+      "Preparing operations does not change balances. Personal confirmation in Gloria Finance is required. Access depends on your current permissions.",
     incomeConsentTitle: "Authorize access and income preparation",
     incomeConsentIntro:
       "Choose which queries or preparations the application can perform on behalf of your church.",
@@ -242,6 +264,11 @@ const copies: Record<Language, InteractionCopy> = {
         label: "Prepare received cash income",
         detail:
           "List account and concept options, prepare received income and read draft status. Does not record money; requires personal confirmation.",
+      },
+      [MCP_PURCHASE_TOOL_POLICY.scope]: {
+        label: "Prepare paid purchases",
+        detail:
+          "Prepare already-paid purchases; requires a PDF invoice and personal confirmation. No payments are made.",
       },
       offline_access: {
         label: "Keep the connection",

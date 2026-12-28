@@ -29,3 +29,35 @@ jobs:
 
       - name: Build code
         run: bun build.ts
+
+  verify-mcp-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      NODE_ENV: test
+      CACHE_DRIVER: memory
+      BUCKET_FILES: synthetic-mcp-ci
+      CLOUD_PROVIDER: gcp
+      MONGO_TEST_URI: mongodb://127.0.0.1:38178/gloria_synthetic?replicaSet=gloria-mcp-ci&serverSelectionTimeoutMS=10000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: Start isolated MongoDB replica set
+        run: |
+          docker run --rm --detach --name gloria-mcp-ci --network host mongo:7.0.26 --replSet gloria-mcp-ci --bind_ip 127.0.0.1 --port 38178
+          for attempt in $(seq 1 60); do
+            if docker exec gloria-mcp-ci mongosh --quiet --port 38178 --eval 'db.adminCommand({ping:1}).ok' 2>/dev/null | grep -qx 1; then break; fi
+            sleep 1
+          done
+          docker exec gloria-mcp-ci mongosh --quiet --port 38178 --eval 'rs.initiate({_id:"gloria-mcp-ci",members:[{_id:0,host:"127.0.0.1:38178"}]})'
+          for attempt in $(seq 1 60); do
+            if docker exec gloria-mcp-ci mongosh --quiet --port 38178 --eval 'if (db.hello().isWritablePrimary) quit(0); else quit(1)'; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Test MCP human-confirmed financial records
+        run: bun test test/SecuritySystem/infrastructure/McpHttpBoundary.integration.spec.ts -t 'prepares paid purchases|confirms or cancels income only'
+      - name: Stop isolated MongoDB
+        if: always()
+        run: docker stop gloria-mcp-ci || true
