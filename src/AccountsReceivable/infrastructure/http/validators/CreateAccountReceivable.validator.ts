@@ -38,15 +38,26 @@ export default async (
     installments: "required|array",
     "installments.*.amount": "required|numeric",
     "installments.*.dueDate": "required|dateFormat:YYYY-MM-DD",
-    financialConceptId: "required|string",
   }
 
   if (payload.type === "CONTRIBUTION") {
     delete rule["installments.*.amount"]
   }
 
-  if (payload.type === "LOAN") {
-    rule.availabilityAccountId = "required|string"
+  const catalogIds =
+    payload.type === "LOAN"
+      ? ["financialConceptId", "availabilityAccountId"]
+      : ["financialConceptId"]
+  for (const field of catalogIds) {
+    const id = payload[field]
+    if (typeof id !== "string" || !id || id.trim() !== id) {
+      return res.status(HttpStatus.UNPROCESSABLE_ENTITY).send({
+        [field]: {
+          message: "An exact identifier is required",
+          rule: "required",
+        },
+      })
+    }
   }
 
   const v = new Validator(payload, rule)

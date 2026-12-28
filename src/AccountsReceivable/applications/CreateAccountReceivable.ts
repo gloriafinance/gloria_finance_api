@@ -10,7 +10,6 @@ import type { IFinancialConceptRepository } from "@/Financial/domain/interfaces"
 import type { IAvailabilityAccountRepository } from "@/FinanceConfig/domain/interfaces"
 import type { CreateFinancialRecord } from "@/Financial/applications/financeRecord/CreateFinancialRecord"
 import {
-  type AvailabilityAccount,
   FinancialRecordSource,
   FinancialRecordStatus,
 } from "@/Financial/domain"
@@ -32,54 +31,40 @@ export class CreateAccountReceivable {
     actorUserId: string
   ): Promise<AccountReceivable> {
     const { churchId, financialConceptId, availabilityAccountId } = request
-    if (
-      typeof churchId !== "string" ||
-      !churchId ||
-      request.church.getChurchId() !== churchId ||
-      typeof financialConceptId !== "string" ||
-      !financialConceptId ||
-      financialConceptId.trim() !== financialConceptId
-    ) {
-      throw new GenericException("Financial concept or church not found")
-    }
 
     const account = await DatabaseTransaction.run(async (transaction) => {
+      // Mongo equality also matches arrays. Exclude them in the lookup,
+      // so the returned entity has the exact scalar tenant and ID.
       const financialConcept = await this.financialConceptRepository.one(
-        { financialConceptId, churchId },
+        {
+          churchId: { $eq: churchId, $not: { $type: "array" } },
+          financialConceptId: {
+            $eq: financialConceptId,
+            $not: { $type: "array" },
+          },
+        },
         { transaction }
       )
-      if (
-        !financialConcept ||
-        financialConcept.getChurchId() !== churchId ||
-        financialConcept.getFinancialConceptId() !== financialConceptId
-      ) {
+      if (!financialConcept) {
         throw new GenericException("Financial concept not found")
       }
 
-      const isLoan = request.type === AccountReceivableType.LOAN
-      let availabilityAccount: AvailabilityAccount | null = null
-      if (isLoan) {
-        if (
-          typeof availabilityAccountId !== "string" ||
-          !availabilityAccountId ||
-          availabilityAccountId.trim() !== availabilityAccountId ||
-          typeof actorUserId !== "string" ||
-          !actorUserId
-        ) {
-          throw new GenericException("Availability account or actor not found")
-        }
-        availabilityAccount = await this.availabilityAccountRepository.one(
-          { availabilityAccountId, churchId },
-          { transaction }
-        )
-        if (
-          !availabilityAccount ||
-          availabilityAccount.getChurchId() !== churchId ||
-          availabilityAccount.getAvailabilityAccountId() !==
-            availabilityAccountId
-        ) {
-          throw new GenericException("Availability account not found")
-        }
+      const loanAccount =
+        request.type === AccountReceivableType.LOAN
+          ? await this.availabilityAccountRepository.one(
+              {
+                churchId: { $eq: churchId, $not: { $type: "array" } },
+                availabilityAccountId: {
+                  $eq: availabilityAccountId,
+                  $not: { $type: "array" },
+                },
+              },
+              { transaction }
+            )
+          : null
+
+      if (request.type === AccountReceivableType.LOAN && !loanAccount) {
+        throw new GenericException("Availability account not found")
       }
 
       const receivable = AccountReceivable.create({
@@ -95,9 +80,7 @@ export class CreateAccountReceivable {
       receivable.accountAccepted(true)
       await this.accountReceivableRepository.upsert(receivable, transaction)
 
-      if (isLoan) {
-        if (!availabilityAccount)
-          throw new GenericException("Availability account not found")
+      if (loanAccount) {
         // The new receivable's total is already calculated by the domain.
         // The loan and its ledger effects share one transaction.
         await this.createFinancialRecord.execute(
@@ -106,12 +89,12 @@ export class CreateAccountReceivable {
             description: `${financialConcept.getName()}: ${request.debtor.name}`,
             financialConcept,
             churchId,
-            amount: receivable.toPrimitives().amountTotal,
+            amount: receivable.getAmountTotal(),
             date: DateBR(),
             financialRecordType: toFinancialRecordType(
               financialConcept.getType()
             ),
-            availabilityAccount,
+            availabilityAccount: loanAccount,
             status: FinancialRecordStatus.CLEARED,
             source: FinancialRecordSource.MANUAL,
           },

@@ -223,6 +223,10 @@ export class AccountReceivable extends AggregateRoot {
     this.updatedAt = DateBR()
   }
 
+  getAmountTotal(): number {
+    return this.amountTotal
+  }
+
   getAmountPending() {
     return this.amountPending
   }

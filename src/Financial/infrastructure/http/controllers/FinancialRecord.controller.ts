@@ -140,17 +140,7 @@ export class FinancialRecordController {
     @Res() res: ServerResponse
   ) {
     const { churchId, name: createdBy } = req.auth
-    if (
-      typeof churchId !== "string" ||
-      !churchId ||
-      churchId.trim() !== churchId ||
-      typeof createdBy !== "string" ||
-      !createdBy.trim()
-    ) {
-      return res
-        .status(HttpStatus.FORBIDDEN)
-        .send({ message: "Invalid financial record actor" })
-    }
+
     let confirmed = false
     let uploadedVoucher: string | undefined
 
@@ -160,18 +150,17 @@ export class FinancialRecordController {
           FinancialConceptMongoRepository.getInstance()
         ).execute(churchId, body.financialConceptId)
 
-      if (
-        financialConcept.getChurchId() !== churchId ||
-        financialConcept.getFinancialConceptId() !== body.financialConceptId ||
-        financialConcept.toPrimitives().active !== true ||
-        !Object.values(ConceptType).includes(financialConcept.getType())
-      ) {
-        throw new GenericException("Financial concept is not available")
-      }
-      const availabilityAccount = await this.searchAvailabilityAccount(
+      const availabilityAccount = await new SearchAvailabilityAccount(
+        AvailabilityAccountMongoRepository.getInstance()
+      ).execute({
+        availabilityAccountId: body.availabilityAccountId,
         churchId,
-        body.availabilityAccountId
-      )
+        active: true,
+      })
+
+      if (availabilityAccount.getType() === AccountType.INVESTMENT) {
+        throw new GenericException("Availability account is not available")
+      }
 
       let costCenter: CostCenter | undefined
 
@@ -454,16 +443,6 @@ export class FinancialRecordController {
     const account = await new SearchAvailabilityAccount(
       AvailabilityAccountMongoRepository.getInstance()
     ).execute({ availabilityAccountId, churchId, active: true })
-
-    if (
-      account.getChurchId() !== churchId ||
-      account.getAvailabilityAccountId() !== availabilityAccountId ||
-      account.toPrimitives().active !== true ||
-      !Object.values(AccountType).includes(account.getType()) ||
-      account.getType() === AccountType.INVESTMENT
-    ) {
-      throw new GenericException("Availability account is not available")
-    }
 
     return account
   }

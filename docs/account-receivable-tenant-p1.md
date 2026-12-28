@@ -2,7 +2,8 @@
 
 Isolated main candidate, initially reproduced on
 `f7a71ce54adbe991703dd87fe8bc955e9ab31f7a`, rebased without source changes
-on published main `324154a91a18732a9cb14407b30ab21972e46a7d`.
+on published main `324154a91a18732a9cb14407b30ab21972e46a7d`, and updated
+against `84cfc858e1d43d865345af20507dc9c3c3e78d84` (2.24.2).
 Do not merge or deploy without an explicit release decision. No MCP,
 #208, migration, dependency or workflow changes; #207 is already in base.
 
@@ -39,9 +40,13 @@ main source. No real data, accounts or banks were accessed.
 The existing `CreateAccountReceivable` use case is the sole creation
 caller from the HTTP controller. It now resolves concept for **all**
 types and account for LOAN by standard `one({churchId, ID}, {transaction})`
-with exact scalar ID and owner post-hydration checks. The church is
-resolved from authenticated context and checked against the exact same
-tenant. Strict IDs cannot be empty, padded or ambiguous arrays.
+with scalar ID and owner predicates in the same query: equality on
+strings in MongoDB also matches array elements, so array values are
+excluded. The lookup contract returns the matching entity or not-found;
+no duplicate ownership checks after hydration. Identifier input is
+validated once in the HTTP validator; the controller trusts auth and
+FindChurchById, passes the authenticated tenant and does not copy the
+Church aggregate into the request.
 No new finder. The controller passes explicit data, not the raw body
 spread; actor and symbol/tenant come from auth as before. Preserve the
 existing AR actor name and LOAN ledger actor user ID, both from JWT.

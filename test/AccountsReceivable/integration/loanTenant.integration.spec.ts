@@ -503,6 +503,28 @@ suite("Loan tenant HTTP on isolated Mongo replica set", () => {
       )
     expect((await post()).status).toBe(400)
     expect(await snapshot()).toEqual(unchanged)
+    await db
+      .collection("availability_accounts")
+      .updateOne(
+        { availabilityAccountId: accountA },
+        { $set: { churchId: churchA, availabilityAccountId: [accountA] } }
+      )
+    expect((await post()).status).toBe(400)
+    expect(await snapshot()).toEqual(unchanged)
+    await db
+      .collection("availability_accounts")
+      .updateOne(
+        { availabilityAccountId: accountA },
+        { $set: { availabilityAccountId: accountA } }
+      )
+    await db
+      .collection("financial_concepts")
+      .updateOne(
+        { financialConceptId: conceptA },
+        { $set: { financialConceptId: [conceptA] } }
+      )
+    expect((await post()).status).toBe(400)
+    expect(await snapshot()).toEqual(unchanged)
   })
   it("rejects foreign concepts for every non-LOAN type and preserves legitimate non-LOAN behavior", async () => {
     for (const type of [

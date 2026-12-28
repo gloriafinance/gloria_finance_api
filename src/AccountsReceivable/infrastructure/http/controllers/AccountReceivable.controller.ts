@@ -64,9 +64,9 @@ export class AccountReceivableController {
     @Res() res: ServerResponse
   ) {
     try {
-      const church = await new FindChurchById(
-        ChurchMongoRepository.getInstance()
-      ).execute(req.auth.churchId)
+      await new FindChurchById(ChurchMongoRepository.getInstance()).execute(
+        req.auth.churchId
+      )
 
       const account = await new CreateAccountReceivable(
         AccountsReceivableMongoRepository.getInstance(),
@@ -75,7 +75,6 @@ export class AccountReceivableController {
         createCreateFinancialRecord()
       ).execute(
         {
-          church,
           churchId: req.auth.churchId,
           debtor: body.debtor,
           description: body.description,
