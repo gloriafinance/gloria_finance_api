@@ -26,7 +26,7 @@ export class SearchAvailabilityAccountByChurchId {
         "A church is required to list availability accounts"
       )
     }
-    this.logger.info(`Search availability account for church ${churchId}`)
+    this.logger.info("Search active availability accounts")
     const accounts = await this.availabilityAccountRepository.many(
       { churchId, active: true },
       { limit: MAX_ACTIVE_ACCOUNTS + 1 }

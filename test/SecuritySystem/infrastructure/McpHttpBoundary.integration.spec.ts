@@ -10,7 +10,12 @@ import {
 } from "bun:test"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { MongoClientFactory } from "@abejarano/ts-mongodb-criteria"
-import { MongoClient, type Db, type CommandStartedEvent } from "mongodb"
+import {
+  MongoClient,
+  Decimal128,
+  type Db,
+  type CommandStartedEvent,
+} from "mongodb"
 import {
   Client,
   StreamableHTTPClientTransport,
@@ -29,6 +34,19 @@ import { ChurchStatus } from "@/Church/domain/enums/ChurchStatus.enum"
 import { FindChurchById } from "@/Church/applications/church/FindChurchById"
 import { ChurchMongoRepository } from "@/Church/infrastructure/persistence/ChurchMongoRepository"
 import { createChurchContextTool } from "@/SecuritySystem/infrastructure/mcp/ChurchContextTool"
+import {
+  createAccountBalancesTool,
+  createFinancialSummaryTool,
+  createFinancialRecordsTool,
+} from "@/SecuritySystem/infrastructure/mcp/FinancialReadTools"
+import { SearchAvailabilityAccountByChurchId } from "@/FinanceConfig/applications/availabilityAccount/SearchAvailabilityAccountByChurchId"
+import { AvailabilityAccountMongoRepository } from "@/FinanceConfig/infrastructure/presistence/AvailabilityAccountMongoRepository"
+import { IncomeStatement } from "@/Reports/applications/IncomeStatement"
+import { FetchingFinanceRecord } from "@/Financial/applications/financeRecord/FetchingFinanceRecord"
+import { FinanceRecordMongoRepository } from "@/Financial/infrastructure/persistence/FinanceRecordMongoRepository"
+import { CostCenterMasterMongoRepository } from "@/Financial/infrastructure/persistence/CostCenterMasterMongoRepository"
+import { AvailabilityAccountMasterMongoRepository } from "@/Financial/infrastructure/persistence/AvailabilityAccountMasterMongoRepository"
+import { MCP_READ_RESULT_BYTES } from "@/SecuritySystem/infrastructure/mcp/McpReadResult"
 import {
   MCP_READ_SCOPES,
   MCP_READ_TOOL_POLICIES,
@@ -74,7 +92,9 @@ const scopes = [
   "offline_access",
 ]
 const contextTool = "get_church_context"
-const syntheticBalances = "get_synthetic_balance_policy"
+const accountBalancesTool = "get_account_balances"
+const financialSummaryTool = "get_financial_summary"
+const financialRecordsTool = "list_financial_records"
 const syntheticAgenda = "get_synthetic_agenda_policy"
 const requirement = {
   scope: "context:read",
@@ -90,7 +110,10 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     uri: string,
     hash: string,
     config: McpHttpBoundaryConfig,
-    findChurch: FindChurchById
+    findChurch: FindChurchById,
+    searchBalances: SearchAvailabilityAccountByChurchId,
+    incomeStatement: IncomeStatement,
+    fetchFinancialRecords: FetchingFinanceRecord
   let boundary: McpHttpBoundary | undefined,
     adapterServer: { close(): void } | undefined,
     local: URL,
@@ -137,6 +160,10 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       "role_permissions",
       McpGrant.collectionName(),
       McpAuthorizationAttempt.collectionName(),
+      "availability_accounts",
+      "availability_accounts_master",
+      "cost_centers_master",
+      "financial_records",
     ])
       await erp.collection(name).deleteMany({})
     for (const name of [
@@ -306,15 +333,21 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     })
     findChurch = new FindChurchById(ChurchMongoRepository.getInstance())
     const actualContext = createChurchContextTool(findChurch)
-    // Only context is a real business tool. These two test-only callbacks
-    // exercise future policy disjunctions over real OAuth/RBAC.
-    const balancePolicy = McpToolRegistration.define({
-      name: syntheticBalances,
-      description: "Synthetic balance policy, no data",
-      inputSchema: z.strictObject({}),
-      requirement: MCP_READ_TOOL_POLICIES.balances,
-      execute: async () => ({ content: [{ type: "text", text: "synthetic" }] }),
-    })
+    searchBalances = new SearchAvailabilityAccountByChurchId(
+      AvailabilityAccountMongoRepository.getInstance()
+    )
+    const financeRepo = FinanceRecordMongoRepository.getInstance()
+    incomeStatement = new IncomeStatement(
+      financeRepo,
+      CostCenterMasterMongoRepository.getInstance(),
+      AvailabilityAccountMasterMongoRepository.getInstance(),
+      ChurchMongoRepository.getInstance()
+    )
+    fetchFinancialRecords = new FetchingFinanceRecord(financeRepo)
+    const balances = createAccountBalancesTool(searchBalances)
+    const summary = createFinancialSummaryTool(incomeStatement)
+    const financialRecords = createFinancialRecordsTool(fetchFinancialRecords)
+    // Agenda still has a test-only callback in DEV-04.2.
     const agendaPolicy = McpToolRegistration.define({
       name: syntheticAgenda,
       description: "Synthetic agenda policy, no data",
@@ -328,8 +361,10 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       second,
       forbidden,
       actualContext,
-      balancePolicy,
+      balances,
       agendaPolicy,
+      summary,
+      financialRecords,
     ])
     const adapter = new ChurchBankingWebhookBunAdapter({
       beforeFetch: (request, server, next) =>
@@ -602,6 +637,14 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
   for (const version of [legacy, modern]) {
     it(`lists/calls the real church context on ${version}, isolates two tenants and denies revoked RBAC`, async () => {
       await grantContextPermission()
+      await storePermissions([
+        MCP_READ_TOOL_POLICIES.balances.permissionsAnyOf[0],
+      ])
+      await RolePermissionMongoRepository.getInstance().replacePermissions(
+        churchId,
+        roleId,
+        [contextPermission, MCP_READ_TOOL_POLICIES.balances.permissionsAnyOf[0]]
+      )
       const otherChurchId = "church-context-other",
         otherUserId = "urn:user:context-other",
         otherEmail = "context-other@example.invalid"
@@ -645,6 +688,16 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       try {
         const list = await sdk.listTools()
         expect(list.tools.map((tool) => tool.name)).toEqual([contextTool])
+        const unconsentedBalance = await mcp(
+          "Bearer " + tokens.access_token,
+          "tools/call",
+          { name: accountBalancesTool, arguments: {} },
+          version
+        )
+        expect(unconsentedBalance.status).toBe(403)
+        expect(unconsentedBalance.headers.get("www-authenticate")).toContain(
+          "insufficient_scope"
+        )
         const tool = list.tools[0]!
         expect(tool.annotations).toMatchObject({
           readOnlyHint: true,
@@ -817,7 +870,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         read.mockRestore()
         await sdk.close()
       }
-    }, 30000)
+    }, 40000)
   }
 
   it("authorizes either exact balance and agenda permission with real consent, never a wildcard or missing scope", async () => {
@@ -827,6 +880,8 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       ...balances.permissionsAnyOf,
       ...agenda.permissionsAnyOf,
       contextPermission,
+      ...MCP_READ_TOOL_POLICIES.summary.permissionsAnyOf,
+      ...MCP_READ_TOOL_POLICIES.records.permissionsAnyOf,
       "financial_configuration:*",
       "schedule:*",
     ])
@@ -840,34 +895,53 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         await RolePermissionMongoRepository.getInstance().replacePermissions(
           churchId,
           roleId,
-          [...permissions, contextPermission]
+          [
+            ...permissions,
+            contextPermission,
+            ...MCP_READ_TOOL_POLICIES.summary.permissionsAnyOf,
+            ...MCP_READ_TOOL_POLICIES.records.permissionsAnyOf,
+          ]
         )
         expect((await sdk.listTools()).tools.map((tool) => tool.name)).toEqual([
-          syntheticBalances,
+          accountBalancesTool,
           syntheticAgenda,
         ])
-        for (const name of [syntheticBalances, syntheticAgenda]) {
+        for (const name of [accountBalancesTool, syntheticAgenda]) {
           expect(
             (await sdk.callTool({ name, arguments: {} })).isError
           ).not.toBe(true)
         }
       }
-      const absentScope = await mcp(
-        "Bearer " + tokens.access_token,
-        "tools/call",
-        { name: contextTool, arguments: {} }
-      )
-      expect(absentScope.status).toBe(403)
-      expect(absentScope.headers.get("www-authenticate")).toContain(
-        "insufficient_scope"
-      )
+      for (const [name, args] of [
+        [contextTool, {}],
+        [financialSummaryTool, { year: 2026, month: 12 }],
+        [
+          financialRecordsTool,
+          {
+            startDate: "2026-12-01",
+            endDate: "2026-12-31",
+            page: 1,
+            perPage: 20,
+          },
+        ],
+      ] as const) {
+        const absentScope = await mcp(
+          "Bearer " + tokens.access_token,
+          "tools/call",
+          { name, arguments: args }
+        )
+        expect(absentScope.status).toBe(403)
+        expect(absentScope.headers.get("www-authenticate")).toContain(
+          "insufficient_scope"
+        )
+      }
       await RolePermissionMongoRepository.getInstance().replacePermissions(
         churchId,
         roleId,
         ["financial_configuration:*", "schedule:*", contextPermission]
       )
       expect((await sdk.listTools()).tools).toEqual([])
-      for (const name of [syntheticBalances, syntheticAgenda]) {
+      for (const name of [accountBalancesTool, syntheticAgenda]) {
         expect(
           (
             await mcp("Bearer " + tokens.access_token, "tools/call", {
@@ -917,6 +991,786 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       audit.mockRestore()
     }
   }, 15000)
+
+  const financialScopes = [
+    MCP_READ_TOOL_POLICIES.balances.scope,
+    MCP_READ_TOOL_POLICIES.summary.scope,
+    MCP_READ_TOOL_POLICIES.records.scope,
+    "offline_access",
+  ]
+  const balancePermissions = MCP_READ_TOOL_POLICIES.balances.permissionsAnyOf
+  const summaryPermission = MCP_READ_TOOL_POLICIES.summary.permissionsAnyOf[0]
+  const recordsPermission = MCP_READ_TOOL_POLICIES.records.permissionsAnyOf[0]
+  const financeOtherChurch = "church-financial-other"
+  const financeOtherUser = "urn:user:financial-other"
+  const financeOtherEmail = "financial-other@example.invalid"
+  const period = { year: 2026, month: 12 }
+  const range = {
+    startDate: "2026-12-01",
+    endDate: "2026-12-31",
+    page: 1,
+    perPage: 2,
+  }
+
+  function financialAccount(
+    id: string,
+    owner: string,
+    name: string,
+    symbol: string,
+    balance: number,
+    lastUpdate: Date | null,
+    active = true
+  ) {
+    return {
+      availabilityAccountId: id,
+      churchId: owner,
+      accountName: name,
+      accountType: "BANK",
+      symbol,
+      balance,
+      lastUpdate,
+      active,
+      source: {
+        bankId: "private-bank-source",
+        secret: "hidden-provider-secret",
+      },
+    }
+  }
+
+  function financialRow(
+    id: string,
+    owner: string | string[],
+    date: string,
+    amount: number,
+    symbol: string,
+    type = "INCOME",
+    status = "CLEARED"
+  ) {
+    return {
+      financialRecordId: id,
+      churchId: owner,
+      date: new Date(date),
+      amount,
+      type,
+      status,
+      financialConcept:
+        type === "REVERSAL"
+          ? undefined
+          : {
+              financialConceptId: "private-concept-id",
+              churchId: owner,
+              name:
+                type === "INCOME" ? "Synthetic offering" : "Synthetic expense",
+              statementCategory: type === "INCOME" ? "REVENUE" : "OPEX",
+              affectsResult: true,
+              affectsCashFlow: true,
+              description: "private-concept-description",
+            },
+      availabilityAccount: {
+        availabilityAccountId: "private-account-id",
+        accountName: "private-snapshot-name",
+        symbol,
+        accountType: "BANK",
+      },
+      source: "MANUAL",
+      createdBy: "private-actor-id",
+      description: "private-record-description",
+      voucher: "private-voucher-url",
+      reference: { type: "private-reference", entityId: "private-entity-id" },
+    }
+  }
+
+  async function seedFinancialReads() {
+    await storePermissions([
+      ...balancePermissions,
+      summaryPermission,
+      recordsPermission,
+    ])
+    await RolePermissionMongoRepository.getInstance().replacePermissions(
+      churchId,
+      roleId,
+      [balancePermissions[0], summaryPermission, recordsPermission]
+    )
+    await erp.collection(Church.collectionName()).insertOne({
+      churchId: financeOtherChurch,
+      name: "Synthetic finance B",
+      status: ChurchStatus.ACTIVE,
+    })
+    await erp.collection(User.collectionName()).insertOne(
+      User.fromPrimitives({
+        userId: financeOtherUser,
+        email: financeOtherEmail,
+        password: hash,
+        name: "Synthetic finance B",
+        churchId: financeOtherChurch,
+        isActive: true,
+        isSuperUser: false,
+        createdAt: new Date(),
+        isTelegramBotConnected: false,
+      }).toPrimitives()
+    )
+    await erp
+      .collection(UserAssignment.collectionName())
+      .insertOne(
+        UserAssignment.create(financeOtherChurch, financeOtherUser, [
+          roleId,
+        ]).toPrimitives()
+      )
+    await RolePermissionMongoRepository.getInstance().replacePermissions(
+      financeOtherChurch,
+      roleId,
+      [balancePermissions[1]!, summaryPermission, recordsPermission]
+    )
+    await erp
+      .collection("availability_accounts")
+      .insertMany([
+        financialAccount(
+          "account-primary-br",
+          churchId,
+          "Synthetic primary",
+          "R$",
+          1000.5,
+          new Date("2026-12-15T00:00:00.000Z")
+        ),
+        financialAccount(
+          "account-secondary-br",
+          churchId,
+          "Synthetic secondary",
+          "R$",
+          50.5,
+          null
+        ),
+        financialAccount(
+          "account-usd",
+          churchId,
+          "Synthetic USD",
+          "US$",
+          80,
+          null
+        ),
+        financialAccount(
+          "account-inactive",
+          churchId,
+          "Synthetic inactive",
+          "R$",
+          99999,
+          null,
+          false
+        ),
+        financialAccount(
+          "account-other",
+          financeOtherChurch,
+          "Synthetic other",
+          "US$",
+          999,
+          null
+        ),
+      ])
+    await erp.collection("financial_records").insertMany(
+      [
+        financialRow(
+          "br-first",
+          churchId,
+          "2026-12-01T00:00:00.000Z",
+          100.25,
+          "R$"
+        ),
+        financialRow(
+          "br-last",
+          churchId,
+          "2026-12-31T23:59:59.999Z",
+          40.25,
+          "R$",
+          "OUTGO"
+        ),
+        financialRow("us-in", churchId, "2026-12-15T12:00:00.000Z", 30, "US$"),
+        financialRow(
+          "us-out",
+          churchId,
+          "2026-12-15T13:00:00.000Z",
+          5.5,
+          "US$",
+          "PURCHASE"
+        ),
+        financialRow(
+          "pending",
+          churchId,
+          "2026-12-31T23:59:59.998Z",
+          600,
+          "R$",
+          "INCOME",
+          "PENDING"
+        ),
+        financialRow(
+          "void",
+          churchId,
+          "2026-12-20T00:00:00.000Z",
+          500,
+          "R$",
+          "OUTGO",
+          "VOID"
+        ),
+        financialRow(
+          "reversal",
+          churchId,
+          "2026-12-19T00:00:00.000Z",
+          -10,
+          "R$",
+          "REVERSAL",
+          "VOID"
+        ),
+        financialRow("old", churchId, "2026-11-30T23:59:59.999Z", 900, "R$"),
+        financialRow("next", churchId, "2027-01-01T00:00:00.000Z", 900, "R$"),
+        financialRow(
+          "other",
+          financeOtherChurch,
+          "2026-12-12T00:00:00.000Z",
+          77,
+          "US$"
+        ),
+        financialRow(
+          "ambiguous",
+          [churchId, financeOtherChurch],
+          "2026-12-01T00:00:00.001Z",
+          9000,
+          "R$"
+        ),
+      ].map((row) => {
+        if (row.financialConcept === undefined) delete row.financialConcept
+        return row
+      })
+    )
+    await erp.collection("availability_accounts_master").insertMany([
+      {
+        availabilityAccountMasterId: "private-master-br",
+        churchId,
+        ...period,
+        totalInput: 800,
+        totalOutput: 300,
+        availabilityAccount: {
+          availabilityAccountId: "account-primary-br",
+          accountName: "private-master-name",
+          symbol: "R$",
+        },
+      },
+      {
+        availabilityAccountMasterId: "private-master-us",
+        churchId,
+        ...period,
+        totalInput: 30,
+        totalOutput: 5,
+        availabilityAccount: {
+          availabilityAccountId: "account-usd",
+          accountName: "private-master-name",
+          symbol: "US$",
+        },
+      },
+      {
+        availabilityAccountMasterId: "private-master-other",
+        churchId: financeOtherChurch,
+        ...period,
+        totalInput: 77,
+        totalOutput: 0,
+        availabilityAccount: {
+          availabilityAccountId: "account-other",
+          accountName: "private-other-master",
+          symbol: "US$",
+        },
+      },
+    ])
+    await erp.collection("cost_centers_master").insertOne({
+      costCenterMasterId: "private-cost-center-master",
+      churchId,
+      ...period,
+      total: 300,
+      symbol: "R$",
+      costCenter: {
+        costCenterId: "private-cost-center-id",
+        costCenterName: "private-cost-center-name",
+      },
+      lastMove: new Date("2026-12-31T23:59:59.999Z"),
+    })
+  }
+
+  for (const version of [legacy, modern]) {
+    it(`reads three exact financial tools on ${version}, reconciles sources and separates two tenant grants and symbols`, async () => {
+      await seedFinancialReads()
+      const tokens = await issue(financialScopes)
+      const sdk = await connectForToken(tokens.access_token, version)
+      const balanceRead = spyOn(searchBalances, "execute")
+      const summaryRead = spyOn(incomeStatement, "execute")
+      const recordsRead = spyOn(fetchFinancialRecords, "execute")
+      try {
+        const list = await sdk.listTools()
+        expect(list.tools.map(({ name }) => name)).toEqual([
+          accountBalancesTool,
+          financialSummaryTool,
+          financialRecordsTool,
+        ])
+        for (const tool of list.tools) {
+          expect(tool.annotations).toMatchObject({
+            readOnlyHint: true,
+            destructiveHint: false,
+          })
+          expect(tool.inputSchema.additionalProperties).toBe(false)
+          expect(tool.outputSchema?.additionalProperties).toBe(false)
+        }
+        const balances = await sdk.callTool({
+          name: accountBalancesTool,
+          arguments: {},
+        })
+        const balanceData = balances.structuredContent as {
+          accounts: unknown[]
+          totalsByCurrency: { symbol: string; balance: number }[]
+        }
+        expect(balances.isError).not.toBe(true)
+        expect(balanceData.accounts).toHaveLength(3)
+        expect(balanceData.accounts).toEqual(
+          expect.arrayContaining([
+            {
+              name: "Synthetic primary",
+              type: "BANK",
+              symbol: "R$",
+              balance: 1000.5,
+              lastUpdate: "2026-12-15T00:00:00.000Z",
+            },
+            {
+              name: "Synthetic secondary",
+              type: "BANK",
+              symbol: "R$",
+              balance: 50.5,
+              lastUpdate: null,
+            },
+            {
+              name: "Synthetic USD",
+              type: "BANK",
+              symbol: "US$",
+              balance: 80,
+              lastUpdate: null,
+            },
+          ])
+        )
+        expect(balanceData.totalsByCurrency).toEqual(
+          expect.arrayContaining([
+            { symbol: "R$", balance: 1051 },
+            { symbol: "US$", balance: 80 },
+          ])
+        )
+        expect(balanceData.totalsByCurrency).toHaveLength(2)
+        expect(balanceRead).toHaveBeenCalledWith(churchId)
+
+        const summary = await sdk.callTool({
+          name: financialSummaryTool,
+          arguments: period,
+        })
+        expect(summary.isError).not.toBe(true)
+        expect(summary.structuredContent).toEqual({
+          ...period,
+          resultByCurrency: expect.arrayContaining([
+            {
+              symbol: "R$",
+              totalIncome: 100.25,
+              totalExpenses: 40.25,
+              netIncome: 60,
+            },
+            {
+              symbol: "US$",
+              totalIncome: 30,
+              totalExpenses: 5.5,
+              netIncome: 24.5,
+            },
+          ]),
+          accountPeriodNetByCurrency: expect.arrayContaining([
+            { symbol: "R$", income: 800, expenses: 300, net: 500 },
+            { symbol: "US$", income: 30, expenses: 5, net: 25 },
+          ]),
+        })
+        expect(
+          (summary.structuredContent as { resultByCurrency: unknown[] })
+            .resultByCurrency
+        ).toHaveLength(2)
+        expect(
+          (
+            summary.structuredContent as {
+              accountPeriodNetByCurrency: unknown[]
+            }
+          ).accountPeriodNetByCurrency
+        ).toHaveLength(2)
+        const sourceReport = await incomeStatement.execute({
+          ...period,
+          churchId,
+        })
+        expect(
+          (summary.structuredContent as { resultByCurrency: unknown[] })
+            .resultByCurrency
+        ).toEqual(
+          expect.arrayContaining(
+            sourceReport.summary.map(({ symbol, summary }) => ({
+              symbol,
+              totalIncome: summary.totalIncome,
+              totalExpenses: summary.totalExpenses,
+              netIncome: summary.netIncome,
+            }))
+          )
+        )
+        expect(summaryRead).toHaveBeenCalledWith({ ...period, churchId })
+
+        const first = await sdk.callTool({
+          name: financialRecordsTool,
+          arguments: range,
+        })
+        expect(first.structuredContent).toEqual({
+          page: 1,
+          perPage: 2,
+          count: 7,
+          nextPag: 2,
+          rows: [
+            {
+              date: "2026-12-31T23:59:59.999Z",
+              amount: 40.25,
+              symbol: "R$",
+              type: "OUTGO",
+              status: "CLEARED",
+              financialConceptName: "Synthetic expense",
+            },
+            {
+              date: "2026-12-31T23:59:59.998Z",
+              amount: 600,
+              symbol: "R$",
+              type: "INCOME",
+              status: "PENDING",
+              financialConceptName: "Synthetic offering",
+            },
+          ],
+        })
+        const second = await sdk.callTool({
+          name: financialRecordsTool,
+          arguments: { ...range, page: 2 },
+        })
+        expect(second.structuredContent).toEqual({
+          page: 2,
+          perPage: 2,
+          count: 7,
+          nextPag: 3,
+          rows: [
+            {
+              date: "2026-12-20T00:00:00.000Z",
+              amount: 500,
+              symbol: "R$",
+              type: "OUTGO",
+              status: "VOID",
+              financialConceptName: "Synthetic expense",
+            },
+            {
+              date: "2026-12-19T00:00:00.000Z",
+              amount: -10,
+              symbol: "R$",
+              type: "REVERSAL",
+              status: "VOID",
+              financialConceptName: null,
+            },
+          ],
+        })
+        expect(recordsRead).toHaveBeenCalledWith({ ...range, churchId })
+        const sourcePage = await fetchFinancialRecords.execute({
+          ...range,
+          churchId,
+        })
+        expect(sourcePage.count).toBe(7)
+        expect(sourcePage.results.map((row) => row.getAmount())).toEqual([
+          40.25, 600,
+        ])
+        for (const result of [balances, summary, first, second]) {
+          expect(result.content).toEqual([
+            { type: "text", text: JSON.stringify(result.structuredContent) },
+          ])
+          expect(
+            Buffer.byteLength(JSON.stringify(result), "utf8")
+          ).toBeLessThanOrEqual(MCP_READ_RESULT_BYTES)
+          for (const secret of [
+            churchId,
+            financeOtherChurch,
+            userId,
+            clientId,
+            "private-",
+            "hidden-provider-secret",
+            "Synthetic inactive",
+            "Synthetic other",
+            tokens.access_token,
+          ])
+            expect(JSON.stringify(result)).not.toContain(secret)
+        }
+
+        const before = [
+          balanceRead.mock.calls.length,
+          summaryRead.mock.calls.length,
+          recordsRead.mock.calls.length,
+        ]
+        for (const [name, args] of [
+          [accountBalancesTool, { churchId: financeOtherChurch }],
+          [financialSummaryTool, { year: "2026", month: 12 }],
+          [financialSummaryTool, { year: 2026, month: 0 }],
+          [financialSummaryTool, { ...period, churchId: financeOtherChurch }],
+          [financialRecordsTool, { ...range, startDate: "2026-02-30" }],
+          [
+            financialRecordsTool,
+            { ...range, startDate: "2026-12-31", endDate: "2026-12-01" },
+          ],
+          [
+            financialRecordsTool,
+            { ...range, startDate: "2025-01-01", endDate: "2026-01-02" },
+          ],
+          [financialRecordsTool, { ...range, page: 1001 }],
+          [financialRecordsTool, { ...range, perPage: 51 }],
+          [financialRecordsTool, { ...range, page: "1" }],
+          [
+            financialRecordsTool,
+            { ...range, availabilityAccountId: "private-account-id" },
+          ],
+        ] as const) {
+          expect((await sdk.callTool({ name, arguments: args })).isError).toBe(
+            true
+          )
+        }
+        expect([
+          balanceRead.mock.calls.length,
+          summaryRead.mock.calls.length,
+          recordsRead.mock.calls.length,
+        ]).toEqual(before)
+
+        const otherTokens = await issue(financialScopes, financeOtherEmail)
+        const otherSdk = await connectForToken(
+          otherTokens.access_token,
+          version
+        )
+        try {
+          const otherBalances = await otherSdk.callTool({
+            name: accountBalancesTool,
+            arguments: {},
+          })
+          expect(otherBalances.structuredContent).toEqual({
+            accounts: [
+              {
+                name: "Synthetic other",
+                type: "BANK",
+                symbol: "US$",
+                balance: 999,
+                lastUpdate: null,
+              },
+            ],
+            totalsByCurrency: [{ symbol: "US$", balance: 999 }],
+          })
+          const otherSummary = await otherSdk.callTool({
+            name: financialSummaryTool,
+            arguments: period,
+          })
+          expect(otherSummary.structuredContent).toEqual({
+            ...period,
+            resultByCurrency: [
+              {
+                symbol: "US$",
+                totalIncome: 77,
+                totalExpenses: 0,
+                netIncome: 77,
+              },
+            ],
+            accountPeriodNetByCurrency: [
+              { symbol: "US$", income: 77, expenses: 0, net: 77 },
+            ],
+          })
+          const otherRecords = await otherSdk.callTool({
+            name: financialRecordsTool,
+            arguments: range,
+          })
+          expect(otherRecords.structuredContent).toEqual({
+            page: 1,
+            perPage: 2,
+            count: 1,
+            nextPag: null,
+            rows: [
+              {
+                date: "2026-12-12T00:00:00.000Z",
+                amount: 77,
+                symbol: "US$",
+                type: "INCOME",
+                status: "CLEARED",
+                financialConceptName: "Synthetic offering",
+              },
+            ],
+          })
+        } finally {
+          await otherSdk.close()
+        }
+        await CacheProviderService.getInstance().set(
+          `auth:${churchId}:${userId}:perms`,
+          {
+            roles: [roleId],
+            permissions: [
+              ...balancePermissions,
+              summaryPermission,
+              recordsPermission,
+            ],
+          },
+          300
+        )
+        await RolePermissionMongoRepository.getInstance().replacePermissions(
+          churchId,
+          roleId,
+          [summaryPermission, recordsPermission]
+        )
+        expect((await sdk.listTools()).tools.map(({ name }) => name)).toEqual([
+          financialSummaryTool,
+          financialRecordsTool,
+        ])
+        expect(
+          (
+            await mcp(
+              "Bearer " + tokens.access_token,
+              "tools/call",
+              { name: accountBalancesTool, arguments: {} },
+              version
+            )
+          ).status
+        ).toBe(403)
+        expect(
+          (
+            await mcp(
+              "Bearer " + otherTokens.access_token,
+              "tools/call",
+              { name: accountBalancesTool, arguments: {} },
+              version
+            )
+          ).status
+        ).toBe(200)
+      } finally {
+        balanceRead.mockRestore()
+        summaryRead.mockRestore()
+        recordsRead.mockRestore()
+        await sdk.close()
+      }
+    }, 60000)
+  }
+
+  it("fails closed for corrupt amounts, symbols, dates, tenant snapshots and oversized complete financial results", async () => {
+    await seedFinancialReads()
+    const tokens = await issue(financialScopes)
+    const sdk = await connectForToken(tokens.access_token, modern)
+    const accountCollection = erp.collection("availability_accounts")
+    const recordCollection = erp.collection("financial_records")
+    const masterCollection = erp.collection("availability_accounts_master")
+    const a = (await accountCollection.findOne({
+      availabilityAccountId: "account-primary-br",
+    }))!
+    const b = (await accountCollection.findOne({
+      availabilityAccountId: "account-secondary-br",
+    }))!
+    const r = (await recordCollection.findOne({
+      financialRecordId: "br-last",
+    }))!
+    const master = (await masterCollection.findOne({
+      availabilityAccountMasterId: "private-master-br",
+    }))!
+    const completeRange = { ...range, perPage: 50 }
+    async function denied(
+      name: string,
+      args: Record<string, unknown>,
+      cap = false
+    ) {
+      const result = await sdk.callTool({ name, arguments: args })
+      expect(result.isError).toBe(true)
+      expect(result.structuredContent).toBeUndefined()
+      expect(JSON.stringify(result.content)).toContain(
+        cap ? "64 KiB" : "MCP operation unavailable"
+      )
+      expect(JSON.stringify(result.content)).not.toContain("private-")
+    }
+    try {
+      for (const patch of [
+        { balance: null },
+        { symbol: " R$" },
+        { lastUpdate: "2026-12-01" },
+      ]) {
+        await accountCollection.updateOne({ _id: a._id }, { $set: patch })
+        await denied(accountBalancesTool, {})
+        await accountCollection.replaceOne({ _id: a._id }, a)
+      }
+      await accountCollection.updateOne(
+        { _id: a._id },
+        { $set: { balance: 1e308 } }
+      )
+      await accountCollection.updateOne(
+        { _id: b._id },
+        { $set: { balance: 1e308 } }
+      )
+      await denied(accountBalancesTool, {})
+      await accountCollection.replaceOne({ _id: a._id }, a)
+      await accountCollection.replaceOne({ _id: b._id }, b)
+      await accountCollection.insertMany(
+        Array.from({ length: 200 }, (_, i) =>
+          financialAccount(
+            "cap-" + i,
+            churchId,
+            "oversize-" + "é".repeat(150),
+            "R$",
+            1,
+            null
+          )
+        )
+      )
+      await denied(accountBalancesTool, {}, true)
+      await accountCollection.deleteMany({ availabilityAccountId: /^cap-/ })
+
+      for (const patch of [
+        { amount: null },
+        { amount: Decimal128.fromString("1.2") },
+        { amount: "20" },
+        { "availabilityAccount.symbol": null },
+        { date: [new Date("2026-12-31T23:59:59.999Z")] },
+        { status: "UNKNOWN" },
+        { type: "UNKNOWN" },
+        { "financialConcept.churchId": financeOtherChurch },
+        { "financialConcept.name": "" },
+      ]) {
+        await recordCollection.updateOne({ _id: r._id }, { $set: patch })
+        await denied(financialRecordsTool, completeRange)
+        await recordCollection.replaceOne({ _id: r._id }, r)
+      }
+      await recordCollection.updateOne(
+        { _id: r._id },
+        { $set: { "financialConcept.name": "é".repeat(40000) } }
+      )
+      await denied(financialRecordsTool, completeRange, true)
+      await recordCollection.replaceOne({ _id: r._id }, r)
+
+      for (const patch of [
+        { totalInput: null },
+        { "availabilityAccount.symbol": null },
+        { churchId: [churchId, financeOtherChurch] },
+      ]) {
+        await masterCollection.updateOne({ _id: master._id }, { $set: patch })
+        await denied(financialSummaryTool, period)
+        await masterCollection.replaceOne({ _id: master._id }, master)
+      }
+      expect(
+        (await sdk.callTool({ name: financialSummaryTool, arguments: period }))
+          .isError
+      ).not.toBe(true)
+      expect(
+        (await sdk.callTool({ name: accountBalancesTool, arguments: {} }))
+          .isError
+      ).not.toBe(true)
+      expect(
+        (
+          await sdk.callTool({
+            name: financialRecordsTool,
+            arguments: completeRange,
+          })
+        ).isError
+      ).not.toBe(true)
+    } finally {
+      await sdk.close()
+    }
+  }, 60000)
 
   for (const version of [legacy, modern])
     it(`discovers OAuth and invokes scoped synthetic tool using actual MCP ${version}`, async () => {

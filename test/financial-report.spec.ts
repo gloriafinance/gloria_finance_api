@@ -275,7 +275,8 @@ class FakeAvailabilityAccountMasterRepository implements IAvailabilityAccountMas
     return
   }
 
-  async many(_filter: object): Promise<AvailabilityAccountMaster[]> {
+  async many(filter: object): Promise<AvailabilityAccountMaster[]> {
+    const period = filter as { churchId: string; year: number; month: number }
     const realizedStatuses = new Set<FinancialRecordStatus>([
       FinancialRecordStatus.CLEARED,
       FinancialRecordStatus.RECONCILED,
@@ -321,8 +322,8 @@ class FakeAvailabilityAccountMasterRepository implements IAvailabilityAccountMas
     return Array.from(totals.values()).map((item) =>
       AvailabilityAccountMaster.fromPrimitives({
         id: undefined,
-        month: undefined,
-        year: undefined,
+        month: period.month,
+        year: period.year,
         totalInput: item.totalInput,
         totalOutput: item.totalOutput,
         availabilityAccount: {
@@ -331,7 +332,7 @@ class FakeAvailabilityAccountMasterRepository implements IAvailabilityAccountMas
           symbol: item.symbol,
         },
         availabilityAccountMasterId: `test-${item.name}`,
-        churchId: "church-001",
+        churchId: period.churchId,
       })
     )
   }
@@ -367,7 +368,8 @@ class FakeCostCenterMasterRepository implements ICostCenterMasterRepository {
     return
   }
 
-  async many(_filter: object): Promise<CostCenterMaster[]> {
+  async many(filter: object): Promise<CostCenterMaster[]> {
+    const period = filter as { churchId: string; year: number; month: number }
     const realizedStatuses = new Set<FinancialRecordStatus>([
       FinancialRecordStatus.CLEARED,
       FinancialRecordStatus.RECONCILED,
@@ -406,15 +408,15 @@ class FakeCostCenterMasterRepository implements ICostCenterMasterRepository {
     return Array.from(totals.values()).map((item) =>
       CostCenterMaster.fromPrimitives({
         id: undefined,
-        month: undefined,
-        year: undefined,
+        month: period.month,
+        year: period.year,
         total: item.total,
         costCenter: {
           costCenterId: item.name,
           costCenterName: item.name,
         },
         costCenterMasterId: `test-${item.name}`,
-        churchId: "church-001",
+        churchId: period.churchId,
         lastMove: item.lastMove,
         symbol: item.symbol,
       })

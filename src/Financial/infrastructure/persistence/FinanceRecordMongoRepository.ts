@@ -5,7 +5,14 @@ import { ConceptType } from "@/FinanceConfig/domain/enums/ConcepType.enum"
 import { FinancialRecordStatus } from "@/Financial/domain/enums/FinancialRecordType.enum"
 import { StatementCategory } from "@/Financial/domain/enums/StatementCategory.enum"
 import type { StatementCategorySummary } from "@/Financial/domain/types/StatementCategorySummary.type"
-import { MongoRepository } from "@abejarano/ts-mongodb-criteria"
+import {
+  MongoRepository,
+  MongoCriteriaConverter,
+  MongoTransaction,
+  type Criteria,
+  type MongoReadOptions,
+  type Paginate,
+} from "@abejarano/ts-mongodb-criteria"
 import { Collection } from "mongodb"
 import { GenericException } from "@/Shared/domain"
 
@@ -30,6 +37,65 @@ export class FinanceRecordMongoRepository
       FinanceRecordMongoRepository.instance = new FinanceRecordMongoRepository()
     }
     return FinanceRecordMongoRepository.instance
+  }
+
+  // Criteria 2.3.0 exposes the converter but not the private query/pagination
+  // hooks or an exact scalar operator. All three list consumers supply the
+  // tenant EQUAL filter; none uses joins/relations (FinanceRecord has none).
+  // Apply one shared exact filter to the existing page read and its count.
+  override async list(
+    criteria: Criteria,
+    options?: MongoReadOptions
+  ): Promise<Paginate<FinanceRecord>> {
+    const query = new MongoCriteriaConverter().convert(criteria)
+    const tenant: unknown =
+      "churchId" in query.filter ? query.filter.churchId : undefined
+    if (
+      typeof tenant !== "object" ||
+      tenant === null ||
+      Object.keys(tenant).length !== 1 ||
+      !("$eq" in tenant) ||
+      typeof tenant.$eq !== "string" ||
+      !tenant.$eq ||
+      tenant.$eq.trim() !== tenant.$eq ||
+      Object.hasOwn(query.filter, "$expr")
+    ) {
+      throw new GenericException(
+        "A church is required to list financial records"
+      )
+    }
+    if (options?.relations?.length || options?.joins?.length) {
+      throw new GenericException(
+        "Financial record list does not support relations or joins"
+      )
+    }
+
+    const filter = {
+      ...query.filter,
+      $expr: { $eq: ["$churchId", { $literal: tenant.$eq }] },
+    }
+    const collection = await this.collection()
+    const session = MongoTransaction.sessionFor(options?.transaction)
+    const readOptions = session ? { session } : undefined
+    const documents = await collection
+      .find(filter, readOptions)
+      .sort(query.sort)
+      .skip(query.skip)
+      .limit(query.limit)
+      .toArray()
+    const results = documents.map(({ _id, ...primitives }) => {
+      const record = FinanceRecord.fromPrimitives(primitives)
+      record.assignId(_id.toString())
+      return record
+    })
+    const count = await collection.countDocuments(filter, readOptions)
+    const nextPag =
+      results.length > 0 &&
+      query.limit > 0 &&
+      criteria.currentPage * query.limit < count
+        ? Number(criteria.currentPage) + 1
+        : null
+    return { results, count, nextPag }
   }
 
   async deleteByFinancialRecordId(financialRecordId: string): Promise<void> {
@@ -185,6 +251,22 @@ export class FinanceRecordMongoRepository
         { "financialConcept.affectsResult": true },
         { "financialConcept.affectsBalance": true }, // incluye movimientos patrimoniales/balance
       ],
+      // Keep the indexed predicates above, then require scalar membership.
+      // Mongo's ordinary equality/IN also match arrays, which cannot establish
+      // an exact tenant, realized status or execution date.
+      $expr: {
+        $and: [
+          { $eq: ["$churchId", { $literal: churchId }] },
+          { $in: ["$status", REALIZED_STATUSES] },
+          { $eq: [{ $type: "$date" }, "date"] },
+          {
+            $or: [
+              { $eq: ["$financialConcept.affectsResult", true] },
+              { $eq: ["$financialConcept.affectsBalance", true] },
+            ],
+          },
+        ],
+      },
     }
 
     const result = await collection

@@ -1,9 +1,20 @@
 import { afterAll, beforeAll, describe, expect, it, mock } from "bun:test"
 import { randomUUID } from "node:crypto"
-import { MongoClientFactory } from "@abejarano/ts-mongodb-criteria"
+import {
+  MongoClientFactory,
+  Criteria,
+  Filters,
+  Order,
+  OrderTypes,
+} from "@abejarano/ts-mongodb-criteria"
 import type { Db } from "mongodb"
 import { FinanceRecordMongoRepository } from "@/Financial/infrastructure/persistence/FinanceRecordMongoRepository"
 import { FetchingFinanceRecord } from "@/Financial/applications/financeRecord/FetchingFinanceRecord"
+import { GenerateFinanceRecordReport } from "@/Financial/applications/financeRecord/GenerateFinanceRecordReport"
+import { ChurchMongoRepository } from "@/Church/infrastructure/persistence/ChurchMongoRepository"
+import type { GeneratePDFAdapter } from "@/Shared/adapter/GeneratePDF.adapter"
+import { GenericException } from "@/Shared/domain"
+import { PrepareFinanceRecordCriteria } from "@/Financial/applications/financeRecord/ListFilters"
 import { ConceptType, FinancialRecordStatus } from "@/Financial/domain"
 
 const testMongoUri = process.env.MONGO_TEST_URI
@@ -128,6 +139,88 @@ suite("Financial record list on an isolated MongoDB replica set", () => {
     ).toEqual(["$", "R$"])
     const outside = await useCase.execute({ ...request, page: 3 })
     expect(outside).toEqual({ count: 4, nextPag: null, results: [] })
+  })
+
+  it("excludes an ambiguous tenant array from both page and count, even when outside the first page; preserves export and rejects unsupported list options", async () => {
+    const records = db.collection("financial_records")
+    const repo = FinanceRecordMongoRepository.getInstance()
+    await records.insertOne({
+      ...record("foreign-array", "2026-12-01T00:00:00.000Z"),
+      churchId: [churchId, "church-a-other"],
+      amount: 9999,
+      description: "ambiguous row must not export",
+    })
+    try {
+      const first = await useCase.execute(request)
+      expect(first.count).toBe(4)
+      expect(first.nextPag).toBe(2)
+      expect(first.results.map((row) => row.getFinancialRecordId())).toEqual([
+        "void",
+        "pending",
+      ])
+      const second = await useCase.execute({ ...request, page: 2 })
+      expect(second.count).toBe(4)
+      expect(second.nextPag).toBeNull()
+      expect(second.results.map((row) => row.getFinancialRecordId())).toEqual([
+        "income-usd",
+        "first",
+      ])
+      expect(
+        second.results.every((row) => typeof row.getId() === "string")
+      ).toBe(true)
+      const other = await useCase.execute({
+        ...request,
+        churchId: "church-a-other",
+      })
+      expect(other.count).toBe(1)
+      expect(other.results.map((row) => row.getFinancialRecordId())).toEqual([
+        "foreign",
+      ])
+
+      const csv = mock(
+        async (_rows: unknown[], _headers: string[], _name: string) => ({
+          path: "/synthetic/never-written.csv",
+          filename: "synthetic.csv",
+        })
+      )
+      await new GenerateFinanceRecordReport(
+        ChurchMongoRepository.getInstance(),
+        repo,
+        {} as GeneratePDFAdapter,
+        { export: csv }
+      ).execute({ ...request, format: "csv", lang: "pt-BR" })
+      expect(csv).toHaveBeenCalledTimes(1)
+      expect(csv.mock.calls[0]?.[0]).toHaveLength(4)
+      expect(JSON.stringify(csv.mock.calls[0]?.[0])).not.toContain(
+        "ambiguous row"
+      )
+      expect(JSON.stringify(csv.mock.calls[0]?.[0])).not.toContain("9999")
+
+      await expect(
+        repo.list(
+          new Criteria(
+            Filters.fromValues([]),
+            Order.fromValues("date", OrderTypes.DESC),
+            2,
+            1
+          )
+        )
+      ).rejects.toBeInstanceOf(GenericException)
+      const validCriteria = PrepareFinanceRecordCriteria(request)
+      await expect(
+        repo.list(validCriteria, {
+          joins: [
+            {
+              from: "churches",
+              as: "church",
+              on: [{ localField: "churchId", foreignField: "churchId" }],
+            },
+          ],
+        })
+      ).rejects.toBeInstanceOf(GenericException)
+    } finally {
+      await records.deleteOne({ financialRecordId: "foreign-array" })
+    }
   })
 
   it("handles one-sided filters, exact optional account and concept/type, and a different tenant without leaking rows", async () => {
