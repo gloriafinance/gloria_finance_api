@@ -19,6 +19,11 @@ La confirmación personal persiste el comprobante elegido y estado CONFIRMING
 antes de registrar. El reintento usa el mismo archivo e identidad; no se puede
 cancelar ni expirar un registro iniciado como si no se hubiera ejecutado.
 El caso de uso verifica el replay y el recibo se recupera de su compra real.
+Si se renombra la cuenta, concepto o centro seleccionado, el MCP rechaza la
+confirmación tras la carga y antes del claim; al reanudar, solo comprueba los
+nombres cuando todavía no existe la compra. La comprobación pertenece a la
+frontera MCP, no a la transacción contable: no impide un cambio concurrente
+posterior a la consulta. El replay de una compra ya registrada no se altera.
 
 Probar con el runner existente: bun test test/SecuritySystem/infrastructure/McpPurchase.spec.ts
 y la prueba SDK/Mongo sintética existente
