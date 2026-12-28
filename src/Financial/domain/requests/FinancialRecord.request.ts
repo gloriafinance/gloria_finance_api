@@ -6,8 +6,6 @@ import {
   FinancialRecordType,
 } from "@/Financial/domain"
 
-export type BankingOperationType = "DEPOSIT" | "WITHDRAWAL" | "INTEREST"
-
 export type UpdateStatusFinancialRecordQueue = {
   financialRecord: any
   status: FinancialRecordStatus
@@ -17,7 +15,7 @@ export type FinancialRecordCreateQueue = {
   financialRecordId?: string
   churchId: string
   amount: number
-  description: string
+  description?: string
   date: Date
   financialRecordType: FinancialRecordType
   source: FinancialRecordSource
@@ -36,16 +34,13 @@ export type FinancialRecordCreateQueue = {
   bankingExternalReference?: string
 }
 
+// Validated manual REST input; ownership, actor, source, state and voucher
+// are resolved by the server, not part of this request.
 export type FinancialRecordRequest = {
-  bankingOperation?: BankingOperationType
   financialConceptId: string
-  churchId: string
+  availabilityAccountId: string
   amount: number
   date: Date
-  availabilityAccountId: string
-  voucher?: string
   description?: string
   costCenterId?: string
-  source: FinancialRecordSource
-  status: FinancialRecordStatus
 }

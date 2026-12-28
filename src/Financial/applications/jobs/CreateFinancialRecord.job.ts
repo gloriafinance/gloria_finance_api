@@ -9,8 +9,7 @@ export class CreateFinancialRecordJob implements IJob {
   constructor(private readonly createFinancialRecord: CreateFinancialRecord) {}
 
   async handle(args: FinancialRecordCreateQueue): Promise<void> {
-    this.logger.info(`CreateFinancialRecord`, {
-      ...args,
+    this.logger.info("CreateFinancialRecord", {
       jobName: CreateFinancialRecordJob.name,
     })
 
