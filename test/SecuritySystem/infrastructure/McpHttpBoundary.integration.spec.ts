@@ -4006,6 +4006,23 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
           expect(result.isError).not.toBe(true)
           return result.structuredContent!.operationId as string
         }
+        // A catalog rename after preparation invalidates the human's draft.
+        // The channel adapter rejects before claiming or writing the purchase.
+        const renamed = await makeDraft()
+        await erp.collection(Church.collectionName()).updateOne(
+          { churchId },
+          { $set: { "costCenters.0.name": "Renamed purchase center" } }
+        )
+        const purchasesBeforeRename = await erp.collection("purchases").countDocuments()
+        const recordsBeforeRename = await erp.collection("financial_records").countDocuments()
+        expect((await confirm(renamed)).status).toBe(409)
+        expect(await erp.collection("purchases").countDocuments()).toBe(purchasesBeforeRename)
+        expect(await erp.collection("financial_records").countDocuments()).toBe(recordsBeforeRename)
+        await erp.collection(Church.collectionName()).updateOne(
+          { churchId },
+          { $set: { "costCenters.0.name": "Purchase center" } }
+        )
+
         // A draft is only a proposal. The shared manual preparation rejects
         // the closed period before storage, and no ledger is written.
         await erp.collection("financial_months").updateOne({ churchId }, { $set: { closed: true } })
@@ -4059,6 +4076,18 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         expect(claim?.status).toBe("CONFIRMING")
         expect(deleted).not.toContain(claim?.invoice)
         expect(await erp.collection("financial_records").countDocuments()).toBe(4)
+        // A rename while CONFIRMING is also rejected on resume when no
+        // deterministic purchase has been created yet.
+        await erp.collection(Church.collectionName()).updateOne(
+          { churchId },
+          { $set: { "costCenters.0.name": "Renamed during resume" } }
+        )
+        expect((await resume(interrupted)).status).toBe(409)
+        expect(await erp.collection("financial_records").countDocuments()).toBe(4)
+        await erp.collection(Church.collectionName()).updateOne(
+          { churchId },
+          { $set: { "costCenters.0.name": "Purchase center" } }
+        )
         await erp.collection("mcp_purchase_operations").updateOne({operationId:interrupted}, {$set:{expiresAt:new Date(0)}})
         const cancellation = await json("/purchase-confirmation/cancel", {operationId:interrupted, cancel:true}, registrar)
         expect((await cancellation.json() as {status:string}).status).toBe("CONFIRMING")
