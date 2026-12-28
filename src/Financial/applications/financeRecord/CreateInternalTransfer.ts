@@ -157,6 +157,7 @@ export class CreateInternalTransfer {
 
       await this.applyFinancialRecordEffects.applyAccountMovement(
         {
+          churchId: params.churchId,
           account: sourceAccount,
           amount,
           operationType: TypeOperationMoney.MONEY_OUT,
@@ -169,6 +170,7 @@ export class CreateInternalTransfer {
 
       await this.applyFinancialRecordEffects.applyAccountMovement(
         {
+          churchId: params.churchId,
           account: destinationAccount,
           amount,
           operationType: TypeOperationMoney.MONEY_IN,
@@ -199,7 +201,11 @@ export class CreateInternalTransfer {
       { transaction }
     )
 
-    if (!byTag) {
+    if (
+      !byTag ||
+      byTag.getChurchId() !== churchId ||
+      byTag.getTag() !== INTERNAL_TRANSFER_CONCEPT_TAG
+    ) {
       throw new GenericException(
         "Internal transfer concept is not created, contact the system administrator"
       )

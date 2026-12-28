@@ -48,7 +48,7 @@ describe("FinanceRecord", () => {
     expect(record.getId()).toBe("6a789edd48ff2ab6f8fc3e9a")
   })
 
-  it("preserves the DTO identity before updating the record", async () => {
+  it("preserves persisted identity even if the DTO attempts to replace it", async () => {
     const record = FinanceRecord.fromPrimitives({
       financialRecordId: "urn:financialRecord:financial-record-1",
       churchId: "church-1",
@@ -77,11 +77,12 @@ describe("FinanceRecord", () => {
         createdAt: new Date("2026-08-09"),
       },
     })
+    record.assignId("6a789edd48ff2ab6f8fc3e9a")
     const transactionRun = jest
       .spyOn(MongoTransaction, "run")
       .mockImplementation(async (callback) => callback({} as MongoTransaction))
     const financialRecordRepository = {
-      one: jest.fn().mockResolvedValue(null),
+      one: jest.fn().mockResolvedValue(record),
       upsert: jest.fn(),
     }
     const useCase = new UpdateFinancialRecord(
@@ -95,7 +96,8 @@ describe("FinanceRecord", () => {
       {
         financialRecord: {
           ...record.toPrimitives(),
-          id: "6a789edd48ff2ab6f8fc3e9a",
+          id: "forged-id",
+          amount: 100000,
         },
         status: FinancialRecordStatus.VOID,
       },
@@ -105,6 +107,9 @@ describe("FinanceRecord", () => {
     expect(financialRecordRepository.upsert).toHaveBeenCalledTimes(1)
     expect(financialRecordRepository.upsert.mock.calls[0][0].getId()).toBe(
       "6a789edd48ff2ab6f8fc3e9a"
+    )
+    expect(financialRecordRepository.upsert.mock.calls[0][0].getAmount()).toBe(
+      100
     )
     transactionRun.mockRestore()
   })

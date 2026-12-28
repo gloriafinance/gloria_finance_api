@@ -169,7 +169,11 @@ export class CancelFinancialRecord {
         { transaction }
       )
 
-      if (!financialRecord) {
+      if (
+        !financialRecord ||
+        financialRecord.getChurchId() !== churchId ||
+        financialRecord.getFinancialRecordId() !== financialRecordId
+      ) {
         this.logger.error(`Movement not found`, {
           financialRecordId,
           churchId,
@@ -353,11 +357,17 @@ export class CancelFinancialRecord {
     const availabilityAccount = await this.availabilityAccountRepository.one(
       {
         availabilityAccountId: financialRecord.getAvailabilityAccountId(),
+        churchId: financialRecord.getChurchId(),
       },
       { transaction }
     )
 
-    if (!availabilityAccount) {
+    if (
+      !availabilityAccount ||
+      availabilityAccount.getChurchId() !== financialRecord.getChurchId() ||
+      availabilityAccount.getAvailabilityAccountId() !==
+        financialRecord.getAvailabilityAccountId()
+    ) {
       throw new AvailabilityAccountNotFound()
     }
 

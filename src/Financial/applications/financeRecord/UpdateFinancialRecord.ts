@@ -5,6 +5,8 @@ import type { DatabaseTransactionContext } from "@/Shared/adapter"
 import { DatabaseTransaction, Logger } from "@/Shared/adapter"
 import {
   FinanceRecord,
+  FinancialMovementNotFound,
+  AvailabilityAccountNotFound,
   FinancialRecordStatus,
   ReconciledRecordCannotBeCancelled,
 } from "@/Financial/domain"
@@ -58,19 +60,26 @@ export class UpdateFinancialRecord {
       financialRecordId: args.financialRecord?.financialRecordId,
     })
 
-    const incomingRecord = FinanceRecord.fromPrimitives(args.financialRecord)
-    if (args.financialRecord.id) {
-      incomingRecord.assignId(String(args.financialRecord.id))
+    const { financialRecordId, churchId } = args.financialRecord
+    if (
+      typeof financialRecordId !== "string" ||
+      !financialRecordId ||
+      typeof churchId !== "string" ||
+      !churchId
+    ) {
+      throw new FinancialMovementNotFound()
     }
-
-    const persistedRecord = await this.financialRecordRepository.one(
-      {
-        financialRecordId: incomingRecord.getFinancialRecordId(),
-      },
+    const financialRecord = await this.financialRecordRepository.one(
+      { financialRecordId, churchId },
       { transaction }
     )
-
-    const financialRecord = persistedRecord ?? incomingRecord
+    if (
+      !financialRecord ||
+      financialRecord.getChurchId() !== churchId ||
+      financialRecord.getFinancialRecordId() !== financialRecordId
+    ) {
+      throw new FinancialMovementNotFound()
+    }
     const previousStatus = financialRecord.getStatus()
 
     if (previousStatus === args.status) {
@@ -140,13 +149,22 @@ export class UpdateFinancialRecord {
       {
         availabilityAccountId:
           availabilityAccountSnapshot.availabilityAccountId,
+        churchId: financialRecord.getChurchId(),
       },
       { transaction }
     )
 
+    if (
+      !availabilityAccount ||
+      availabilityAccount.getChurchId() !== financialRecord.getChurchId() ||
+      availabilityAccount.getAvailabilityAccountId() !==
+        financialRecord.getAvailabilityAccountId()
+    ) {
+      throw new AvailabilityAccountNotFound()
+    }
     await this.applyFinancialRecordEffects.applyRealization(
       financialRecord,
-      availabilityAccount ?? undefined,
+      availabilityAccount,
       transaction
     )
   }
