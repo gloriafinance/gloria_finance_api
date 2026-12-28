@@ -35,6 +35,16 @@ export function isIncomeDate(value: string): boolean {
   )
 }
 
+export function isValidIncomeTimezone(timezone: unknown): boolean {
+  if (typeof timezone !== "string" || !timezone.trim()) return false
+  try {
+    new Intl.DateTimeFormat("sv-SE", { timeZone: timezone }).format(new Date())
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function parseIncomeDate(
   input: string,
   lang: string

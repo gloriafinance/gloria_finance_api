@@ -3,6 +3,7 @@ import { Job } from "bullmq"
 import type { MinimalQueue } from "bullmq"
 import {
   buildTelegramAssistanceJobId,
+  buildTelegramIncomeRegistrationJobId,
   buildTelegramExpenseRegistrationJobId,
   buildTelegramPurchaseRegistrationJobId,
   dispatchTelegramRegistration,
@@ -75,6 +76,194 @@ function expensePendingOperation(): TelegramPendingOperation {
 }
 
 describe("Telegram BullMQ job IDs", () => {
+  it("queues only authorized resolved CASH continuations with stable identity", async () => {
+    const { costCenterId, ...base } = expensePendingOperation()
+    const operation: TelegramPendingOperation = {
+      ...base,
+      operationType: "INCOME",
+      requestId: "ai",
+      incomeMode: "CASH",
+      country: "BR",
+      receivedAmount: "200.00",
+      receivedDate: "2026-01-01",
+      attachments: [],
+      expiresAt: Date.now() + 60000,
+      assistanceResponse: {
+        operationType: "INCOME",
+        requestId: "ai",
+        issues: [],
+        status: "VALID",
+        financialConcept: { status: "ERROR", financialConceptId: null },
+      },
+    }
+    const add = jest.fn(async () => undefined)
+    const spy = jest
+      .spyOn(QueueRegistry.getInstance(), "getQueue")
+      .mockReturnValue({ add, getJob: async () => undefined } as never)
+    try {
+      await expect(
+        dispatchTelegramRegistration(operation, "es")
+      ).rejects.toThrow()
+      expect(spy).not.toHaveBeenCalled()
+      await dispatchTelegramRegistration(operation, "es", () => true)
+      const id = buildTelegramIncomeRegistrationJobId(operation.sessionId)
+      expect(id).toBe("telegram-income-registration-session-1")
+      expectBullMqJobIdToBeValid(id)
+      const job = add.mock.calls[0]![1]
+      expect(job).toMatchObject({
+        action: "INCOME",
+        jobId: id,
+        country: "BR",
+        data: {
+          incomeMode: "CASH",
+          receivedAmount: "200.00",
+          receivedDate: "2026-01-01",
+          attachments: [],
+        },
+      })
+      expect(job.data).not.toHaveProperty("costCenterId")
+    } finally {
+      spy.mockRestore()
+    }
+  })
+  it("allows an expired RESOLVED INCOME continuation with valid evidence and rejects invalid payloads", async () => {
+    const { costCenterId: _costCenterId, ...base } = expensePendingOperation()
+    const valid: TelegramPendingOperation = {
+      ...base,
+      operationType: "INCOME",
+      requestId: "ai",
+      incomeMode: "CASH",
+      country: "BR",
+      receivedAmount: "200.00",
+      receivedDate: "2026-01-01",
+      attachments: [],
+      options: [{ id: "concept-1", label: "Oferta" }],
+      selectedFinancialConcept: { id: "concept-1", name: "Oferta" },
+      assistanceResponse: {
+        operationType: "INCOME",
+        requestId: "ai",
+        issues: [],
+        status: "VALID",
+        financialConcept: { status: "UNDEFINED", financialConceptId: null },
+      },
+      expiresAt: Date.now() - 1,
+    }
+    const add = jest.fn(async () => undefined)
+    const getJob = jest.fn(async () => undefined)
+    const spy = jest
+      .spyOn(QueueRegistry.getInstance(), "getQueue")
+      .mockReturnValue({ add, getJob } as never)
+    try {
+      await dispatchTelegramRegistration(valid, "es", () => true)
+      expect(add).toHaveBeenCalledTimes(1)
+      expect(add.mock.calls[0]![1]).toMatchObject({
+        action: "INCOME",
+        revision: 1,
+        requestId: "ai",
+        data: {
+          incomeMode: "CASH",
+          financialConceptId: "concept-1",
+          receivedAmount: "200.00",
+          receivedDate: "2026-01-01",
+        },
+      })
+
+      add.mockClear()
+      await expect(
+        dispatchTelegramRegistration(
+          {
+            ...valid,
+            selectedFinancialConcept: { id: "attacker", name: "Otro" },
+          },
+          "es",
+          () => true
+        )
+      ).rejects.toThrow("Invalid or unavailable income continuation")
+      await expect(
+        dispatchTelegramRegistration(
+          {
+            ...valid,
+            assistanceResponse: {
+              ...valid.assistanceResponse,
+              operationType: "PURCHASE",
+            },
+          } as unknown as TelegramPendingOperation,
+          "es",
+          () => true
+        )
+      ).rejects.toThrow()
+      await expect(
+        dispatchTelegramRegistration(
+          {
+            ...valid,
+            incomeMode: "BANK",
+          } as TelegramPendingOperation,
+          "es",
+          () => true
+        )
+      ).rejects.toThrow()
+      await expect(
+        dispatchTelegramRegistration(
+          {
+            ...valid,
+            status: "PENDING",
+          } as TelegramPendingOperation,
+          "es",
+          () => true
+        )
+      ).rejects.toThrow("Invalid or unavailable income continuation")
+      expect(add).not.toHaveBeenCalled()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it("replaces a failed INCOME continuation job so it can be redispatched", async () => {
+    const { costCenterId: _costCenterId, ...base } = expensePendingOperation()
+    const operation: TelegramPendingOperation = {
+      ...base,
+      operationType: "INCOME",
+      requestId: "ai",
+      incomeMode: "CASH",
+      country: "BR",
+      receivedAmount: "200.00",
+      receivedDate: "2026-01-01",
+      attachments: [],
+      options: [{ id: "concept-1", label: "Oferta" }],
+      selectedFinancialConcept: { id: "concept-1", name: "Oferta" },
+      assistanceResponse: {
+        operationType: "INCOME",
+        requestId: "ai",
+        issues: [],
+        status: "VALID",
+        financialConcept: { status: "UNDEFINED", financialConceptId: null },
+      },
+    }
+    const remove = jest.fn(async () => undefined)
+    const add = jest.fn(async () => undefined)
+    const getQueue = jest
+      .spyOn(QueueRegistry.getInstance(), "getQueue")
+      .mockReturnValue({
+        getJob: jest.fn(async () => ({
+          getState: jest.fn(async () => "failed"),
+          remove,
+        })),
+        add,
+      } as never)
+    try {
+      await dispatchTelegramRegistration(operation, "es", () => true)
+
+      expect(remove).toHaveBeenCalledTimes(1)
+      expect(add).toHaveBeenCalledTimes(1)
+      expect(add.mock.calls[0]![1]).toMatchObject({
+        action: "INCOME",
+        jobId: "telegram-income-registration-session-1",
+      })
+    } finally {
+      getQueue.mockRestore()
+    }
+  })
+
   it("uses IDs accepted by the installed BullMQ version", () => {
     expectBullMqJobIdToBeValid(
       buildTelegramAssistanceJobId("550e8400-e29b-41d4-a716-446655440000")

@@ -1,3 +1,10 @@
+import Redis from "ioredis"
+import { readRedisConnectionOptions } from "@/Shared/helpers/ReadRedisConnectionOptions.helper"
+import { isActionAvailable, isComplete } from "../types/TelegramFlow.definition"
+import {
+  TelegramIncomeRegistration,
+  type TelegramIncomeRegistrationDependencies,
+} from "./TelegramIncomeRegistration"
 import { UserMongoRepository } from "@/SecuritySystem/infrastructure"
 import { AuthorizationService } from "@/SecuritySystem/applications/rbac/AuthorizationService"
 import { PermissionMongoRepository } from "@/SecuritySystem/infrastructure/persistence/PermissionMongoRepository"
@@ -23,6 +30,7 @@ import { TelegramLanguageService } from "./TelegramLanguage.service"
 import { FinancialTools } from "./chatbot/FinancialTools"
 import { TelegramFlowService } from "./TelegramFlow.service"
 import { TelegramPendingOperationService } from "./TelegramPendingOperation.service"
+import type { TelegramAssistanceCache } from "./TelegramAssistanceState"
 import type {
   TelegramAssistanceJobData,
   TelegramSession,
@@ -44,6 +52,7 @@ import {
   TelegramExpenseRegistration,
   type TelegramExpenseRegistrationDependencies,
 } from "./TelegramExpenseRegistration"
+import { validateGloriaAssistanceResponse } from "./GloriaAssistance.client"
 
 export const TELEGRAM_ASSISTANCE_JOB = "TelegramAssistanceJob"
 const TELEGRAM_ASSISTANCE_REGISTRATION_JOB_PREFIX =
@@ -122,10 +131,39 @@ export function buildTelegramExpenseRegistration(): TelegramExpenseRegistration 
   return new TelegramExpenseRegistration(dependencies)
 }
 
+export function buildTelegramIncomeRegistration(): TelegramIncomeRegistration {
+  const storage = StorageProviderService.getInstance()
+  const dependencies: TelegramIncomeRegistrationDependencies = {
+    access: buildTelegramAccess(),
+    users: UserMongoRepository.getInstance(),
+    accounts: AvailabilityAccountMongoRepository.getInstance(),
+    concepts: FinancialConceptMongoRepository.getInstance(),
+    financialRecords: FinanceRecordMongoRepository.getInstance(),
+    financialMonth: new FinancialMonthValidator(
+      FinancialYearMongoRepository.getInstance()
+    ),
+    receiptStorage: new TelegramReceiptStorage(
+      new TelegramChatBotService(),
+      storage
+    ),
+    createFinancialRecord: createCreateFinancialRecord(),
+    storage,
+  }
+  return new TelegramIncomeRegistration(dependencies)
+}
+
 export async function dispatchTelegramAssistance(
-  session: TelegramSession
+  session: TelegramSession,
+  available = isActionAvailable
 ): Promise<void> {
-  if (session.action === "INCOME") {
+  if (
+    session.action === "INCOME" &&
+    (!available(session.action) ||
+      session.ready !== true ||
+      !isComplete(session) ||
+      session.data.costCenterId !== undefined ||
+      session.data.financialConceptId !== undefined)
+  ) {
     throw new Error("Telegram INCOME dispatch is unavailable")
   }
   const queue = QueueRegistry.getInstance().getQueue(TELEGRAM_ASSISTANCE_JOB)
@@ -164,8 +202,37 @@ export async function dispatchTelegramAssistance(
 
 export async function dispatchTelegramRegistration(
   operation: TelegramPendingOperation,
-  lang: string
+  lang: string,
+  available = isActionAvailable
 ): Promise<void> {
+  if (operation.operationType === "INCOME") {
+    let validContinuation =
+      available("INCOME") &&
+      operation.status === "RESOLVED" &&
+      Boolean(operation.selectedFinancialConcept) &&
+      !("costCenterId" in operation) &&
+      operation.options.some(
+        (option) => option.id === operation.selectedFinancialConcept?.id
+      ) &&
+      operation.requestId === operation.assistanceResponse.requestId
+    if (validContinuation) {
+      try {
+        const response = validateGloriaAssistanceResponse(
+          operation.assistanceResponse,
+          "INCOME",
+          operation.options.map((option) => option.id),
+          operation.incomeMode
+        )
+        validContinuation =
+          response.status === "VALID" &&
+          ["UNDEFINED", "ERROR"].includes(response.financialConcept.status)
+      } catch {
+        validContinuation = false
+      }
+    }
+    if (!validContinuation)
+      throw new Error("Invalid or unavailable income continuation")
+  }
   const queue = QueueRegistry.getInstance().getQueue(TELEGRAM_ASSISTANCE_JOB)
   if (!queue) {
     throw new Error("Telegram Assistance queue unavailable")
@@ -201,14 +268,29 @@ export async function dispatchTelegramRegistration(
     lang,
     // The continuation always consumes the cached Assistance response and
     // never uses the region for a new provider request.
-    country: "",
-    stepIndex: 3,
+    country: operation.operationType === "INCOME" ? operation.country : "",
+    stepIndex:
+      operation.operationType === "INCOME"
+        ? operation.incomeMode === "CASH"
+          ? 4
+          : 2
+        : 3,
     revision: operation.revision,
     page: operation.page,
     options: operation.options,
     ready: true,
     data: {
-      costCenterId: operation.costCenterId,
+      ...(operation.operationType === "INCOME"
+        ? {
+            incomeMode: operation.incomeMode,
+            ...(operation.incomeMode === "CASH"
+              ? {
+                  receivedDate: operation.receivedDate,
+                  receivedAmount: operation.receivedAmount,
+                }
+              : {}),
+          }
+        : { costCenterId: operation.costCenterId }),
       availabilityAccountId: operation.availabilityAccountId,
       financialConceptId: operation.selectedFinancialConcept?.id,
       description: operation.description,
@@ -216,6 +298,8 @@ export async function dispatchTelegramRegistration(
     },
   }
 
+  if (session.action === "INCOME" && !isComplete(session))
+    throw new Error("Incomplete income continuation")
   await queue.add(TELEGRAM_ASSISTANCE_JOB, session, {
     jobId,
     attempts: 3,
@@ -241,9 +325,19 @@ export function buildTelegramExpenseRegistrationJobId(
   return `${TELEGRAM_EXPENSE_REGISTRATION_JOB_PREFIX}${sessionId}`
 }
 
+export function buildTelegramIncomeRegistrationJobId(sessionId: string) {
+  return "telegram-income-registration-" + sessionId
+}
 function buildTelegramManualRegistrationJobId(
   operation: TelegramPendingOperation
 ): string {
+  if (
+    operation.operationType === "INCOME" &&
+    operation.assistanceResponse.operationType === "INCOME" &&
+    Object.hasOwn(operation.assistanceResponse, "income") ===
+      (operation.incomeMode === "BANK")
+  )
+    return buildTelegramIncomeRegistrationJobId(operation.sessionId)
   if (operation.operationType === "PURCHASE") {
     if (operation.assistanceResponse.operationType !== "PURCHASE") {
       throw new Error("Telegram purchase continuation type mismatch")
@@ -272,6 +366,15 @@ export function isTelegramExpenseRegistrationJob(jobId: string): boolean {
 }
 
 let telegramFlow: TelegramFlowService | undefined
+let telegramAssistanceCache: TelegramAssistanceCache | undefined
+
+function getTelegramAssistanceCache(): TelegramAssistanceCache {
+  telegramAssistanceCache ??= new Redis({
+    ...readRedisConnectionOptions(),
+    maxRetriesPerRequest: 1,
+  })
+  return telegramAssistanceCache
+}
 
 export function getTelegramFlow(): TelegramFlowService {
   telegramFlow ??= new TelegramFlowService(
@@ -282,7 +385,9 @@ export function getTelegramFlow(): TelegramFlowService {
     new TelegramChatBotService(),
     dispatchTelegramAssistance,
     TelegramPendingOperationService.getInstance(),
-    dispatchTelegramRegistration
+    dispatchTelegramRegistration,
+    isActionAvailable,
+    getTelegramAssistanceCache()
   )
   return telegramFlow
 }

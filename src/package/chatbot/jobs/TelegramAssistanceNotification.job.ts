@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util"
+import { isActionAvailable } from "../types/TelegramFlow.definition"
 import Redis from "ioredis"
 import { UnrecoverableError } from "bullmq"
 import type { IJob } from "@/package/queue/domain"
@@ -43,7 +45,8 @@ export class TelegramAssistanceNotificationJob
       TelegramAccess,
       "can"
     > = buildTelegramAccess(),
-    pendingOperations?: TelegramPendingOperationStore
+    pendingOperations?: TelegramPendingOperationStore,
+    private readonly available = isActionAvailable
   ) {
     super()
     this.pendingOperations = pendingOperations
@@ -120,6 +123,8 @@ export class TelegramAssistanceNotificationJob
       return
     }
 
+    if (state.notification.action === "INCOME" && !this.available("INCOME"))
+      return
     const authorized = await this.access.can(
       {
         churchId: state.notification.churchId,
@@ -205,19 +210,27 @@ export class TelegramAssistanceNotificationJob
       return false
     }
 
-    const allowedConceptIds = operation.options.map((option) => option.id)
-    const response =
-      operation.operationType === "PURCHASE"
-        ? validateGloriaAssistanceResponse(
-            operation.assistanceResponse,
-            "PURCHASE",
-            allowedConceptIds
+    const response = operation.assistanceResponse
+    if (operation.operationType !== "INCOME") {
+      validateGloriaAssistanceResponse(
+        response,
+        operation.operationType,
+        operation.options.map((option) => option.id)
+      )
+    } else if (
+      state.kind !== "SUCCESS" ||
+      state.pendingOperation?.operationType !== "INCOME" ||
+      state.pendingOperation.incomeMode !== operation.incomeMode ||
+      !isDeepStrictEqual(response, state.result) ||
+      operation.options.some(
+        (option) =>
+          !state.financialConcepts.some(
+            (concept) => concept.financialConceptId === option.id
           )
-        : validateGloriaAssistanceResponse(
-            operation.assistanceResponse,
-            "EXPENSE",
-            allowedConceptIds
-          )
+      )
+    ) {
+      throw new UnrecoverableError("Inconsistent income prompt")
+    }
     let message = telegramManualConceptSelectionMessage(
       notification.lang,
       response
@@ -239,6 +252,20 @@ export class TelegramAssistanceNotificationJob
       throw new Error("Manual concept prompt context is missing")
     }
 
+    const candidate = state.pendingOperation
+    if (candidate.operationType === "INCOME") {
+      const result = validateGloriaAssistanceResponse(
+        candidate.assistanceResponse,
+        "INCOME",
+        state.financialConcepts.map((c) => c.financialConceptId),
+        candidate.incomeMode
+      )
+      if (
+        result.status !== "VALID" ||
+        !["UNDEFINED", "ERROR"].includes(result.financialConcept.status)
+      )
+        throw new UnrecoverableError("Invalid manual income classification")
+    }
     const notification = state.notification
     const store =
       this.pendingOperations ?? TelegramPendingOperationService.getInstance()
@@ -255,9 +282,9 @@ export class TelegramAssistanceNotificationJob
       return existing
     }
 
-    const candidate = state.pendingOperation
     this.assertOperationIdentity(candidate, notification)
-    if (candidate.expiresAt <= Date.now()) return undefined
+    if (candidate.status !== "PENDING" || candidate.expiresAt <= Date.now())
+      return undefined
 
     const created = await store.create(candidate)
     if (created) return candidate
