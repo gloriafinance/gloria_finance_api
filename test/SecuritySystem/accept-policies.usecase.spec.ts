@@ -36,10 +36,12 @@ class InMemoryUserRepository implements IUserRepository {
     this.users.set(user.getUserId(), user)
   }
 
+  async recordSuccessfulPasswordLogin(): Promise<User | null> {
+    return null
+  }
+
   async linkTelegramAccount(): Promise<
-    | "LINKED"
-    | "USER_NOT_FOUND_OR_ALREADY_CONNECTED"
-    | "TELEGRAM_ALREADY_LINKED"
+    "LINKED" | "USER_NOT_FOUND_OR_ALREADY_CONNECTED" | "TELEGRAM_ALREADY_LINKED"
   > {
     return "LINKED"
   }

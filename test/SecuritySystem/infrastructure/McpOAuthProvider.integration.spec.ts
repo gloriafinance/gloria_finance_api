@@ -1,6 +1,13 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test"
 import { randomUUID, randomBytes } from "node:crypto"
-import { MongoClient, type Db } from "mongodb"
+import {
+  MongoClient,
+  ObjectId,
+  type Db,
+  type CommandStartedEvent,
+} from "mongodb"
+import { APIError } from "better-auth/api"
+import { InvalidPassword } from "@/SecuritySystem/domain"
 import { MongoClientFactory } from "@abejarano/ts-mongodb-criteria"
 import { User } from "@/SecuritySystem/domain/User"
 import { Church } from "@/Church/domain/Church"
@@ -67,6 +74,7 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
     // Deliberately weaker ERP defaults: auth Storage must override.
     uri.searchParams.set("w", "1")
     uri.searchParams.set("readPreference", "secondaryPreferred")
+    uri.searchParams.set("monitorCommands", "true")
     process.env.MONGO_URI = uri.toString()
     // Fixture resets must be majority-acknowledged: otherwise the AS
     // majority snapshot can still see a previous test's deleted projection.
@@ -248,6 +256,210 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
     ).toBeInstanceOf(Date)
   })
 
+  it("does not overwrite disable, password change, email change, deletion or replacement during password verification", async () => {
+    const users = UserMongoRepository.getInstance()
+    const passwords = new PasswordAdapter()
+    const hash = await passwords.encrypt(password)
+    const newHash = await passwords.encrypt("synthetic-replacement-password")
+    const collection = erpDb.collection(User.collectionName())
+
+    for (const mutation of [
+      "disable",
+      "password",
+      "email",
+      "delete",
+      "replace",
+    ] as const) {
+      const userId = "race-" + randomUUID()
+      const email = userId + "@example.test"
+      const fixture = User.fromPrimitives({
+        userId,
+        email,
+        churchId: "church-active",
+        password: hash,
+        name: "Synthetic race user",
+        createdAt: new Date(),
+        isActive: true,
+        isTelegramBotConnected: false,
+      }).toPrimitives()
+      const { insertedId } = await collection.insertOne(fixture)
+      // The actual bcrypt succeeds, then a deterministic concurrent mutation
+      // wins before the login success CAS, not merely a mocked CAS rejection.
+      const login = new MakeLogin(users, {
+        encrypt: passwords.encrypt.bind(passwords),
+        check: async (value, expectedHash) => {
+          const valid = await passwords.check(value, expectedHash)
+          expect(valid).toBe(true)
+          if (mutation === "disable") {
+            await collection.updateOne(
+              { _id: insertedId },
+              { $set: { isActive: false } }
+            )
+          } else if (mutation === "password") {
+            await collection.updateOne(
+              { _id: insertedId },
+              { $set: { password: newHash } }
+            )
+          } else if (mutation === "email") {
+            await collection.updateOne(
+              { _id: insertedId },
+              { $set: { email: "new-" + email } }
+            )
+          } else {
+            await collection.deleteOne({ _id: insertedId })
+            if (mutation === "replace")
+              await collection.insertOne({
+                ...fixture,
+                _id: new ObjectId(),
+                name: "Replacement",
+              })
+          }
+          return valid
+        },
+      })
+
+      await expect(login.execute(email, password)).rejects.toBeInstanceOf(
+        InvalidPassword
+      )
+      const persisted = await collection.findOne({ userId })
+      if (mutation === "delete") {
+        expect(persisted).toBeNull()
+        continue
+      }
+      expect(persisted?.lastLogin == null).toBe(true)
+      if (mutation === "disable") expect(persisted?.isActive).toBe(false)
+      if (mutation === "password") expect(persisted?.password).toBe(newHash)
+      if (mutation === "email") expect(persisted?.email).toBe("new-" + email)
+      if (mutation === "replace") {
+        expect(persisted?._id.toString()).not.toBe(insertedId.toString())
+        expect(persisted?.name).toBe("Replacement")
+      }
+    }
+  })
+
+  it("successful password login preserves concurrent profile changes and returns the post-write user", async () => {
+    const users = UserMongoRepository.getInstance()
+    const passwords = new PasswordAdapter()
+    const hash = await passwords.encrypt(password)
+    const userId = "race-ok-" + randomUUID()
+    const email = userId + "@example.test"
+    const collection = erpDb.collection(User.collectionName())
+    await collection.insertOne(
+      User.fromPrimitives({
+        userId,
+        email,
+        churchId: "church-active",
+        password: hash,
+        name: "Before",
+        isActive: true,
+        isSuperUser: false,
+        createdAt: new Date(),
+      }).toPrimitives()
+    )
+    const login = new MakeLogin(users, {
+      encrypt: passwords.encrypt.bind(passwords),
+      check: async (value, expectedHash) => {
+        const valid = await passwords.check(value, expectedHash)
+        await collection.updateOne(
+          { userId },
+          { $set: { name: "After", isSuperUser: true, memberId: "member-new" } }
+        )
+        return valid
+      },
+    })
+    const driver = await MongoClientFactory.createClient()
+    const commands: CommandStartedEvent[] = []
+    const capture = (event: CommandStartedEvent) => {
+      if (
+        event.commandName === "findAndModify" &&
+        event.command.findAndModify === User.collectionName()
+      ) {
+        commands.push(event)
+      }
+    }
+    driver.on("commandStarted", capture)
+    let authenticated: User
+    try {
+      authenticated = await login.execute(email, password)
+    } finally {
+      driver.off("commandStarted", capture)
+    }
+    expect(commands).toHaveLength(1)
+    expect(commands[0]?.command.writeConcern).toMatchObject({
+      w: "majority",
+      j: true,
+      wtimeout: 5000,
+    })
+    expect(commands[0]?.command.update).toEqual({
+      $set: { lastLogin: expect.any(Date) },
+    })
+    expect(commands[0]?.command.upsert).toBe(false)
+    expect(authenticated.getName()).toBe("After")
+    expect(authenticated.isSuperUser).toBe(true)
+    expect(authenticated.getMemberId()).toBe("member-new")
+    expect(authenticated.toPrimitives().lastLogin).toBeInstanceOf(Date)
+    expect(await collection.findOne({ userId })).toMatchObject({
+      name: "After",
+      isSuperUser: true,
+      memberId: "member-new",
+      password: hash,
+      lastLogin: expect.any(Date),
+    })
+  })
+
+  it("collapses concurrent login projections to one exact identity", async () => {
+    const results = await Promise.all(
+      Array.from({ length: 6 }, () =>
+        provider.login({ email: operator.email, password })
+      )
+    )
+    expect(results.every((result) => result.status === 200)).toBe(true)
+    expect(await authDb.collection("user").countDocuments()).toBe(1)
+    expect(
+      await authDb
+        .collection("session")
+        .countDocuments({ userId: operator.userId })
+    ).toBe(6)
+    expect(await authDb.collection("account").countDocuments()).toBe(0)
+  })
+
+  it("does not recover from a non-duplicate projection write error", async () => {
+    // Actual Mongo validation rejection (121), not a duplicate key.
+    await authDb.command({
+      collMod: "user",
+      validator: { name: { $eq: "cannot-match-projected-user" } },
+      validationLevel: "strict",
+    })
+    // Profile only this synthetic provider DB to prove that the failed insert
+    // does not cause a second identity lookup (no fallback on error 121).
+    await authDb.command({ profile: 2 })
+    const started = new Date()
+    try {
+      const result = await provider.login({ email: operator.email, password })
+      expect(result.status).toBe(503)
+      expect(await result.text()).toContain("Gloria session unavailable")
+      expect(await authDb.collection("user").countDocuments()).toBe(0)
+      expect(await authDb.collection("session").countDocuments()).toBe(0)
+      const reads = await authDb
+        .collection("system.profile")
+        .find({
+          ts: { $gte: started },
+          ns: authDb.databaseName + ".user",
+          "command.aggregate": "user",
+        })
+        .toArray()
+      expect(
+        reads.filter(
+          (entry) =>
+            entry.command?.pipeline?.[0]?.$match?._id === operator.userId
+        )
+      ).toHaveLength(1)
+    } finally {
+      await authDb.command({ profile: 0 })
+      await authDb.command({ collMod: "user", validator: {} })
+    }
+  })
+
   it("rejects bad credentials, disabled identity and inactive church without a projection or session", async () => {
     for (const [email, suppliedPassword] of [
       [operator.email, "wrong"],
@@ -368,12 +580,42 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
       { unique: true, name: "test_force_link_failure" }
     )
     try {
-      await expect(provider.preregister(session, verifier)).rejects.toThrow()
+      const before = await client.db("admin").command({ serverStatus: 1 })
+      let failure: unknown
+      try {
+        await provider.preregister(session, verifier)
+      } catch (error) {
+        failure = error
+      }
+      expect(failure).toBeInstanceOf(APIError)
+      expect((failure as APIError).statusCode).not.toBe(401)
+      const after = await client.db("admin").command({ serverStatus: 1 })
+      expect(Number(after.transactions.totalAborted)).toBeGreaterThan(
+        Number(before.transactions.totalAborted)
+      )
       expect(await authDb.collection("oauthClient").countDocuments()).toBe(1)
       expect(await links.countDocuments()).toBe(1)
     } finally {
       await links.dropIndex("test_force_link_failure")
     }
+  })
+
+  it("refuses an implicit default Mongo database before opening any auth namespace", async () => {
+    const uri = new URL(config.mongoUri)
+    uri.pathname = "/"
+    const implicit = client.db("test_mcp_oauth")
+    const before = await implicit
+      .listCollections({}, { nameOnly: true })
+      .toArray()
+    await expect(
+      McpOAuthProvider.open(
+        { ...config, mongoUri: uri.toString() },
+        dependencies
+      )
+    ).rejects.toThrow("explicit ERP database")
+    expect(
+      await implicit.listCollections({}, { nameOnly: true }).toArray()
+    ).toEqual(before)
   })
 
   it("fails startup for an incompatible existing provider index, not just a logged warning", async () => {

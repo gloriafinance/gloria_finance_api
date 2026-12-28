@@ -1,5 +1,9 @@
 import { mongodbAdapter } from "@better-auth/mongo-adapter"
 import { MongoClient, type Db, type IndexSpecification } from "mongodb"
+// The package publishes an official CommonJS entry; its ESM wrapper in
+// v7.0.2 resolves undefined exports under Bun 1.5. Use the CJS entry only.
+const { ConnectionString } =
+  require("mongodb-connection-string-url") as typeof import("mongodb-connection-string-url")
 
 type ProviderIndex = { key: IndexSpecification; name: string; unique: boolean }
 
@@ -68,6 +72,15 @@ export class McpOAuthStorage {
     // Inherit no potentially weaker read/write concerns from the ERP URI.
     let client: MongoClient | undefined
     try {
+      // The driver's own parser handles SRV and multi-host MongoDB URIs.
+      // Reject the implicit default database ('test') before connecting.
+      const pathname = new ConnectionString(mongoUri).pathname
+      if (!pathname || pathname === "/") {
+        throw new McpOAuthStorageError(
+          "MCP OAuth requires an explicit ERP database in the MongoDB URI"
+        )
+      }
+      const configuredDatabase = decodeURIComponent(pathname.slice(1))
       client = new MongoClient(mongoUri, {
         readPreference: "primary",
         readConcern: { level: "majority" },
@@ -75,10 +88,10 @@ export class McpOAuthStorage {
         serverSelectionTimeoutMS: 5000,
         connectTimeoutMS: 5000,
       })
-      await client.connect()
       const base = client.db().databaseName
       if (
         !base ||
+        base !== configuredDatabase ||
         base.endsWith("_mcp_oauth") ||
         ["admin", "config", "local"].includes(base)
       ) {
@@ -86,6 +99,7 @@ export class McpOAuthStorage {
           "Invalid ERP database name for MCP OAuth storage"
         )
       }
+      await client.connect()
       const db = client.db(`${base}_mcp_oauth`)
       const hello = await db.admin().command({ hello: 1 })
       if (

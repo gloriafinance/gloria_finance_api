@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { APIError, createAuthEndpoint } from "better-auth/api"
 import { setSessionCookie } from "better-auth/cookies"
 import { z } from "zod"
+import { MongoServerError } from "mongodb"
 import type { AuthenticateMcpUser } from "../../applications/mcp/AuthenticateMcpUser"
 import { InvalidPassword, UserDisabled, UserNotFound } from "../../domain"
 import { McpAuthorizationError } from "../../domain/exceptions/McpAuthorizationError"
@@ -62,7 +63,13 @@ export function gloriaLoginPlugin(authentication: AuthenticateMcpUser) {
                   },
                   forceAllowId: true,
                 })
-              } catch {
+              } catch (error) {
+                if (
+                  !(error instanceof MongoServerError) ||
+                  error.code !== 11000
+                ) {
+                  throw error
+                }
                 // A concurrent login may have projected the same immutable ID.
                 // Only the exact existing projection is acceptable.
                 user = await ctx.context.internalAdapter.findUserById(userId)

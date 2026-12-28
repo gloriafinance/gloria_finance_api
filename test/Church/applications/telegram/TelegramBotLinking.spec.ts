@@ -96,6 +96,10 @@ class InMemoryTelegramUserRepository implements IUserRepository {
 
   async delete(): Promise<void> {}
 
+  async recordSuccessfulPasswordLogin(): Promise<User | null> {
+    return null
+  }
+
   async linkTelegramAccount(
     input: LinkTelegramAccountInput
   ): Promise<LinkTelegramAccountPersistenceResult> {

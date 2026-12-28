@@ -11,6 +11,14 @@ export type LinkTelegramAccountInput = {
 export type LinkTelegramAccountPersistenceResult =
   "LINKED" | "USER_NOT_FOUND_OR_ALREADY_CONNECTED" | "TELEGRAM_ALREADY_LINKED"
 
+export type RecordSuccessfulPasswordLoginInput = {
+  recordId: string
+  userId: string
+  email: string
+  passwordHash: string
+  lastLogin: Date
+}
+
 export interface IUserRepository extends IRepository<User> {
   findByEmail(email: string): Promise<User | undefined>
 
@@ -26,6 +34,10 @@ export interface IUserRepository extends IRepository<User> {
   deleteByUserId(userId: string): Promise<void>
 
   updatePassword(user: User): Promise<void>
+
+  recordSuccessfulPasswordLogin(
+    input: RecordSuccessfulPasswordLoginInput
+  ): Promise<User | null>
 
   linkTelegramAccount(
     input: LinkTelegramAccountInput

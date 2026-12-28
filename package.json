@@ -50,6 +50,7 @@
     "jose": "^6.2.12",
     "jsonwebtoken": "^9.0.3",
     "migrate-mongo": "^14.0.7",
+    "mongodb-connection-string-url": "7.0.2",
     "node-input-validator": "^4.6.0",
     "nodemailer": "^10.0.10",
     "nodemailer-express-handlebars": "^7.0.0",
