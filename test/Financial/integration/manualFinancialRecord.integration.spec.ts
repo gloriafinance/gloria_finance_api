@@ -520,6 +520,8 @@ suite("Manual financial record HTTP on isolated Mongo replica set", () => {
       availabilityAccount: { availabilityAccountId: accountA, symbol: "R$" },
     })
     expect(record?.financialRecordId).toBeTruthy()
+    expect(record?.clearedAt).toBeInstanceOf(Date)
+    expect(record?.reconciledAt).toBeUndefined()
     const master = await db
       .collection("availability_accounts_master")
       .findOne({})

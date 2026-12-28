@@ -2182,6 +2182,60 @@ suite("Financial transaction consistency (MongoDB replica set)", () => {
     ).toBe(1)
   })
 
+  it("cancels a manual received CASH income without recording a reconciliation", async () => {
+    const original = await createFinancialRecord({
+      availabilityAccount: accountFrom(ACCOUNT_CASH_ID, {
+        type: AccountType.CASH,
+        symbol: "R$",
+      }),
+    })
+    expect(original.getStatus()).toBe(FinancialRecordStatus.CLEARED)
+    expect(original.getClearedAt()).toBeInstanceOf(Date)
+    expect(original.getReconciledAt()).toBeUndefined()
+    expect(await getAccount(ACCOUNT_CASH_ID)).toMatchObject({ balance: 1100 })
+
+    const effects = new ApplyFinancialRecordEffects(
+      AvailabilityAccountMongoRepository.getInstance(),
+      AvailabilityAccountMasterMongoRepository.getInstance(),
+      FinancialConfigurationMongoRepository.getInstance(),
+      CostCenterMasterMongoRepository.getInstance(),
+      MovementBankMongoRepository.getInstance(),
+      BankMongoRepository.getInstance()
+    )
+    const cancel = new CancelFinancialRecord(
+      FinancialYearMongoRepository.getInstance(),
+      FinanceRecordMongoRepository.getInstance(),
+      AvailabilityAccountMongoRepository.getInstance(),
+      { dispatch: jest.fn() } as unknown as IQueueService,
+      { one: jest.fn(), upsert: jest.fn() } as never,
+      effects
+    )
+    await cancel.execute({
+      financialRecordId: original.getFinancialRecordId(),
+      churchId: CHURCH_ID,
+      createdBy: "user-1",
+    })
+
+    const persisted = await FinanceRecordMongoRepository.getInstance().one({
+      financialRecordId: original.getFinancialRecordId(),
+      churchId: CHURCH_ID,
+    })
+    expect(persisted?.getStatus()).toBe(FinancialRecordStatus.VOID)
+    expect(persisted?.getClearedAt()).toEqual(original.getClearedAt())
+    expect(persisted?.getReconciledAt()).toBeUndefined()
+    const reversal = await db.collection("financial_records").findOne({
+      churchId: CHURCH_ID,
+      type: FinancialRecordType.REVERSAL,
+    })
+    expect(reversal).toMatchObject({
+      status: FinancialRecordStatus.VOID,
+      amount: -100,
+    })
+    expect(reversal?.clearedAt).toBeUndefined()
+    expect(reversal?.reconciledAt).toBeUndefined()
+    expect(await getAccount(ACCOUNT_CASH_ID)).toMatchObject({ balance: 1000 })
+  })
+
   it("preserves the original record and its effects if cancellation's bank is not owned", async () => {
     await createFinancialRecord({ amount: 100 })
     const otherBank = await seedBankFromAnotherChurch()
