@@ -1,3 +1,4 @@
+import { IdentifyEntity } from "@/Shared/adapter"
 import { PDFDocument } from "pdf-lib"
 import { StorageProviderService } from "@/Shared/infrastructure"
 import { MCP_PURCHASE_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpPurchaseToolPolicy"
@@ -3500,6 +3501,9 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
   }
 
   it("prepares paid purchases through the SDK and commits exactly once after original PDF confirmation", async () => {
+    // The shared unit preload assigns a fixed ID per entity prefix; real
+    // RecordPurchase creates a fresh UUID for each normal (non-Assistance) purchase.
+    const ids = spyOn(IdentifyEntity, "get").mockImplementation(prefix => "urn:" + prefix + ":" + randomUUID())
     const actualRun = DatabaseTransaction.run
     const diagnostic = spyOn(DatabaseTransaction, "run").mockImplementation(async callback => {
       try { return await actualRun(callback) }
@@ -3746,6 +3750,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         await sdk.close()
       }
     } finally {
+      ids.mockRestore()
       diagnostic.mockRestore()
       storage.mockRestore()
     }

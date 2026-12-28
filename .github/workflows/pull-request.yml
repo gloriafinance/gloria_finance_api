@@ -57,7 +57,9 @@ jobs:
           done
           exit 1
       - name: Test MCP human-confirmed financial records
-        run: bun test test/SecuritySystem/infrastructure/McpHttpBoundary.integration.spec.ts -t 'prepares paid purchases|confirms or cancels income only'
+        run: |
+          bun test test/Purchases/applications/McpPurchase.spec.ts
+          bun test test/SecuritySystem/infrastructure/McpHttpBoundary.integration.spec.ts -t 'prepares paid purchases|confirms or cancels income only'
       - name: Stop isolated MongoDB
         if: always()
         run: docker stop gloria-mcp-ci || true
