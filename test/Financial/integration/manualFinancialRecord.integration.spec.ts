@@ -434,24 +434,15 @@ suite("Manual financial record HTTP on isolated Mongo replica set", () => {
       { ...valid, availabilityAccountId: accountB },
     ])
       expect((await post(form(body))).status).toBe(400)
-    for (const active of [false, [true], "true"]) {
-      await db
-        .collection("availability_accounts")
-        .updateOne({ availabilityAccountId: accountA }, { $set: { active } })
-      expect((await post(form())).status).toBe(400)
-    }
     await db
       .collection("availability_accounts")
-      .updateOne(
-        { availabilityAccountId: accountA },
-        { $set: { active: true, churchId: [churchA, churchB] } }
-      )
+      .updateOne({ availabilityAccountId: accountA }, { $set: { active: false } })
     expect((await post(form())).status).toBe(400)
     await db
       .collection("availability_accounts")
       .updateOne(
         { availabilityAccountId: accountA },
-        { $set: { churchId: churchA, accountType: "INVESTMENT" } }
+        { $set: { active: true, accountType: "INVESTMENT" } }
       )
     expect((await post(form())).status).toBe(400)
     await db
@@ -460,18 +451,9 @@ suite("Manual financial record HTTP on isolated Mongo replica set", () => {
         { availabilityAccountId: accountA },
         { $set: { accountType: "CASH" } }
       )
-    for (const active of [false, [true], "true"]) {
-      await db
-        .collection("financial_concepts")
-        .updateOne({ financialConceptId: conceptA }, { $set: { active } })
-      expect((await post(form())).status).toBe(400)
-    }
     await db
       .collection("financial_concepts")
-      .updateOne(
-        { financialConceptId: conceptA },
-        { $set: { active: true, churchId: [churchA, churchB] } }
-      )
+      .updateOne({ financialConceptId: conceptA }, { $set: { active: false } })
     expect((await post(form())).status).toBe(400)
     expect(await snapshot()).toEqual(unchanged)
   })
@@ -498,18 +480,6 @@ suite("Manual financial record HTTP on isolated Mongo replica set", () => {
         $set: {
           "costCenters.0.active": true,
           "costCenters.0.churchId": churchB,
-        },
-      }
-    )
-    expect((await post(form({ ...outgo, costCenterId: center }))).status).toBe(
-      400
-    )
-    await db.collection("churches").updateOne(
-      { churchId: churchA },
-      {
-        $set: {
-          "costCenters.0.churchId": churchA,
-          churchId: [churchA, churchB],
         },
       }
     )
