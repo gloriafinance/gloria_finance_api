@@ -1,3 +1,4 @@
+import { requireFinancialCurrencySymbol } from "@/Financial/domain/FinancialCurrencySymbol"
 import { FinanceRecord } from "@/Financial/domain/FinanceRecord"
 import type { IFinancialRecordRepository } from "../../domain/interfaces"
 import { ConceptType } from "@/FinanceConfig/domain/enums/ConcepType.enum"
@@ -255,7 +256,7 @@ export class FinanceRecordMongoRepository
       income: item.income ?? 0,
       expenses: item.expenses ?? 0,
       reversal: item.reversal ?? 0,
-      symbol: item.symbol ?? undefined,
+      symbol: requireFinancialCurrencySymbol(item.symbol),
     }))
   }
 

@@ -1,0 +1,36 @@
+# MCP-DEV-03.2 · Resumen mensual íntegro por moneda
+
+No registra herramientas ni endpoints MCP. Se corrige el caso de uso existente `IncomeStatement`, utilizado por listado y PDF REST.
+
+## Lectura exacta y vigente de los maestros
+
+El resumen consulta `AvailabilityAccountMaster` y `CostCenterMaster` usando `many({churchId, year, month})` (omitir month significa todo el año), del contrato real Criteria 2.3.0. Se retiran los dos métodos exclusivos del reporte que utilizaban Atlas Search `text` sobre churchId. Una búsqueda de texto no garantiza igualdad del identificador y su índice puede estar atrasado respecto de escrituras confirmadas. No se añade un repositorio alternativo ni se impone un limit que trunque sumas. Se conserva el tamaño lógico de un tenant/período: un maestro por cuenta y mes, y uno por centro/símbolo y mes; para anual, hasta doce períodos. No es un límite fijo al número de cuentas o centros de una iglesia. La política Mongo vigente de MCP (primary + majority) sigue siendo requisito de la futura composición; no se afirma un snapshot multi-documento.
+
+`MongoRepository.collection()` invoca `ensureIndexesOnce()` antes de **cualquier** lectura. Es por ello que únicamente se retira el acoplamiento a `createSearchIndex` de estos dos repositorios; dejarlo haría que el primer `many` siguiera dependiendo de Atlas. No se elimina ningún índice de producción. `AvailabilityAccountMasterMongoRepository.search` no tiene consumidores actuales, pero se conserva su firma e intención de recuperar todos los maestros por iglesia/mes/año: misma ausencia como array vacío, filtros numéricos y sin límite; cambia de coincidencia text/relevancia (orden no contratado) a igualdad y orden _id DESC estándar de many. `CostCenterMasterMongoRepository.search` existente no se modifica. No se introduce un mecanismo lazy, fallback, alias ni compatibilidad temporal.
+
+Se incorpora el índice no único `{churchId:1,year:1,month:1}` en ambas colecciones, además de los únicos existentes. La migración anterior 20261216120000 ya normalizaba month/year a números: no hace falta repetir una migración ni aceptar ambos formatos. Explain local MongoDB 7.0.26 con las definiciones de índices existentes y 1200 documentos sintéticos por colección, filtro exacto y sort _id DESC de many:
+
+- Mensual: 1200 docs examinados por _id scan para 20 devueltos; nuevo índice IXSCAN/FETCH y sort de 20, 20 examinados.
+- Anual: 1200 examinados para 120 devueltos; nuevo índice IXSCAN/FETCH y sort de 120, 120 examinados.
+- Sin sort, el índice previo resultaba COLLSCAN. No es benchmark de latencia ni volumen de producción. El índice se crea idempotentemente mediante los repositorios; verificar build/coste operativo antes de despliegue.
+
+## Moneda y semántica del resultado
+
+Se mantiene el DTO existente (`period`, `summary`, `breakdown`, `cashFlowSnapshot`) por símbolo exacto almacenado, sin conversiones, sumatoria global ni sustitución por R$. La moneda de disponibilidad proviene del snapshot del maestro por cuenta (en las altas y movimientos se toma de la cuenta; `UpdateAvailabilityAccount` no modifica la moneda); el centro usa su propio campo symbol y los importes de registros el snapshot `availabilityAccount.symbol` del movimiento. Se elimina el fallback en la hidratación de centros y en resumen/agrupación compartida. Moneda ausente, no string, vacía o con espacios de borde se rechaza, no se normaliza ni se infiere desde el país/iglesia. El caso de uso también rechaza importes no numéricos o totales no finitos procedentes de sus contratos de lectura. Esto no es una auditoría completa de tipos/valores de documentos históricos: una migración antigua (`20260202235029-cost-center-master-update.js`) imputaba R$ cuando el símbolo de origen era null. Un R$ persistido después de esa imputación no puede distinguirse de R$ legítimo solo desde el maestro. Requisito operacional antes de utilizar cifras históricas ambiguas: auditoría de procedencia y corrección formal desde datos válidos; nunca inventar una moneda, ni modificar datos históricos como parte de este PR.
+
+El informe mantiene su regla existente: resumen de registros por fecha de ejecución UTC, estados CLEARED/RECONCILED y reglas affectsResult/affectsBalance vigentes. Los maestros se actualizan por competencia contable (recurringCompetence válido o fecha UTC; cancelación conforme a fecha de cancelación), y el `total` de disponibilidad es **neto del período (totalInput - totalOutput)**, no saldo acumulado/disponible actual. Pueden diferir sección de resultados y snapshot de maestros; no se reemplaza una fuente por otra, no se altera la regla de contabilización ni la semántica de REVERSAL/VOID. Ni el mapa de centros ni sus importes se infieren desde registros para ocultar una divergencia. No se añade redondeo o conversión distintos a la aritmética existente. La agrupación `fetchStatementCategories` también es utilizada por DRE; su contrato symbol requerido rechaza datos inválidos, no se cambia su clasificación ni se publica DRE.
+
+## Contrato y gate DEV-04
+
+El [frontend main ec10ec1](https://github.com/gloriafinance/gloria_finance_front/blob/ec10ec1e81d15391b2227106cc2e09bff0976e3a/src/services/incomeStatementApiService.ts) envía year/month enteros serializados a query, month omitido para anual, y consume el DTO por símbolo; el template PDF también usa neto del período. En Flutter main e50cc52 se identificaron entradas de localización/menú, no una implementación del consumo del endpoint. REST conserva ambos períodos, decodifica estrictamente year decimal de cuatro dígitos (1000–9999) y month decimal 1–12; strings duplicados, nulos y valores inválidos se rechazan. En la aplicación se requieren números enteros y churchId no vacío. No se altera la selección de iglesia del REST existente; la futura herramienta deberá derivarla exclusivamente de la identidad autorizada.
+
+El futuro `get_financial_summary` exigirá year y month (no anual), scope de lectura financiera aprobado y permiso exacto `reports:income_statements`. Validar arguments estrictos, sin tenant de cliente, y proyectar period, símbolo, ingreso, gasto, resultado neto y neto mensual de disponibilidad por símbolo, separando explícitamente sus significados temporales. No objetos maestros, IDs, nombres de cuentas ni dato de banco; resultado vacío conserva arrays vacíos (no inventar moneda ni cero global). No truncar sumas para limitar bytes; respuesta solo agregados, límite de ejecución de frontera MCP y cardinalidad de fuentes por tenant/período. No conexión ni ruta productiva hasta cumplir los gates de seguridad y auditoría de datos.
+
+## Reproducción
+
+```bash
+bun test test/financial-report.spec.ts
+MONGO_TEST_URI='mongodb://127.0.0.1:27017/?replicaSet=rs0' bun test test/Reports/integration/IncomeStatement.integration.spec.ts
+```
+
+La integración usa una réplica local descartable, bases sintéticas únicas, operaciones reales de incremento de maestros y repositorios; dos iglesias de IDs parecidos, dos monedas, fechas de inicio/fin de mes, año y mes distintos, estados pendientes/anulados, inspección de comandos reales y política majority, contrato del controlador, ausencia de datos y errores de moneda/importe sin fallback. No se ha consultado ni cambiado ninguna base productiva.

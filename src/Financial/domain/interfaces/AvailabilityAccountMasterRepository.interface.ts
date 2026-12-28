@@ -33,10 +33,4 @@ export interface IAvailabilityAccountMasterRepository extends IRepository<Availa
     year: number
     month: number
   }): Promise<void>
-
-  fetchAvailableAccounts(filter: {
-    churchId: string
-    year: number
-    month?: number
-  }): Promise<AvailabilityAccountMaster[]>
 }

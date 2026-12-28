@@ -21,7 +21,7 @@ import {
   PermissionMiddleware,
   QueueService,
 } from "@/Shared/infrastructure"
-import { HttpStatus } from "@/Shared/domain"
+import { GenericException, HttpStatus } from "@/Shared/domain"
 import { FinanceRecordMongoRepository } from "@/Financial/infrastructure"
 import { ChurchMongoRepository } from "@/Church/infrastructure"
 import { CostCenterMasterMongoRepository } from "@/Financial/infrastructure/persistence"
@@ -30,6 +30,31 @@ import { Cache } from "@/Shared/decorators"
 import { QueueName } from "@/package/queue/domain"
 import type { IncomeStatementJobRequest } from "../jobs/incomeStatement.job"
 import { type DREJobRequest } from "../jobs/DRE.job"
+
+type IncomeStatementQuery = {
+  churchId: string
+  year: string
+  month?: string
+}
+
+function parseIncomeStatementQuery(
+  query: IncomeStatementQuery
+): BaseReportRequest {
+  if (
+    typeof query.year !== "string" ||
+    !/^[1-9]\d{3}$/.test(query.year) ||
+    (query.month !== undefined &&
+      (typeof query.month !== "string" ||
+        !/^(?:[1-9]|1[0-2])$/.test(query.month)))
+  ) {
+    throw new GenericException("Invalid income statement period")
+  }
+  return {
+    churchId: query.churchId,
+    year: Number(query.year),
+    ...(query.month !== undefined ? { month: Number(query.month) } : {}),
+  }
+}
 
 @Controller("/api/v1/reports/finance")
 export class FinanceReportsController {
@@ -134,7 +159,7 @@ export class FinanceReportsController {
   @Get("/income-statement")
   @Use([PermissionMiddleware, Can("reports", "income_statements")])
   async incomeStatement(
-    @Query() query: BaseReportRequest,
+    @Query() query: IncomeStatementQuery,
     @Res() res: ServerResponse
   ): Promise<void> {
     try {
@@ -143,7 +168,7 @@ export class FinanceReportsController {
         CostCenterMasterMongoRepository.getInstance(),
         AvailabilityAccountMasterMongoRepository.getInstance(),
         ChurchMongoRepository.getInstance()
-      ).execute(query)
+      ).execute(parseIncomeStatementQuery(query))
 
       res.status(HttpStatus.OK).json(result)
     } catch (e) {
@@ -154,7 +179,7 @@ export class FinanceReportsController {
   @Get("/income-statement/pdf")
   @Use([PermissionMiddleware, Can("reports", "income_statements")])
   async incomeStatementPdf(
-    @Query() query: BaseReportRequest,
+    @Query() query: IncomeStatementQuery,
     @Req() req: AuthenticatedRequest,
     @Res() res: ServerResponse
   ): Promise<void> {
@@ -164,7 +189,7 @@ export class FinanceReportsController {
         CostCenterMasterMongoRepository.getInstance(),
         AvailabilityAccountMasterMongoRepository.getInstance(),
         ChurchMongoRepository.getInstance()
-      ).execute(query)
+      ).execute(parseIncomeStatementQuery(query))
 
       QueueService.getInstance().dispatch<IncomeStatementJobRequest>(
         QueueName.IncomeStatementJob,

@@ -1,3 +1,4 @@
+import { requireFinancialCurrencySymbol } from "./FinancialCurrencySymbol"
 import {
   AggregateRoot,
   type AggregateRelations,
@@ -59,6 +60,7 @@ export class AvailabilityAccountMaster extends AggregateRoot {
     availabilityAccountMaster.year = plainData.year
     availabilityAccountMaster.totalOutput = plainData.totalOutput
     availabilityAccountMaster.totalInput = plainData.totalInput
+    requireFinancialCurrencySymbol(plainData.availabilityAccount?.symbol)
     availabilityAccountMaster.availabilityAccount =
       plainData.availabilityAccount
     availabilityAccountMaster.availabilityAccountMasterId =

@@ -46,7 +46,7 @@ type SampleRecord = {
   }
   availabilityAccount?: {
     accountName: string
-    symbol?: string
+    symbol: string
   }
   costCenter?: {
     name: string
@@ -164,132 +164,6 @@ class FakeFinancialRecordRepository implements IFinancialRecordRepository {
     throw new Error("Method not implemented in fake repository.")
   }
 
-  async fetchAvailableAccounts(_filter: {
-    churchId: string
-    year: number
-    month?: number
-  }): Promise<AvailabilityAccountMaster[]> {
-    const realizedStatuses = new Set<FinancialRecordStatus>([
-      FinancialRecordStatus.CLEARED,
-      FinancialRecordStatus.RECONCILED,
-    ])
-
-    const totals = new Map<
-      string,
-      { name: string; totalInput: number; totalOutput: number; symbol?: string }
-    >()
-
-    for (const record of this.records) {
-      if (!record.availabilityAccount) continue
-      if (!record.status || !realizedStatuses.has(record.status)) continue
-
-      const key = record.availabilityAccount.accountName
-      const symbol = record.availabilityAccount?.symbol ?? ""
-      const current = totals.get(key) ?? {
-        name: key,
-        totalInput: 0,
-        totalOutput: 0,
-        symbol,
-      }
-
-      if (!current.symbol && symbol) {
-        current.symbol = symbol
-      }
-
-      const normalizedAmount =
-        record.type === ConceptType.REVERSAL
-          ? -Math.abs(record.amount)
-          : Math.abs(record.amount)
-
-      if (
-        record.type === ConceptType.INCOME ||
-        record.type === ConceptType.REVERSAL
-      ) {
-        current.totalInput += normalizedAmount
-      } else if (
-        record.type === ConceptType.OUTGO ||
-        record.type === ConceptType.PURCHASE
-      ) {
-        current.totalOutput += normalizedAmount
-      }
-
-      totals.set(key, current)
-    }
-
-    return Array.from(totals.values()).map((item) =>
-      AvailabilityAccountMaster.fromPrimitives({
-        id: undefined,
-        month: undefined,
-        year: undefined,
-        totalInput: item.totalInput,
-        totalOutput: item.totalOutput,
-        availabilityAccount: {
-          availabilityAccountId: item.name,
-          accountName: item.name,
-          symbol: item.symbol ?? "",
-        },
-        availabilityAccountMasterId: `test-${item.name}`,
-        churchId: "church-001",
-      })
-    )
-  }
-
-  async fetchCostCenters(_filter: {
-    churchId: string
-    year: number
-    month?: number
-  }): Promise<CostCenterMaster[]> {
-    const realizedStatuses = new Set<FinancialRecordStatus>([
-      FinancialRecordStatus.CLEARED,
-      FinancialRecordStatus.RECONCILED,
-    ])
-
-    const totals = new Map<
-      string,
-      { name: string; total: number; lastMove?: Date }
-    >()
-
-    for (const record of this.records) {
-      if (!record.costCenter) continue
-      if (!record.status || !realizedStatuses.has(record.status)) continue
-
-      if (
-        record.type !== ConceptType.OUTGO &&
-        record.type !== ConceptType.PURCHASE
-      ) {
-        continue
-      }
-
-      const key = record.costCenter.name
-      const normalizedAmount = Math.abs(record.amount)
-
-      const current = totals.get(key) ?? {
-        name: key,
-        total: 0,
-        lastMove: undefined,
-      }
-      current.total += normalizedAmount
-      current.lastMove = record.date
-      totals.set(key, current)
-    }
-
-    return Array.from(totals.values()).map((item) =>
-      CostCenterMaster.fromPrimitives({
-        id: undefined,
-        month: undefined,
-        year: undefined,
-        total: item.total,
-        costCenter: {
-          costCenterId: item.name,
-          costCenterName: item.name,
-        },
-        costCenterMasterId: `test-${item.name}`,
-        churchId: "church-001",
-        lastMove: item.lastMove,
-      })
-    )
-  }
-
   async fetchStatementCategories(_filter: {
     churchId: string
     year: number
@@ -326,7 +200,7 @@ class FakeFinancialRecordRepository implements IFinancialRecordRepository {
         : (record.financialConcept?.statementCategory ??
           StatementCategory.OTHER)
 
-      const symbol = record.availabilityAccount?.symbol ?? "R$"
+      const symbol = record.availabilityAccount!.symbol
       const categoryTotals =
         symbolCategoryTotals.get(symbol) ??
         new Map<
@@ -401,11 +275,7 @@ class FakeAvailabilityAccountMasterRepository implements IAvailabilityAccountMas
     return
   }
 
-  async fetchAvailableAccounts(_filter: {
-    churchId: string
-    year: number
-    month?: number
-  }): Promise<AvailabilityAccountMaster[]> {
+  async many(_filter: object): Promise<AvailabilityAccountMaster[]> {
     const realizedStatuses = new Set<FinancialRecordStatus>([
       FinancialRecordStatus.CLEARED,
       FinancialRecordStatus.RECONCILED,
@@ -413,7 +283,7 @@ class FakeAvailabilityAccountMasterRepository implements IAvailabilityAccountMas
 
     const totals = new Map<
       string,
-      { name: string; totalInput: number; totalOutput: number }
+      { name: string; totalInput: number; totalOutput: number; symbol: string }
     >()
 
     for (const record of this.records) {
@@ -425,6 +295,7 @@ class FakeAvailabilityAccountMasterRepository implements IAvailabilityAccountMas
         name: key,
         totalInput: 0,
         totalOutput: 0,
+        symbol: record.availabilityAccount.symbol,
       }
 
       const normalizedAmount =
@@ -457,7 +328,7 @@ class FakeAvailabilityAccountMasterRepository implements IAvailabilityAccountMas
         availabilityAccount: {
           availabilityAccountId: item.name,
           accountName: item.name,
-          symbol: "",
+          symbol: item.symbol,
         },
         availabilityAccountMasterId: `test-${item.name}`,
         churchId: "church-001",
@@ -496,11 +367,7 @@ class FakeCostCenterMasterRepository implements ICostCenterMasterRepository {
     return
   }
 
-  async fetchCostCenters(_filter: {
-    churchId: string
-    year: number
-    month?: number
-  }): Promise<CostCenterMaster[]> {
+  async many(_filter: object): Promise<CostCenterMaster[]> {
     const realizedStatuses = new Set<FinancialRecordStatus>([
       FinancialRecordStatus.CLEARED,
       FinancialRecordStatus.RECONCILED,
@@ -508,7 +375,7 @@ class FakeCostCenterMasterRepository implements ICostCenterMasterRepository {
 
     const totals = new Map<
       string,
-      { name: string; total: number; lastMove?: Date }
+      { name: string; total: number; lastMove?: Date; symbol: string }
     >()
 
     for (const record of this.records) {
@@ -529,6 +396,7 @@ class FakeCostCenterMasterRepository implements ICostCenterMasterRepository {
         name: key,
         total: 0,
         lastMove: undefined,
+        symbol: record.availabilityAccount!.symbol,
       }
       current.total += normalizedAmount
       current.lastMove = record.date
@@ -548,6 +416,7 @@ class FakeCostCenterMasterRepository implements ICostCenterMasterRepository {
         costCenterMasterId: `test-${item.name}`,
         churchId: "church-001",
         lastMove: item.lastMove,
+        symbol: item.symbol,
       })
     )
   }
@@ -955,6 +824,7 @@ describe("Financial reporting consistency", () => {
       {
         financialRecordId: "rec-realized-1",
         churchId: "church-001",
+        availabilityAccount: { accountName: "Synthetic account", symbol: "R$" },
         amount: 100,
         date: new Date("2025-10-07T00:00:00.000Z"),
         type: ConceptType.INCOME,
@@ -968,6 +838,7 @@ describe("Financial reporting consistency", () => {
       {
         financialRecordId: "rec-realized-2",
         churchId: "church-001",
+        availabilityAccount: { accountName: "Synthetic account", symbol: "R$" },
         amount: 200,
         date: new Date("2025-10-08T00:00:00.000Z"),
         type: ConceptType.INCOME,
@@ -981,6 +852,7 @@ describe("Financial reporting consistency", () => {
       {
         financialRecordId: "rec-non-result",
         churchId: "church-001",
+        availabilityAccount: { accountName: "Synthetic account", symbol: "R$" },
         amount: 500,
         date: new Date("2025-10-09T00:00:00.000Z"),
         type: ConceptType.INCOME,
@@ -994,6 +866,7 @@ describe("Financial reporting consistency", () => {
       {
         financialRecordId: "rec-pending",
         churchId: "church-001",
+        availabilityAccount: { accountName: "Synthetic account", symbol: "R$" },
         amount: 300,
         date: new Date("2025-10-10T00:00:00.000Z"),
         type: ConceptType.INCOME,

@@ -14,6 +14,8 @@ import type {
 } from "@/Reports/domain"
 import { Logger } from "@/Shared/adapter/CustomLogger"
 import { StatementCategory } from "@/Financial/domain"
+import { GenericException } from "@/Shared/domain"
+import { requireFinancialCurrencySymbol } from "@/Financial/domain/FinancialCurrencySymbol"
 
 export class IncomeStatement {
   private logger = Logger("IncomeStatement")
@@ -26,14 +28,31 @@ export class IncomeStatement {
   ) {}
 
   async execute(params: BaseReportRequest): Promise<IncomeStatementResponse> {
-    this.logger.info(`Starting the Income Statement Report`, params)
+    if (
+      typeof params.churchId !== "string" ||
+      !params.churchId ||
+      params.churchId.trim() !== params.churchId ||
+      !Number.isInteger(params.year) ||
+      params.year < 1000 ||
+      params.year > 9999 ||
+      (params.month !== undefined &&
+        (!Number.isInteger(params.month) ||
+          params.month < 1 ||
+          params.month > 12))
+    ) {
+      throw new GenericException("Invalid income statement church or period")
+    }
+    const periodFilter = {
+      churchId: params.churchId,
+      year: params.year,
+      ...(params.month !== undefined ? { month: params.month } : {}),
+    }
+    this.logger.info(`Starting the Income Statement Report`, periodFilter)
 
     await new FindChurchById(this.churchRepository).execute(params.churchId)
 
     const availableAccounts =
-      await this.availabilityAccountMasterRepository.fetchAvailableAccounts(
-        params
-      )
+      await this.availabilityAccountMasterRepository.many(periodFilter)
 
     this.logger.info(`Calculating the total assets`)
     const availabilitySymbolTotals = new Map<
@@ -42,33 +61,46 @@ export class IncomeStatement {
     >()
 
     for (const availableAccount of availableAccounts) {
-      const symbol =
-        availableAccount.toPrimitives().availabilityAccount?.symbol ?? "R$"
+      const symbol = requireFinancialCurrencySymbol(
+        availableAccount.toPrimitives().availabilityAccount.symbol
+      )
       const current = availabilitySymbolTotals.get(symbol) ?? {
         total: 0,
         income: 0,
         expenses: 0,
       }
 
-      current.total += availableAccount.getBalance()
-      current.income += availableAccount.getIncome()
-      current.expenses += availableAccount.getExpenses()
+      current.total = financialTotal(
+        current.total + availableAccount.getBalance()
+      )
+      current.income = financialTotal(
+        current.income + financialTotal(availableAccount.getIncome())
+      )
+      current.expenses = financialTotal(
+        current.expenses + financialTotal(availableAccount.getExpenses())
+      )
       availabilitySymbolTotals.set(symbol, current)
     }
 
-    const costCenters =
-      await this.costCenterMasterRepository.fetchCostCenters(params)
+    const costCenters = await this.costCenterMasterRepository.many(periodFilter)
 
     this.logger.info(`Calculating the total liabilities`)
     const costCenterSymbolTotals = new Map<string, number>()
     for (const costCenter of costCenters) {
-      const symbol = costCenter.toPrimitives().symbol ?? "R$"
+      const symbol = requireFinancialCurrencySymbol(
+        costCenter.toPrimitives().symbol
+      )
       const current = costCenterSymbolTotals.get(symbol) ?? 0
-      costCenterSymbolTotals.set(symbol, current + costCenter.getTotal())
+      costCenterSymbolTotals.set(
+        symbol,
+        financialTotal(current + financialTotal(costCenter.getTotal()))
+      )
     }
 
     const statementByCategory =
-      await this.financialRecordRepository.fetchStatementCategories(params)
+      await this.financialRecordRepository.fetchStatementCategories(
+        periodFilter
+      )
 
     const orderedCategories: StatementCategory[] = [
       StatementCategory.REVENUE,
@@ -92,11 +124,11 @@ export class IncomeStatement {
     >()
 
     for (const summary of statementByCategory) {
-      const summaryIncome = (summary.income ?? 0) - (summary.reversal ?? 0)
-      const summaryExpenses = summary.expenses ?? 0
-      const summaryReversal = summary.reversal ?? 0
+      const summaryReversal = financialTotal(summary.reversal)
+      const summaryIncome = financialTotal(summary.income) - summaryReversal
+      const summaryExpenses = financialTotal(summary.expenses)
 
-      const symbol = summary.symbol ?? "R$"
+      const symbol = requireFinancialCurrencySymbol(summary.symbol)
       const symbolBreakdown = symbolCategoryBreakdowns.get(symbol) ?? new Map()
       const symbolCategory = symbolBreakdown.get(summary.category) ?? {
         category: summary.category,
@@ -106,10 +138,18 @@ export class IncomeStatement {
         reversal: 0,
       }
 
-      symbolCategory.income += summaryIncome
-      symbolCategory.expenses += summaryExpenses
-      symbolCategory.reversal += summaryReversal
-      symbolCategory.net = symbolCategory.income - symbolCategory.expenses
+      symbolCategory.income = financialTotal(
+        symbolCategory.income + summaryIncome
+      )
+      symbolCategory.expenses = financialTotal(
+        symbolCategory.expenses + summaryExpenses
+      )
+      symbolCategory.reversal = financialTotal(
+        symbolCategory.reversal + summaryReversal
+      )
+      symbolCategory.net = financialTotal(
+        symbolCategory.income - symbolCategory.expenses
+      )
       symbolBreakdown.set(summary.category, symbolCategory)
       symbolCategoryBreakdowns.set(symbol, symbolBreakdown)
 
@@ -119,9 +159,13 @@ export class IncomeStatement {
         reversal: 0,
       }
 
-      symbolTotals.income += summaryIncome
-      symbolTotals.expenses += summaryExpenses
-      symbolTotals.reversal += summaryReversal
+      symbolTotals.income = financialTotal(symbolTotals.income + summaryIncome)
+      symbolTotals.expenses = financialTotal(
+        symbolTotals.expenses + summaryExpenses
+      )
+      symbolTotals.reversal = financialTotal(
+        symbolTotals.reversal + summaryReversal
+      )
       symbolTotalsMap.set(symbol, symbolTotals)
     }
 
@@ -162,7 +206,7 @@ export class IncomeStatement {
     ).map(([symbol, totals]) => {
       const income = totals.income
       const expenses = totals.expenses
-      const net = income - expenses
+      const net = financialTotal(income - expenses)
 
       return {
         symbol,
@@ -214,4 +258,11 @@ export class IncomeStatement {
       },
     }
   }
+}
+
+function financialTotal(value: number): number {
+  if (!Number.isFinite(value)) {
+    throw new GenericException("Invalid financial amount in income statement")
+  }
+  return value
 }

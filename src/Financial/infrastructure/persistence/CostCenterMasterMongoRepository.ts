@@ -291,42 +291,6 @@ export class CostCenterMasterMongoRepository
     })
   }
 
-  async fetchCostCenters(filter: {
-    churchId: string
-    year: number
-    month?: number
-  }): Promise<CostCenterMaster[]> {
-    this.logger.info(`Fetch costs center params: ${JSON.stringify(filter)}`)
-
-    const { churchId, year, month } = filter
-
-    const collection = await this.collection()
-
-    const mustConditions = [
-      { text: { query: churchId, path: "churchId" } },
-      { equals: { value: Number(year), path: "year" } },
-    ]
-
-    if (month !== undefined) {
-      mustConditions.push({ equals: { value: Number(month), path: "month" } })
-    }
-
-    const result = await collection
-      .aggregate([
-        {
-          $search: {
-            index: "costCentersMasterIndex",
-            compound: {
-              must: mustConditions,
-            },
-          },
-        },
-      ])
-      .toArray()
-
-    return result.map((r) => CostCenterMaster.fromPrimitives(r))
-  }
-
   protected async ensureIndexes(collection: Collection): Promise<void> {
     await collection.createIndex(
       { churchId: 1, costCenterMasterId: 1 },
@@ -336,24 +300,9 @@ export class CostCenterMasterMongoRepository
         partialFilterExpression: { costCenterMasterId: { $exists: true } },
       }
     )
-    await collection.createSearchIndex({
-      name: "costCentersMasterIndex",
-      definition: {
-        mappings: {
-          dynamic: false,
-          fields: {
-            churchId: {
-              type: "string",
-            },
-            month: {
-              type: "number",
-            },
-            year: {
-              type: "number",
-            },
-          },
-        },
-      },
-    })
+    await collection.createIndex(
+      { churchId: 1, year: 1, month: 1 },
+      { name: "idx_church_year_month" }
+    )
   }
 }

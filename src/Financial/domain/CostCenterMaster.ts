@@ -1,3 +1,4 @@
+import { requireFinancialCurrencySymbol } from "./FinancialCurrencySymbol"
 import { CostCenter } from "@/FinanceConfig/domain"
 import { DateBR } from "@/Shared/helpers"
 import MasterBalanceIdentifier from "../applications/helpers/MasterBalanceIdentifier"
@@ -56,7 +57,7 @@ export class CostCenterMaster extends AggregateRoot {
     costCenterMaster.costCenter = plainData.costCenter
     costCenterMaster.churchId = plainData.churchId
     costCenterMaster.lastMove = plainData.lastMove
-    costCenterMaster.symbol = plainData.symbol ?? "R$"
+    costCenterMaster.symbol = requireFinancialCurrencySymbol(plainData.symbol)
 
     return costCenterMaster
   }
