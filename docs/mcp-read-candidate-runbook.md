@@ -155,11 +155,13 @@ partir de dicho texto. El cap 64 KiB devuelve error sin ningún dato parcial.
   antes de promover lecturas como cifras verificadas. No reconstruir ni
   cambiar esas cifras automáticamente.
 - Release operacional acordado: backend main activa automáticamente
-  deploy/migrate; rama de integración no despliega. La migración
-  irreversible de lastUpdate/lastMove requiere backup, validación previa,
-  ausencia de escritores legacy, despliegue conjunto con consumidor web
-  canónico y plan de recuperación. No mergear main ni abrir PR frontend
-  que dispara preview con credenciales productivas sin coordinación.
+  deploy/migrate; rama de integración no despliega. La migración aditiva
+  de lastUpdate conserva lastMove histórico; exige validación previa,
+  ausencia de escritores legacy, despliegue conjunto
+  con consumidor web canónico y un plan de rollback de código (sin down
+  ni reversión automática de datos). Se recomienda un snapshot restaurable
+  y se debe documentar su disponibilidad antes de liberar. No mergear main ni abrir PR frontend que dispara
+  preview con credenciales productivas sin coordinación.
   No se prepara ni ejecuta esa liberación aquí.
 
 Este candidato es lectura de seis operaciones; no está disponible en

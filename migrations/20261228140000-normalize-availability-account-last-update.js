@@ -28,8 +28,13 @@ const valid = {
 
 const needsMigration = {
   $or: [
-    { $ne: [{ $type: "$lastMove" }, "missing"] },
     { $eq: [{ $type: "$lastUpdate" }, "missing"] },
+    {
+      $and: [
+        { $eq: [{ $type: "$lastUpdate" }, "null"] },
+        { $eq: [{ $type: "$lastMove" }, "date"] },
+      ],
+    },
   ],
 }
 
@@ -67,7 +72,6 @@ module.exports = {
             },
           },
         },
-        { $unset: "lastMove" },
       ],
       { writeConcern: { w: "majority", journal: true, wtimeoutMS: 5000 } }
     )
@@ -83,8 +87,9 @@ module.exports = {
   },
 
   async down() {
-    // Conflicting legacy timestamps were intentionally discarded in favor
-    // of the authoritative field. Do not invent a rollback chronology.
+    // The backfill preserves legacy history, but cannot distinguish copied
+    // values from later canonical writes or originally missing from null.
+    // A code rollback must not undo a committed financial movement.
     throw new Error(
       "Availability account timestamp migration is irreversible; restore a verified backup if required"
     )
