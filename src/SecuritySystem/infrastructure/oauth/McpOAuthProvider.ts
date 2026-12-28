@@ -9,6 +9,7 @@ import type {
 } from "../../applications/mcp/AuthenticateMcpUser"
 import type { FindChurchById } from "@/Church/applications/church/FindChurchById"
 import { ChurchStatus } from "@/Church/domain/enums/ChurchStatus.enum"
+import type { ListMcpConnections } from "../../applications/mcp/ListMcpConnections"
 import type { ResolveMcpIdentity } from "../../applications/mcp/ResolveMcpIdentity"
 import { McpOAuthStorage } from "./McpOAuthStorage"
 import type { McpMongoTopology } from "../persistence/McpMongoPolicy"
@@ -53,6 +54,7 @@ type Dependencies = {
   identity: ResolveMcpIdentity
   lifecycle: McpAuthorizationLifecycle
   findChurch: FindChurchById
+  listConnections: ListMcpConnections
 }
 
 export type McpInteractionPreview =
@@ -64,15 +66,34 @@ export type McpInteractionPreview =
       scopes: string[]
     }
 
+export type McpConnectionsPreview =
+  | { kind: "login" }
+  | {
+      kind: "connections"
+      identityActive: boolean
+      connections: {
+        grantId: string
+        clientName: string | null
+        available: boolean
+        grantedAt: string
+        currentChurch: boolean
+        scopes: string[]
+      }[]
+      nextCursor: string | null
+    }
+
+function validDisplayName(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    !!value &&
+    value.trim() === value &&
+    value.length <= 150
+  )
+}
+
 function displayName(value: unknown): string {
   // Bound the display contract; no coercion or truncation.
-  if (
-    typeof value !== "string" ||
-    !value ||
-    value.trim() !== value ||
-    value.length > 150
-  )
-    throw oauthError("invalid_request")
+  if (!validDisplayName(value)) throw oauthError("invalid_request")
   return value
 }
 
@@ -177,6 +198,7 @@ export class McpOAuthProvider {
   #lifecycle: McpAuthorizationLifecycle
   #tokenFlow: AsyncLocalStorage<McpTokenFlow>
   #findChurch: FindChurchById
+  #listConnections: ListMcpConnections
 
   private constructor(
     auth: ReturnType<typeof createProvider>,
@@ -184,7 +206,8 @@ export class McpOAuthProvider {
     config: McpOAuthConfig,
     lifecycle: McpAuthorizationLifecycle,
     tokenFlow: AsyncLocalStorage<McpTokenFlow>,
-    findChurch: FindChurchById
+    findChurch: FindChurchById,
+    listConnections: ListMcpConnections
   ) {
     this.#auth = auth
     this.#storage = storage
@@ -192,6 +215,7 @@ export class McpOAuthProvider {
     this.#lifecycle = lifecycle
     this.#tokenFlow = tokenFlow
     this.#findChurch = findChurch
+    this.#listConnections = listConnections
   }
 
   static async open(
@@ -236,7 +260,8 @@ export class McpOAuthProvider {
         config,
         dependencies.lifecycle,
         tokenFlow,
-        dependencies.findChurch
+        dependencies.findChurch,
+        dependencies.listConnections
       )
     } catch {
       await storage.close()
@@ -498,6 +523,81 @@ export class McpOAuthProvider {
       clientName,
       churchName: displayName(church.getName()),
       scopes: signed.request.scopes,
+    }
+  }
+
+  /** Standalone management preview; the signed session is read-only. */
+  async connections(
+    headers: Headers,
+    after: string | null
+  ): Promise<McpConnectionsPreview> {
+    let session
+    try {
+      session = await this.#auth.api.gloriaPreviewSession({ headers })
+    } catch (error) {
+      if (error instanceof APIError && error.statusCode === 401)
+        return { kind: "login" }
+      throw error
+    }
+    if (!session) return { kind: "login" }
+    const page = await this.#listConnections.execute(session.userId, after)
+    const clientIds = [...new Set(page.grants.map((grant) => grant.clientId))]
+    const context = await this.#auth.$context
+    const rows = clientIds.length
+      ? await context.adapter.findMany<{
+          clientId: string
+          name?: string
+          disabled?: boolean
+          referenceId?: string
+          metadata?: unknown
+        }>({
+          model: "oauthClient",
+          where: [{ field: "clientId", operator: "in", value: clientIds }],
+          select: ["clientId", "name", "disabled", "referenceId", "metadata"],
+          limit: clientIds.length + 1,
+        })
+      : []
+    const apps = new Map<string, { name: string | null; available: boolean }>()
+    for (const row of rows) {
+      if (!clientIds.includes(row.clientId) || apps.has(row.clientId))
+        throw new Error("Invalid persisted OAuth clients")
+      let metadata = row.metadata
+      if (typeof metadata === "string") {
+        try {
+          metadata = JSON.parse(metadata)
+        } catch {
+          metadata = null
+        }
+      }
+      const host =
+        row.referenceId === "gloria-mcp" &&
+        typeof metadata === "object" &&
+        metadata !== null &&
+        "gloria_client_kind" in metadata &&
+        metadata.gloria_client_kind === "host"
+      const name = host && validDisplayName(row.name) ? row.name : null
+      apps.set(row.clientId, {
+        name,
+        available: name !== null && row.disabled === false,
+      })
+    }
+    return {
+      kind: "connections",
+      identityActive: page.identityActive,
+      nextCursor: page.nextCursor,
+      connections: page.grants.map(
+        ({ grantId, clientId, grantedAt, currentChurch, scopes }) => {
+          const app = apps.get(clientId)
+          return {
+            grantId,
+            grantedAt,
+            currentChurch,
+            scopes,
+            clientName: app?.name ?? null,
+            available: app?.available ?? false,
+          }
+        }
+      ),
     }
   }
 

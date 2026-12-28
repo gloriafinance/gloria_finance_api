@@ -257,6 +257,7 @@ async function fixture() {
           clientId: verifier.clientId,
           clientSecret: verifier.clientSecret,
         },
+        connectionsPage: origin + "/connections",
         browserOrigins: [],
       }
       boundary = await McpHttpBoundary.open(

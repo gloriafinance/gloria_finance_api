@@ -20,6 +20,7 @@ import { PasswordAdapter } from "@/SecuritySystem/infrastructure/adapters/Passwo
 import { ResolveMcpIdentity } from "@/SecuritySystem/applications/mcp/ResolveMcpIdentity"
 import { AuthenticateMcpUser } from "@/SecuritySystem/applications/mcp/AuthenticateMcpUser"
 import { McpOAuthProvider } from "@/SecuritySystem/infrastructure/oauth/McpOAuthProvider"
+import { ListMcpConnections } from "@/SecuritySystem/applications/mcp/ListMcpConnections"
 import { McpAuthorizationLifecycle } from "@/SecuritySystem/applications/mcp/McpAuthorizationLifecycle"
 import { McpAuthorizationAttemptMongoRepository } from "@/SecuritySystem/infrastructure/persistence/McpAuthorizationAttemptMongoRepository"
 import { McpGrantMongoRepository } from "@/SecuritySystem/infrastructure/persistence/McpGrantMongoRepository"
@@ -85,6 +86,7 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
     identity: ResolveMcpIdentity
     lifecycle: McpAuthorizationLifecycle
     findChurch: FindChurchById
+    listConnections: ListMcpConnections
   }
   const previousUri = process.env.MONGO_URI
 
@@ -142,6 +144,10 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
     dependencies = {
       identity,
       findChurch: new FindChurchById(churches),
+      listConnections: new ListMcpConnections(
+        McpGrantMongoRepository.getInstance(),
+        identity
+      ),
       lifecycle: new McpAuthorizationLifecycle(
         McpAuthorizationAttemptMongoRepository.getInstance(),
         McpGrantMongoRepository.getInstance(),

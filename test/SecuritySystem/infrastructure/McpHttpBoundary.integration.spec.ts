@@ -290,6 +290,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         clientId: verifier.clientId,
         clientSecret: verifier.clientSecret,
       },
+      connectionsPage: publicOrigin + "/connections",
       browserOrigins: [browserOrigin],
     }
     const tools =

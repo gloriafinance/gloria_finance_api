@@ -10,6 +10,9 @@ export type McpEndpoint =
   | "consent"
   | "login-page"
   | "consent-page"
+  | "connections-page"
+  | "connections-login"
+  | "connections-disconnect"
   | "token"
   | "metadata"
   | "blocked"
@@ -20,6 +23,9 @@ const LIMITS: Record<McpEndpoint, number> = {
   consent: 20,
   "login-page": 30,
   "consent-page": 30,
+  "connections-page": 30,
+  "connections-login": 10,
+  "connections-disconnect": 20,
   token: 30,
   metadata: 60,
   blocked: 20,
@@ -34,6 +40,8 @@ export class McpRateLimit {
     kind: "global" | "peer" | "grant",
     key = ""
   ): boolean {
+    // Both password entry paths share the same credential attempt budget.
+    if (endpoint === "connections-login") endpoint = "login"
     const now = Date.now()
     const id = `${endpoint}:${kind}:${key}`
     let bucket = this.#buckets.get(id)

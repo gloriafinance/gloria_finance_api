@@ -79,6 +79,7 @@ describe("Gloria read catalogue composition", () => {
         clientId: "synthetic-verifier",
         clientSecret: "synthetic-unused",
       },
+      connectionsPage: "https://gloria.example.test/connections",
       browserOrigins: [],
     }
     try {
