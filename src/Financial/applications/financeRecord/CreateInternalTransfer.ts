@@ -157,6 +157,7 @@ export class CreateInternalTransfer {
 
       await this.applyFinancialRecordEffects.applyAccountMovement(
         {
+          churchId: params.churchId,
           account: sourceAccount,
           amount,
           operationType: TypeOperationMoney.MONEY_OUT,
@@ -169,6 +170,7 @@ export class CreateInternalTransfer {
 
       await this.applyFinancialRecordEffects.applyAccountMovement(
         {
+          churchId: params.churchId,
           account: destinationAccount,
           amount,
           operationType: TypeOperationMoney.MONEY_IN,

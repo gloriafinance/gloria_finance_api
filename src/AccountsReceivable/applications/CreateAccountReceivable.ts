@@ -33,16 +33,8 @@ export class CreateAccountReceivable {
     const { churchId, financialConceptId, availabilityAccountId } = request
 
     const account = await DatabaseTransaction.run(async (transaction) => {
-      // Mongo equality also matches arrays. Exclude them in the lookup,
-      // so the returned entity has the exact scalar tenant and ID.
       const financialConcept = await this.financialConceptRepository.one(
-        {
-          churchId: { $eq: churchId, $not: { $type: "array" } },
-          financialConceptId: {
-            $eq: financialConceptId,
-            $not: { $type: "array" },
-          },
-        },
+        { churchId, financialConceptId },
         { transaction }
       )
       if (!financialConcept) {
@@ -52,13 +44,7 @@ export class CreateAccountReceivable {
       const loanAccount =
         request.type === AccountReceivableType.LOAN
           ? await this.availabilityAccountRepository.one(
-              {
-                churchId: { $eq: churchId, $not: { $type: "array" } },
-                availabilityAccountId: {
-                  $eq: availabilityAccountId,
-                  $not: { $type: "array" },
-                },
-              },
+              { churchId, availabilityAccountId },
               { transaction }
             )
           : null

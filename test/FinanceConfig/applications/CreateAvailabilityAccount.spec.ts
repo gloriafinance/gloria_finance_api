@@ -1,3 +1,4 @@
+import { Bank, type IBankRepository } from "@/Banking/domain"
 import { CreateAvailabilityAccount } from "@/FinanceConfig/applications/availabilityAccount/CreateAvailabilityAccount"
 import {
   AccountType,
@@ -7,15 +8,26 @@ import {
 describe("CreateAvailabilityAccount", () => {
   it("persists the supplied initial balance", async () => {
     const upsert = jest.fn().mockResolvedValue(undefined)
-    const repository = { upsert } as unknown as IAvailabilityAccountRepository
+    const repository = {
+      upsert,
+      one: jest.fn().mockResolvedValue(null),
+    } as unknown as IAvailabilityAccountRepository
+    const bank = Bank.fromPrimitives({
+      bankId: "bank-1",
+      churchId: "church-1",
+      name: "Conta Asaas",
+    })
+    const banks = {
+      one: jest.fn().mockResolvedValue(bank),
+    } as unknown as IBankRepository
 
-    await new CreateAvailabilityAccount(repository).execute({
+    await new CreateAvailabilityAccount(repository, banks).execute({
       churchId: "church-1",
       accountName: "Conta Asaas",
       active: true,
       accountType: AccountType.BANK,
       symbol: "R$",
-      source: {},
+      source: "bank-1",
       balance: 0.41,
     })
 

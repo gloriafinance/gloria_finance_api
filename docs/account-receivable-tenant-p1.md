@@ -3,7 +3,8 @@
 Isolated main candidate, initially reproduced on
 `f7a71ce54adbe991703dd87fe8bc955e9ab31f7a`, rebased without source changes
 on published main `324154a91a18732a9cb14407b30ab21972e46a7d`, and updated
-against `84cfc858e1d43d865345af20507dc9c3c3e78d84` (2.24.2).
+against `84cfc858e1d43d865345af20507dc9c3c3e78d84` (2.24.2),
+then published-main base `ba9bea22996498d9b5a7efef68feedf33a3720d0`.
 Do not merge or deploy without an explicit release decision. No MCP,
 #208, migration, dependency or workflow changes; #207 is already in base.
 
@@ -40,11 +41,10 @@ main source. No real data, accounts or banks were accessed.
 The existing `CreateAccountReceivable` use case is the sole creation
 caller from the HTTP controller. It now resolves concept for **all**
 types and account for LOAN by standard `one({churchId, ID}, {transaction})`
-with scalar ID and owner predicates in the same query: equality on
-strings in MongoDB also matches array elements, so array values are
-excluded. The lookup contract returns the matching entity or not-found;
-no duplicate ownership checks after hydration. Identifier input is
-validated once in the HTTP validator; the controller trusts auth and
+using the typed catalog contract. The lookup returns the matching
+entity or not-found; no duplicate ownership checks after hydration. Input
+IDs are validated once with the existing required|string rule; unmatched
+IDs (including padding) are not found. The controller trusts auth and
 FindChurchById, passes the authenticated tenant and does not copy the
 Church aggregate into the request.
 No new finder. The controller passes explicit data, not the raw body
@@ -72,10 +72,9 @@ committed and HTTP remains 201. No transactional outbox/delivery guarantee,
 no automatic create retry, no claim of idempotency on an unknown response.
 Reconcile the ledger before retrying a request whose result is uncertain.
 
-An existing corrupted **own** BANK account pointing to a foreign bank
-is the separate catalog/common-effect defect addressed in DEV06.2
-integration and the pending BANK origin ticket. This hotfix is isolated
-to the LOAN/AR tenant source and does not include those broader changes.
+BANK source and common movement ownership are already corrected in the
+new published main by #210. This hotfix remains isolated to LOAN/AR
+source and atomic creation; no data repair or broader accounting changes.
 
 ## Web contract and tests
 
@@ -102,8 +101,8 @@ bun test --config=test/fixtures/bunfig.loan-http.toml test/AccountsReceivable/in
 
 The config loads only the app-directory stub (no production bootstrap),
 not the general test preload that mocks authorization. The fixture checks:
-real permission, both foreign/mixed combinations, exact missing/malformed
-and stored ambiguous IDs, all other concept types, valid JSON and actual
+real permission, both foreign/mixed combinations, missing/malformed/padded
+input IDs, all other concept types, valid JSON and actual
 multipart, actor/tenant from auth, exact balance/master/movement and AR,
 postcommit notification, and a synthetic failure after bank movement
 was written inside the real transaction (in-transaction assertions
@@ -111,18 +110,13 @@ observe all staged effects, then rollback all; no payment notification).
 The notification adapter failure case verifies one confirmed loan, never
 a second create and no claim of delivery.
 
-## Revalidation on main 2.24.2
+## Revalidation on published main after #210
 
-The unchanged manual-record HTTP fixture from main 84cfc858 fails the
-same test on both the base and this candidate: `rejects inactive, corrupt
-or foreign catalog accounts and concepts before upload`, at line 441
-(expected 400, received 201 in the active-field loop). This is an
-existing main result following the independently changed controller;
-the LOAN hotfix does not touch the manual controller, middleware or
-fixture. Both executions: 9 pass, 1 fail, 88 assertions. Core finance
-transaction suite: 49 pass / 248 assertions on each exact tree.
-LOAN HTTP: 9 pass / 65 assertions, including scalar stored tenant and
-catalog IDs, numeric installment totals and all prior effects.
+The candidate uses the standard exact typed lookup and the existing
+validator string contract. Tests cover malformed input, not artificially
+corrupted catalog documents. Previously failing manual-record fixture
+was corrected in the new main via #210 and is rechecked without changes
+in this PR.
 
 ## Release gate
 

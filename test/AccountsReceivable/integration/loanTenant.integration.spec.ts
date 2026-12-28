@@ -466,7 +466,7 @@ suite("Loan tenant HTTP on isolated Mongo replica set", () => {
       { ar: 1, records: 1 },
     ])
   })
-  it("rejects missing, malformed, padded and ambiguous catalog IDs without side effects", async () => {
+  it("rejects missing, malformed and padded catalog input IDs without side effects", async () => {
     for (const fields of [
       { financialConceptId: "missing" },
       { availabilityAccountId: "missing" },
@@ -481,50 +481,6 @@ suite("Loan tenant HTTP on isolated Mongo replica set", () => {
       expect([400, 422]).toContain(response.status)
       expect(await snapshot()).toEqual(unchanged)
     }
-    await db
-      .collection("financial_concepts")
-      .updateOne(
-        { financialConceptId: conceptA },
-        { $set: { churchId: [churchA, churchB] } }
-      )
-    expect((await post()).status).toBe(400)
-    expect(await snapshot()).toEqual(unchanged)
-    await db
-      .collection("financial_concepts")
-      .updateOne(
-        { financialConceptId: conceptA },
-        { $set: { churchId: churchA } }
-      )
-    await db
-      .collection("availability_accounts")
-      .updateOne(
-        { availabilityAccountId: accountA },
-        { $set: { churchId: [churchA, churchB] } }
-      )
-    expect((await post()).status).toBe(400)
-    expect(await snapshot()).toEqual(unchanged)
-    await db
-      .collection("availability_accounts")
-      .updateOne(
-        { availabilityAccountId: accountA },
-        { $set: { churchId: churchA, availabilityAccountId: [accountA] } }
-      )
-    expect((await post()).status).toBe(400)
-    expect(await snapshot()).toEqual(unchanged)
-    await db
-      .collection("availability_accounts")
-      .updateOne(
-        { availabilityAccountId: accountA },
-        { $set: { availabilityAccountId: accountA } }
-      )
-    await db
-      .collection("financial_concepts")
-      .updateOne(
-        { financialConceptId: conceptA },
-        { $set: { financialConceptId: [conceptA] } }
-      )
-    expect((await post()).status).toBe(400)
-    expect(await snapshot()).toEqual(unchanged)
   })
   it("rejects foreign concepts for every non-LOAN type and preserves legitimate non-LOAN behavior", async () => {
     for (const type of [

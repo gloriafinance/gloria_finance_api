@@ -1,6 +1,5 @@
 import { HttpStatus } from "@/Shared/domain"
 import domainResponse from "@/Shared/helpers/domainResponse"
-import { FinBankByBankId } from "@/Banking/applications"
 import { BankMongoRepository } from "@/Banking/infrastructure/persistence"
 import type { AvailabilityAccountRequest } from "@/FinanceConfig/domain"
 import type { UpdateAvailabilityAccountRequest } from "@/FinanceConfig/domain"
@@ -57,11 +56,7 @@ export class AvailabilityAccountController {
         return
       }
 
-      if (
-        (request.accountType === AccountType.BANK ||
-          request.accountType === AccountType.WALLET) &&
-        request.source == ""
-      ) {
+      if (request.accountType === AccountType.WALLET && request.source == "") {
         res.status(HttpStatus.BAD_REQUEST).send({
           source: {
             message: "The source field is mandatory.",
@@ -71,18 +66,13 @@ export class AvailabilityAccountController {
         return
       }
 
-      if (request.accountType === AccountType.BANK && request.source != "") {
-        request.source = await new FinBankByBankId(
-          BankMongoRepository.getInstance()
-        ).execute(request.source)
-      }
-
       if (request.accountType === AccountType.WALLET && request.source != "") {
         //TODO implement search wallet
       }
 
       await new CreateAvailabilityAccount(
-        AvailabilityAccountMongoRepository.getInstance()
+        AvailabilityAccountMongoRepository.getInstance(),
+        BankMongoRepository.getInstance()
       ).execute({
         churchId: req.auth.churchId,
         accountName: request.accountName,

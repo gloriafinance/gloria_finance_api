@@ -6,7 +6,7 @@ export default async (req, res, next) => {
   const payload = req.body
   const logger = Logger("AvailabilityAccountValidator")
 
-  logger.info(`Validando  ${JSON.stringify(payload)}`)
+  logger.info("Validating availability account")
 
   const rule = {
     accountType: "required|in:BANK,CASH,WALLET,INVESTMENT",

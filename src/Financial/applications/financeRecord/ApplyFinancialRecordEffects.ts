@@ -25,6 +25,7 @@ import {
 } from "../helpers/FinancialAccountingPeriod"
 
 type AccountMovementInput = {
+  churchId: string
   account: AvailabilityAccount
   amount: number
   operationType: TypeOperationMoney
@@ -89,7 +90,7 @@ export class ApplyFinancialRecordEffects {
     }
 
     const bankId = input.account.getSource()?.bankId
-    if (!bankId) {
+    if (typeof bankId !== "string" || !bankId) {
       throw new GenericException(
         `Availability account ${input.account.getAvailabilityAccountId()} has no bank source`
       )
@@ -103,6 +104,7 @@ export class ApplyFinancialRecordEffects {
             ? TypeBankingOperation.WITHDRAWAL
             : TypeBankingOperation.DEPOSIT,
         concept: input.concept,
+        churchId: input.churchId,
         bankId,
         createdAt: input.occurredAt,
       },
@@ -133,6 +135,7 @@ export class ApplyFinancialRecordEffects {
     if (availabilityAccount) {
       await this.applyAccountMovement(
         {
+          churchId: financialRecord.getChurchId(),
           account: availabilityAccount,
           amount,
           operationType,
@@ -180,6 +183,7 @@ export class ApplyFinancialRecordEffects {
 
     await this.applyAccountMovement(
       {
+        churchId: financialRecord.getChurchId(),
         account: availabilityAccount,
         amount,
         operationType,
