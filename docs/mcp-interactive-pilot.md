@@ -115,3 +115,19 @@ El piloto es opt-in y no cambia bootstrap ni workflows. La constante
 APP_DIR se comparte desde un módulo del mismo directorio que app.ts,
 evitando ejecutar bootstrap transitivamente al importar adaptadores de
 plantillas; los paths de correo y PDF conservan su origen.
+
+## Validación del mismo runner
+
+Ejecutado en Linux cloud con los binarios indicados (Chromium Headless
+Shell 153.0.8010.36; CA sintética en NSS aislado, sin desactivar verificación).
+El harness externo controló la terminal del **mismo runner** y un navegador
+real; no hubo mocks, preload de Bun test, provider/modelo ni solicitudes
+al trap. Login OAuth nativo/PKCE, ocho scopes solicitados explícitamente,
+inventario de las nueve tools, seis lecturas, catálogo, prepare/status
+PENDING, confirmación real y recibo CONFIRMED, segunda preparación y
+cancelación sin recibo. Después: saldo R$ 25,50 y exactamente un registro
+financiero. `quit` exit 0, CA y dbpath temporales eliminados. Cambiar el
+listado de permisos exige volver a conectar; `list` muestra el inventario
+observado al inicio de la sesión, cada llamada sigue autorizándose
+en el servidor. No se probó físicamente macOS; los pasos de confianza
+de certificado son explícitos para que el operador los ejecute y retire.
