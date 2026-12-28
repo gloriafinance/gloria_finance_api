@@ -13,6 +13,7 @@ import type {
 } from "../../applications/mcp/AuthenticateMcpUser"
 import type { ResolveMcpIdentity } from "../../applications/mcp/ResolveMcpIdentity"
 import { McpOAuthStorage } from "./McpOAuthStorage"
+import type { McpMongoTopology } from "../persistence/McpMongoPolicy"
 import {
   mcpOAuthConfigSchema,
   mcpClientRegistrationSchema,
@@ -173,12 +174,16 @@ export class McpOAuthProvider {
 
   static async open(
     input: McpOAuthConfig,
-    dependencies: Dependencies
+    dependencies: Dependencies,
+    expectedTopology: McpMongoTopology
   ): Promise<McpOAuthProvider> {
     const parsed = mcpOAuthConfigSchema.safeParse(input)
     if (!parsed.success) throw new Error("Invalid MCP OAuth configuration")
     const config = parsed.data
-    const storage = await McpOAuthStorage.open(config.mongoUri)
+    const storage = await McpOAuthStorage.open(
+      config.mongoUri,
+      expectedTopology
+    )
     try {
       const tokenFlow = new AsyncLocalStorage<McpTokenFlow>()
       const auth = createProvider(config, dependencies, storage, tokenFlow)

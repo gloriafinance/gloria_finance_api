@@ -32,3 +32,5 @@ MONGO_TEST_URI='mongodb://127.0.0.1:27017/?replicaSet=rs0' bun test test/Securit
 ```
 
 Se ejecuta Mongo replica set local sintético, SDK Better Auth real, requests Web contra adapter interno, sin host real ni datos/credenciales Gloria. Incluye carreras reales, error de commit incierto simulado después del commit real mediante seam de repositorio y scheduling determinista in-flight durante refresh; no demuestra crash/failover multinodo real. Pruebas separadas por proceso para evitar estado global MongoClientFactory compartido.
+
+La verificación de cliente ERP efectivo y composición sin cache de 02.3A se describe en [composición de seguridad](mcp-security-composition.md).

@@ -1,5 +1,10 @@
 import { mongodbAdapter } from "@better-auth/mongo-adapter"
 import { MongoClient, type Db, type IndexSpecification } from "mongodb"
+import {
+  assertMcpMongoTopology,
+  readMcpMongoTopology,
+  type McpMongoTopology,
+} from "../persistence/McpMongoPolicy"
 // The package publishes an official CommonJS entry; its ESM wrapper in
 // v7.0.2 resolves undefined exports under Bun 1.5. Use the CJS entry only.
 const { ConnectionString } =
@@ -81,7 +86,10 @@ export class McpOAuthStorage {
     private readonly db: Db
   ) {}
 
-  static async open(mongoUri: string): Promise<McpOAuthStorage> {
+  static async open(
+    mongoUri: string,
+    expectedTopology: McpMongoTopology
+  ): Promise<McpOAuthStorage> {
     // A single owned client for the AS, not a new client per request.
     // Inherit no potentially weaker read/write concerns from the ERP URI.
     let client: MongoClient | undefined
@@ -101,6 +109,7 @@ export class McpOAuthStorage {
         writeConcern: { w: "majority", journal: true, wtimeoutMS: 5000 },
         serverSelectionTimeoutMS: 5000,
         connectTimeoutMS: 5000,
+        timeoutMS: 10000,
       })
       const base = client.db().databaseName
       if (
@@ -115,14 +124,14 @@ export class McpOAuthStorage {
       }
       await client.connect()
       const db = client.db(`${base}_mcp_oauth`)
-      const hello = await db.admin().command({ hello: 1 })
-      if (
-        typeof hello.setName !== "string" ||
-        hello.isWritablePrimary !== true ||
-        typeof hello.logicalSessionTimeoutMinutes !== "number"
-      ) {
+      try {
+        assertMcpMongoTopology(
+          await readMcpMongoTopology(client),
+          expectedTopology
+        )
+      } catch {
         throw new McpOAuthStorageError(
-          "MCP OAuth requires a writable MongoDB replica set"
+          "MCP OAuth and ERP MongoDB topology mismatch"
         )
       }
       await this.prepareIndexes(db)
