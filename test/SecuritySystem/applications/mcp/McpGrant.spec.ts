@@ -19,6 +19,11 @@ import { Permission } from "@/SecuritySystem/domain/Permission"
 import { UserAssignment } from "@/SecuritySystem/domain/UserAssignment"
 import type { IPermissionRepository } from "@/SecuritySystem/domain/interfaces/rbac"
 import type { ICacheService } from "@/Shared/domain"
+import {
+  MCP_READ_SCOPES,
+  MCP_READ_TOOL_POLICIES,
+} from "@/SecuritySystem/infrastructure/mcp/McpReadToolPolicy"
+import roles from "@/fixtures/rbacRoles.json"
 
 const binding = {
   userId: "user-1",
@@ -388,6 +393,93 @@ describe("MCP grant and trusted authorization", () => {
     await expect(
       f.authorize.execute(active, requirement)
     ).rejects.toMatchObject({ name: "MCP_INVALID_GRANT" })
+  })
+
+  it("requires consented granular scopes AND exact OR permissions, using one fresh lookup per catalog", async () => {
+    const f = fixture()
+    const grant = McpGrant.create(binding, [...MCP_READ_SCOPES])
+    await f.grants.provision(grant)
+    const active = await f.activate.execute({
+      ...grant.toPrimitives(),
+      consentedScopes: [...MCP_READ_SCOPES],
+    })
+    const policies = Object.values(MCP_READ_TOOL_POLICIES)
+    const expectedByRole: Record<string, string[]> = {
+      ADMIN: ["allowed", "allowed", "allowed", "allowed", "allowed", "allowed"],
+      PASTOR: [
+        "allowed",
+        "allowed",
+        "allowed",
+        "allowed",
+        "allowed",
+        "allowed",
+      ],
+      TREASURER: [
+        "allowed",
+        "allowed",
+        "allowed",
+        "allowed",
+        "permission",
+        "allowed",
+      ],
+      CONTADOR: [
+        "allowed",
+        "permission",
+        "allowed",
+        "allowed",
+        "permission",
+        "allowed",
+      ],
+      MEMBER: [
+        "permission",
+        "permission",
+        "permission",
+        "permission",
+        "allowed",
+        "permission",
+      ],
+    }
+    const reads = mock(f.grants.one.bind(f.grants))
+    f.grants.one = reads
+    for (const role of roles) {
+      f.rbac.resolveAuthorizationFresh.mockClear()
+      reads.mockClear()
+      f.rbac.resolveAuthorizationFresh.mockResolvedValueOnce({
+        permissions: role.permissions,
+        roles: [role.roleId],
+      })
+      expect(await f.authorize.catalog(active, policies)).toEqual(
+        expectedByRole[role.roleId]
+      )
+      expect(f.rbac.resolveAuthorizationFresh).toHaveBeenCalledTimes(1)
+      expect(reads).toHaveBeenCalledTimes(2)
+    }
+    const incomplete = {
+      ...active,
+      scopes: [MCP_READ_TOOL_POLICIES.churchContext.scope],
+    }
+    f.rbac.resolveAuthorizationFresh.mockResolvedValueOnce({
+      permissions: ["church:search", "schedule:read"],
+      roles: ["synthetic"],
+    })
+    expect(await f.authorize.catalog(incomplete, policies)).toEqual([
+      "allowed",
+      "scope",
+      "scope",
+      "scope",
+      "scope",
+      "scope",
+    ])
+    await expect(
+      f.authorize.execute(incomplete, MCP_READ_TOOL_POLICIES.agenda)
+    ).rejects.toMatchObject({ name: "MCP_SCOPE_NOT_GRANTED" })
+    f.rbac.resolveAuthorizationFresh.mockResolvedValueOnce({
+      permissions: ["schedule:*", "financial_configuration:*"],
+      roles: ["synthetic"],
+    })
+    await expect(
+      f.authorize.execute(active, MCP_READ_TOOL_POLICIES.agenda)
+    ).rejects.toMatchObject({ name: "MCP_PERMISSION_DENIED" })
   })
 
   it("fresh RBAC uses the real calculation despite previous REST cache, without replacing it", async () => {

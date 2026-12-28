@@ -26,6 +26,13 @@ import { z } from "zod"
 import { ChurchBankingWebhookBunAdapter } from "@/Webhook/infrastructure/http/ChurchBankingWebhookBun.adapter"
 import { Church } from "@/Church/domain/Church"
 import { ChurchStatus } from "@/Church/domain/enums/ChurchStatus.enum"
+import { FindChurchById } from "@/Church/applications/church/FindChurchById"
+import { ChurchMongoRepository } from "@/Church/infrastructure/persistence/ChurchMongoRepository"
+import { createChurchContextTool } from "@/SecuritySystem/infrastructure/mcp/ChurchContextTool"
+import {
+  MCP_READ_SCOPES,
+  MCP_READ_TOOL_POLICIES,
+} from "@/SecuritySystem/infrastructure/mcp/McpReadToolPolicy"
 import { User } from "@/SecuritySystem/domain/User"
 import { Permission } from "@/SecuritySystem/domain/Permission"
 import { UserAssignment } from "@/SecuritySystem/domain/UserAssignment"
@@ -60,7 +67,15 @@ const roleId = "role-synthetic-boundary",
   otherTool = "get_synthetic_other",
   secondTool = "get_synthetic_second",
   forbiddenTool = "get_synthetic_forbidden"
-const scopes = ["context:read", "other:read", "offline_access"]
+const scopes = [
+  "context:read",
+  "other:read",
+  ...MCP_READ_SCOPES,
+  "offline_access",
+]
+const contextTool = "get_church_context"
+const syntheticBalances = "get_synthetic_balance_policy"
+const syntheticAgenda = "get_synthetic_agenda_policy"
 const requirement = {
   scope: "context:read",
   permissionsAnyOf: ["synthetic:read"] as const,
@@ -74,7 +89,8 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     auth: Db,
     uri: string,
     hash: string,
-    config: McpHttpBoundaryConfig
+    config: McpHttpBoundaryConfig,
+    findChurch: FindChurchById
   let boundary: McpHttpBoundary | undefined,
     adapterServer: { close(): void } | undefined,
     local: URL,
@@ -288,11 +304,32 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         return { content: [{ type: "text", text: "must not execute" }] }
       },
     })
+    findChurch = new FindChurchById(ChurchMongoRepository.getInstance())
+    const actualContext = createChurchContextTool(findChurch)
+    // Only context is a real business tool. These two test-only callbacks
+    // exercise future policy disjunctions over real OAuth/RBAC.
+    const balancePolicy = McpToolRegistration.define({
+      name: syntheticBalances,
+      description: "Synthetic balance policy, no data",
+      inputSchema: z.strictObject({}),
+      requirement: MCP_READ_TOOL_POLICIES.balances,
+      execute: async () => ({ content: [{ type: "text", text: "synthetic" }] }),
+    })
+    const agendaPolicy = McpToolRegistration.define({
+      name: syntheticAgenda,
+      description: "Synthetic agenda policy, no data",
+      inputSchema: z.strictObject({}),
+      requirement: MCP_READ_TOOL_POLICIES.agenda,
+      execute: async () => ({ content: [{ type: "text", text: "synthetic" }] }),
+    })
     boundary = await McpHttpBoundary.open(config, [
       tool,
       other,
       second,
       forbidden,
+      actualContext,
+      balancePolicy,
+      agendaPolicy,
     ])
     const adapter = new ChurchBankingWebhookBunAdapter({
       beforeFetch: (request, server, next) =>
@@ -375,7 +412,9 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       body: JSON.stringify(body),
     })
   }
-  async function begin() {
+  async function begin(
+    requestedScopes: readonly string[] = ["context:read", "offline_access"]
+  ) {
     const codeVerifier = randomBytes(32).toString("base64url"),
       state = randomUUID()
     const start = new URL(issuer + "/oauth2/authorize")
@@ -384,7 +423,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       client_id: clientId,
       redirect_uri: redirectUri,
       resource,
-      scope: "context:read offline_access",
+      scope: requestedScopes.join(" "),
       code_challenge: createHash("sha256")
         .update(codeVerifier)
         .digest("base64url"),
@@ -397,9 +436,12 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     expect(login.href.startsWith(publicOrigin + "/login?")).toBe(true)
     return { login, codeVerifier, state }
   }
-  async function logged(flow: Awaited<ReturnType<typeof begin>>) {
+  async function logged(
+    flow: Awaited<ReturnType<typeof begin>>,
+    loginEmail = email
+  ) {
     const response = await json("/oauth/gloria/login", {
-      email,
+      email: loginEmail,
       password,
       oauth_query: flow.login.search.slice(1),
     })
@@ -426,9 +468,12 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       body: new URLSearchParams({ resource, client_id: clientId, ...fields }),
     })
   }
-  async function issue() {
-    const start = await begin(),
-      flow = await logged(start)
+  async function issue(
+    requestedScopes?: readonly string[],
+    loginEmail = email
+  ) {
+    const start = await begin(requestedScopes),
+      flow = await logged(start, loginEmail)
     const target = await redirect(
       await json(
         "/oauth/oauth2/consent",
@@ -486,6 +531,386 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       }),
     })
   }
+
+  async function storePermissions(codes: string[]) {
+    await erp.collection(Permission.collectionName()).insertMany(
+      codes.map((code) => {
+        const [module, action] = code.split(":")
+        return Permission.create({
+          permissionId: code,
+          module: module!,
+          action: action!,
+          description: "Synthetic exact permission",
+          isSystem: true,
+        }).toPrimitives()
+      })
+    )
+  }
+
+  async function connectForToken(token: string, version: string) {
+    const sdk = new Client(
+      { name: "synthetic-context", version: "1.0.0" },
+      {
+        supportedProtocolVersions: [version],
+        versionNegotiation: {
+          mode: version === modern ? { pin: version } : "legacy",
+        },
+      }
+    )
+    await sdk.connect(
+      new StreamableHTTPClientTransport(new URL(resource), {
+        fetch: edgeFetch,
+        authProvider: { token: async () => token },
+      })
+    )
+    return sdk
+  }
+
+  const contextScope = MCP_READ_TOOL_POLICIES.churchContext.scope
+  const contextPermission =
+    MCP_READ_TOOL_POLICIES.churchContext.permissionsAnyOf[0]
+  const churchData = {
+    name: "Synthetic Church A",
+    lang: "es-VE",
+    timezone: "America/Caracas",
+    country: "VE",
+    symbolFormatMoney: "not returned",
+    email: "church-private@example.invalid",
+    address: "synthetic private address",
+    registerNumber: "synthetic private registry",
+    ministerId: "synthetic minister id",
+    wabaId: "synthetic private provider",
+    accessTokenSecretId: "synthetic secret reference",
+    memberRegistration: {
+      token: "synthetic registration token",
+      createdAt: new Date(),
+    },
+  }
+
+  async function grantContextPermission() {
+    await storePermissions([contextPermission])
+    await RolePermissionMongoRepository.getInstance().replacePermissions(
+      churchId,
+      roleId,
+      [contextPermission]
+    )
+    await erp
+      .collection(Church.collectionName())
+      .updateOne({ churchId }, { $set: churchData })
+  }
+
+  for (const version of [legacy, modern]) {
+    it(`lists/calls the real church context on ${version}, isolates two tenants and denies revoked RBAC`, async () => {
+      await grantContextPermission()
+      const otherChurchId = "church-context-other",
+        otherUserId = "urn:user:context-other",
+        otherEmail = "context-other@example.invalid"
+      // Missing effective settings are intentionally the existing domain defaults;
+      // the response must not assert a country or currency.
+      await erp.collection(Church.collectionName()).insertOne({
+        churchId: otherChurchId,
+        name: "Synthetic Church B",
+        status: ChurchStatus.ACTIVE,
+        email: "other-private@example.invalid",
+        symbolFormatMoney: "synthetic private symbol",
+      })
+      await erp.collection(User.collectionName()).insertOne(
+        User.fromPrimitives({
+          userId: otherUserId,
+          email: otherEmail,
+          password: hash,
+          name: "Synthetic Other",
+          churchId: otherChurchId,
+          isActive: true,
+          isSuperUser: true,
+          createdAt: new Date(),
+          isTelegramBotConnected: false,
+        }).toPrimitives()
+      )
+      await erp
+        .collection(UserAssignment.collectionName())
+        .insertOne(
+          UserAssignment.create(otherChurchId, otherUserId, [
+            roleId,
+          ]).toPrimitives()
+        )
+      await RolePermissionMongoRepository.getInstance().replacePermissions(
+        otherChurchId,
+        roleId,
+        [contextPermission]
+      )
+      const tokens = await issue([contextScope, "offline_access"])
+      const sdk = await connectForToken(tokens.access_token, version)
+      const read = spyOn(findChurch, "execute")
+      try {
+        const list = await sdk.listTools()
+        expect(list.tools.map((tool) => tool.name)).toEqual([contextTool])
+        const tool = list.tools[0]!
+        expect(tool.annotations).toMatchObject({
+          readOnlyHint: true,
+          destructiveHint: false,
+        })
+        expect(tool.inputSchema).toMatchObject({
+          type: "object",
+          properties: {},
+          additionalProperties: false,
+        })
+        expect(tool.outputSchema).toMatchObject({
+          type: "object",
+          additionalProperties: false,
+          required: ["name", "effectiveLanguage", "effectiveTimezone"],
+        })
+        expect(
+          Object.keys(tool.outputSchema!.properties as object).sort()
+        ).toEqual(["effectiveLanguage", "effectiveTimezone", "name"])
+        const result = await sdk.callTool({ name: contextTool, arguments: {} })
+        const expected = {
+          name: churchData.name,
+          effectiveLanguage: churchData.lang,
+          effectiveTimezone: churchData.timezone,
+        }
+        expect(result.isError).not.toBe(true)
+        expect(result.structuredContent).toEqual(expected)
+        expect(result.content).toEqual([
+          { type: "text", text: JSON.stringify(expected) },
+        ])
+        expect(read).toHaveBeenCalledWith(churchId)
+        const serialized = JSON.stringify(result)
+        for (const sensitive of [
+          churchId,
+          userId,
+          clientId,
+          churchData.email,
+          churchData.address,
+          churchData.registerNumber,
+          churchData.ministerId,
+          churchData.wabaId,
+          churchData.accessTokenSecretId,
+          churchData.memberRegistration.token,
+          churchData.symbolFormatMoney,
+          "Synthetic Church B",
+          tokens.access_token,
+          tokens.refresh_token,
+        ])
+          expect(serialized).not.toContain(sensitive)
+        const before = read.mock.calls.length
+        for (const args of [
+          { churchId: otherChurchId },
+          { userId: otherUserId },
+          { name: "extra" },
+        ]) {
+          const invalid = await sdk.callTool({
+            name: contextTool,
+            arguments: args,
+          })
+          expect(invalid.isError).toBe(true)
+        }
+        expect(read).toHaveBeenCalledTimes(before)
+
+        const otherToken = await issue(
+          [contextScope, "offline_access"],
+          otherEmail
+        )
+        const otherSdk = await connectForToken(otherToken.access_token, version)
+        try {
+          const otherResult = await otherSdk.callTool({
+            name: contextTool,
+            arguments: {},
+          })
+          expect(otherResult.structuredContent).toEqual({
+            name: "Synthetic Church B",
+            effectiveLanguage: "pt-BR",
+            effectiveTimezone: "America/Sao_Paulo",
+          })
+          expect(read).toHaveBeenCalledWith(otherChurchId)
+          expect(JSON.stringify(otherResult)).not.toContain(churchData.name)
+        } finally {
+          await otherSdk.close()
+        }
+
+        const beforeInvalid = read.mock.calls.length
+        for (const [field, value] of [
+          ["name", ""],
+          ["lang", "not_a_language"],
+          ["timezone", "Not/A_Timezone"],
+        ] as const) {
+          await erp
+            .collection(Church.collectionName())
+            .updateOne({ churchId }, { $set: { [field]: value } })
+          const malformed = await sdk.callTool({
+            name: contextTool,
+            arguments: {},
+          })
+          expect(malformed.isError).toBe(true)
+          expect(malformed.structuredContent).toBeUndefined()
+          expect(JSON.stringify(malformed.content)).toContain(
+            "MCP operation unavailable"
+          )
+          await erp
+            .collection(Church.collectionName())
+            .updateOne({ churchId }, { $set: { [field]: churchData[field] } })
+        }
+        expect(read).toHaveBeenCalledTimes(beforeInvalid + 3)
+        // Inject a deterministic change between fresh authorization and the
+        // actual read: the tool must not trust a stale/mismatched aggregate.
+        for (const church of [
+          Church.fromPrimitives({
+            churchId: otherChurchId,
+            status: ChurchStatus.ACTIVE,
+            name: "Unexpected foreign church",
+          }),
+          Church.fromPrimitives({
+            churchId,
+            status: ChurchStatus.DISABLED,
+            name: "Unexpected inactive church",
+          }),
+        ]) {
+          read.mockResolvedValueOnce(church)
+          const deniedRead = await sdk.callTool({
+            name: contextTool,
+            arguments: {},
+          })
+          expect(deniedRead.isError).toBe(true)
+          expect(deniedRead.structuredContent).toBeUndefined()
+          expect(JSON.stringify(deniedRead.content)).toContain(
+            "MCP authorization denied"
+          )
+          expect(JSON.stringify(deniedRead.content)).not.toContain(
+            church.getName()
+          )
+        }
+        await CacheProviderService.getInstance().set(
+          `auth:${churchId}:${userId}:perms`,
+          { roles: [roleId], permissions: [contextPermission] },
+          300
+        )
+        await RolePermissionMongoRepository.getInstance().replacePermissions(
+          churchId,
+          roleId,
+          []
+        )
+        expect((await sdk.listTools()).tools).toEqual([])
+        const denied = await mcp(
+          "Bearer " + tokens.access_token,
+          "tools/call",
+          { name: contextTool, arguments: {} },
+          version
+        )
+        expect(denied.status).toBe(403)
+        expect(
+          (
+            await mcp(
+              "Bearer " + otherToken.access_token,
+              "tools/call",
+              { name: contextTool, arguments: {} },
+              version
+            )
+          ).status
+        ).toBe(200)
+      } finally {
+        read.mockRestore()
+        await sdk.close()
+      }
+    }, 30000)
+  }
+
+  it("authorizes either exact balance and agenda permission with real consent, never a wildcard or missing scope", async () => {
+    const balances = MCP_READ_TOOL_POLICIES.balances,
+      agenda = MCP_READ_TOOL_POLICIES.agenda
+    await storePermissions([
+      ...balances.permissionsAnyOf,
+      ...agenda.permissionsAnyOf,
+      contextPermission,
+      "financial_configuration:*",
+      "schedule:*",
+    ])
+    const tokens = await issue([balances.scope, agenda.scope, "offline_access"])
+    const sdk = await connectForToken(tokens.access_token, modern)
+    try {
+      for (const permissions of [
+        [balances.permissionsAnyOf[0], agenda.permissionsAnyOf[1]],
+        [balances.permissionsAnyOf[1]!, agenda.permissionsAnyOf[0]],
+      ]) {
+        await RolePermissionMongoRepository.getInstance().replacePermissions(
+          churchId,
+          roleId,
+          [...permissions, contextPermission]
+        )
+        expect((await sdk.listTools()).tools.map((tool) => tool.name)).toEqual([
+          syntheticBalances,
+          syntheticAgenda,
+        ])
+        for (const name of [syntheticBalances, syntheticAgenda]) {
+          expect(
+            (await sdk.callTool({ name, arguments: {} })).isError
+          ).not.toBe(true)
+        }
+      }
+      const absentScope = await mcp(
+        "Bearer " + tokens.access_token,
+        "tools/call",
+        { name: contextTool, arguments: {} }
+      )
+      expect(absentScope.status).toBe(403)
+      expect(absentScope.headers.get("www-authenticate")).toContain(
+        "insufficient_scope"
+      )
+      await RolePermissionMongoRepository.getInstance().replacePermissions(
+        churchId,
+        roleId,
+        ["financial_configuration:*", "schedule:*", contextPermission]
+      )
+      expect((await sdk.listTools()).tools).toEqual([])
+      for (const name of [syntheticBalances, syntheticAgenda]) {
+        expect(
+          (
+            await mcp("Bearer " + tokens.access_token, "tools/call", {
+              name,
+              arguments: {},
+            })
+          ).status
+        ).toBe(403)
+      }
+    } finally {
+      await sdk.close()
+    }
+  }, 25000)
+
+  it("discards a legitimate church read when the verified ERP Mongo singleton is replaced during execution", async () => {
+    await grantContextPermission()
+    const tokens = await issue([contextScope, "offline_access"])
+    const actual = await MongoClientFactory.createClient()
+    const execute = findChurch.execute.bind(findChurch)
+    const read = spyOn(findChurch, "execute").mockImplementationOnce(
+      async (id) => {
+        const church = await execute(id)
+        expect(church.getName()).toBe(churchData.name)
+        await MongoClientFactory.closeClient()
+        const replacement = await MongoClientFactory.createClient()
+        expect(replacement).not.toBe(actual)
+        return church
+      }
+    )
+    const audit = spyOn(mcpHttpAudit, "tool")
+    try {
+      const result = await mcp("Bearer " + tokens.access_token, "tools/call", {
+        name: contextTool,
+        arguments: {},
+      })
+      expect(result.status).toBe(200)
+      const payload = await result.text()
+      expect(payload).toContain("MCP operation unavailable")
+      expect(payload).not.toContain(churchData.name)
+      expect(payload).not.toContain("structuredContent")
+      expect(read).toHaveBeenCalledTimes(1)
+      expect(audit.mock.calls.map(([event]) => event.outcome)).toEqual([
+        "unavailable",
+      ])
+    } finally {
+      read.mockRestore()
+      audit.mockRestore()
+    }
+  }, 15000)
 
   for (const version of [legacy, modern])
     it(`discovers OAuth and invokes scoped synthetic tool using actual MCP ${version}`, async () => {
