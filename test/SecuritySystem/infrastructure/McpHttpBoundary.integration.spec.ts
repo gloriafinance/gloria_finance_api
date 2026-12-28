@@ -3700,6 +3700,17 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
           expect(result.isError).not.toBe(true)
           return result.structuredContent!.operationId as string
         }
+        // A draft is only a proposal. The shared manual preparation rejects
+        // the closed period before storage, and no ledger is written.
+        await erp.collection("financial_months").updateOne({ churchId }, { $set: { closed: true } })
+        const closedPeriod = await makeDraft()
+        const beforeClosedPeriod = uploads
+        expect((await confirm(closedPeriod)).status).toBe(409)
+        expect(uploads).toBe(beforeClosedPeriod)
+        expect(await erp.collection("purchases").countDocuments()).toBe(3)
+        expect(await erp.collection("financial_records").countDocuments()).toBe(3)
+        expect(await erp.collection("mcp_purchase_operations").findOne({ operationId: closedPeriod })).toMatchObject({ status: "PENDING" })
+        await erp.collection("financial_months").updateOne({ churchId }, { $set: { closed: false } })
         const cancelled = await makeDraft()
         expect((await json("/purchase-confirmation/cancel", {operationId: cancelled, cancel:true}, registrar)).status).toBe(200)
         const cancelledResult = await confirm(cancelled)

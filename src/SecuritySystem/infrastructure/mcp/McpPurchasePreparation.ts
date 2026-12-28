@@ -19,8 +19,6 @@ import {
   FinancialConceptMongoRepository,
   FinancialConfigurationMongoRepository,
 } from "@/FinanceConfig/infrastructure/presistence"
-import { FinancialMonthValidator } from "@/ConsolidatedFinancial/applications"
-import { FinancialYearMongoRepository } from "@/ConsolidatedFinancial/infrastructure"
 import { createRecordPurchase } from "@/Purchases/infrastructure/factories/PurchaseUseCaseFactory"
 import { preparePurchasePayload } from "@/Purchases/infrastructure/services/PreparePurchasePayload.service"
 import type { McpPurchaseSelection } from "../../domain/McpPurchaseOperation"
@@ -70,13 +68,6 @@ export class McpPurchasePreparation {
       costCenter.toPrimitives().active !== true
     )
       throw new GenericException("Purchase selection unavailable")
-    await new FinancialMonthValidator(
-      FinancialYearMongoRepository.getInstance()
-    ).validate({
-      churchId,
-      year: request.purchaseDate.getUTCFullYear(),
-      month: request.purchaseDate.getUTCMonth() + 1,
-    })
     const operation = McpPurchaseOperation.create(
       reference,
       {
