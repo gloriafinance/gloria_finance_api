@@ -10,24 +10,32 @@ import {
 
 import { controllersModule, SocketIOService } from "./bootstrap"
 import { FactoryService } from "./bootstrap/FactoryService"
-import { McpRuntimeService } from "./SecuritySystem/infrastructure/mcp/McpRuntime"
+import {
+  McpRuntimeService,
+  readMcpRuntimeConfig,
+} from "./SecuritySystem/infrastructure/mcp/McpRuntime"
 import { StartQueueService } from "@/Shared/infrastructure"
 import { Queues } from "./queues"
 import { RateLimitModule } from "@/Shared/infrastructure/modules/RateLimitModule"
 import { MongoDBService } from "@/bootstrap/MongoDB.service.ts"
 import { ChurchBankingWebhookBunAdapter } from "@/Webhook/infrastructure/http/ChurchBankingWebhookBun.adapter.ts"
 
+const mcpConfig = readMcpRuntimeConfig()
 const mongoService = new MongoDBService()
-await mongoService.initialize()
 
 const socketIOService = SocketIOService.getInstance()
 const socketOptions = socketIOService.getBunWebSocketAdapterOptions()
 let mcpRuntime: McpRuntimeService | undefined
-try {
-  mcpRuntime = await McpRuntimeService.open(socketOptions)
-} catch (error) {
-  await mongoService.stop()
-  throw error
+if (mcpConfig) {
+  try {
+    await mongoService.initialize()
+    mcpRuntime = await McpRuntimeService.open(mcpConfig, socketOptions)
+  } catch {
+    await mongoService.stop()
+    throw new Error(
+      "MCP runtime initialization failed; check the ERP MongoDB policy and OAuth configuration"
+    )
+  }
 }
 
 const adapterOptions = mcpRuntime?.getAdapterOptions() ?? socketOptions

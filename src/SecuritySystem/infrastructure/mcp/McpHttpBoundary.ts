@@ -913,11 +913,11 @@ export class McpHttpBoundary {
       return errorResponse(503, "temporarily_unavailable")
     }
   }
-  async fetch(
+  async fetch<T extends Response | undefined>(
     request: Request,
     server: unknown,
-    next: () => Promise<Response>
-  ): Promise<Response> {
+    next: () => T | Promise<T>
+  ): Promise<Response | T> {
     const url = new URL(request.url),
       endpoint = this.endpoint(url.pathname)
     if (!endpoint) return next()

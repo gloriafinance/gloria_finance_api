@@ -1,9 +1,14 @@
-import { BaseServerService, type BunWebSocketAdapterOptions, type ServerInstance } from "bun-platform-kit"
-import { z } from "zod"
 import {
-  McpHttpBoundary,
-  type McpHttpBoundaryConfig,
-} from "./McpHttpBoundary"
+  BaseServerService,
+  type BunWebSocketAdapterOptions,
+  type ServerInstance,
+} from "bun-platform-kit"
+import { z } from "zod"
+import { McpHttpBoundary, type McpHttpBoundaryConfig } from "./McpHttpBoundary"
+import {
+  mcpOAuthConfigSchema,
+  type McpOAuthConfig,
+} from "../oauth/McpOAuthConfig"
 import { MCP_INCOME_TOOL_POLICY } from "./McpIncomeToolPolicy"
 import {
   createGloriaMcpReadCatalog,
@@ -43,7 +48,8 @@ function list(name: string, requiredValue: boolean): string[] {
 
 function origin(name: string): string {
   const value = required(name)
-  if (!URL.canParse(value)) throw new Error(name + " must be a valid HTTPS origin")
+  if (!URL.canParse(value))
+    throw new Error(name + " must be a valid HTTPS origin")
   const parsed = new URL(value)
   if (
     parsed.protocol !== "https:" ||
@@ -56,35 +62,56 @@ function origin(name: string): string {
   return value
 }
 
-function configFromEnvironment(): McpHttpBoundaryConfig {
+/** Also used by the private preregistration CLI, before a verifier exists. */
+export function readMcpOAuthConfig(): McpOAuthConfig {
   const publicOrigin = origin("MCP_PUBLIC_ORIGIN")
-  const income = readFlag("MCP_INCOME_ENABLED", false)
   const scopes = [...MCP_READ_OAUTH_SCOPES]
-  if (income) scopes.push(MCP_INCOME_TOOL_POLICY.scope)
-  const mongoUri = process.env.MCP_OAUTH_MONGO_URI || process.env.MONGO_URI
-  if (!mongoUri) throw new Error("MONGO_URI is required when MCP is enabled")
-  const verifierClientId = required("MCP_VERIFIER_CLIENT_ID")
-  const verifierClientSecret = required("MCP_VERIFIER_CLIENT_SECRET")
+  if (readFlag("MCP_INCOME_ENABLED", false))
+    scopes.push(MCP_INCOME_TOOL_POLICY.scope)
+  const erpMongoUri = required("MONGO_URI")
+  const parsed = mcpOAuthConfigSchema.safeParse({
+    mongoUri:
+      process.env.MCP_OAUTH_MONGO_URI === undefined
+        ? erpMongoUri
+        : required("MCP_OAUTH_MONGO_URI"),
+    issuer: publicOrigin + "/oauth",
+    resource: publicOrigin + "/mcp",
+    loginPage: publicOrigin + "/login",
+    consentPage: publicOrigin + "/consent",
+    secret: required("MCP_OAUTH_SECRET"),
+    scopes,
+    operatorUserIds: list("MCP_OPERATOR_USER_IDS", true),
+  })
+  if (!parsed.success) throw new Error("Invalid MCP OAuth configuration")
+  return parsed.data
+}
+
+/** Validate the entire enabled configuration before touching Mongo or listening. */
+export function readMcpRuntimeConfig(): McpHttpBoundaryConfig | undefined {
+  if (!readFlag("MCP_ENABLED", false)) return undefined
+  const oauth = readMcpOAuthConfig()
+  const publicOrigin = new URL(oauth.resource).origin
+  const browserOrigins = list("MCP_BROWSER_ORIGINS", false)
+  if (
+    browserOrigins.some(
+      (value) =>
+        !URL.canParse(value) ||
+        new URL(value).protocol !== "https:" ||
+        new URL(value).origin !== value
+    )
+  )
+    throw new Error("Invalid MCP_BROWSER_ORIGINS")
   return {
-    oauth: {
-      mongoUri,
-      issuer: publicOrigin + "/oauth",
-      resource: publicOrigin + "/mcp",
-      loginPage: publicOrigin + "/login",
-      consentPage: publicOrigin + "/consent",
-      secret: required("MCP_OAUTH_SECRET"),
-      scopes,
-      operatorUserIds: list("MCP_OPERATOR_USER_IDS", true),
-    },
+    oauth,
     connectionsPage: publicOrigin + "/connections",
-    ...(income && {
+    ...(oauth.scopes.includes(MCP_INCOME_TOOL_POLICY.scope) && {
       incomeConfirmationPage: publicOrigin + "/income-confirmation",
     }),
     verifier: {
-      clientId: verifierClientId,
-      clientSecret: verifierClientSecret,
+      clientId: required("MCP_VERIFIER_CLIENT_ID"),
+      clientSecret: required("MCP_VERIFIER_CLIENT_SECRET"),
     },
-    browserOrigins: list("MCP_BROWSER_ORIGINS", false),
+    browserOrigins,
   }
 }
 
@@ -104,10 +131,9 @@ export class McpRuntimeService extends BaseServerService {
   }
 
   static async open(
+    config: McpHttpBoundaryConfig,
     socketOptions: BunWebSocketAdapterOptions
-  ): Promise<McpRuntimeService | undefined> {
-    if (!readFlag("MCP_ENABLED", false)) return undefined
-    const config = configFromEnvironment()
+  ): Promise<McpRuntimeService> {
     const boundary = await McpHttpBoundary.open(
       config,
       createGloriaMcpReadCatalog()
@@ -120,9 +146,7 @@ export class McpRuntimeService extends BaseServerService {
       ...this.#socketOptions,
       beforeFetch: (request, server, next) =>
         this.#boundary.fetch(request, server, () =>
-          this.#socketOptions.beforeFetch
-            ? this.#socketOptions.beforeFetch(request, server, next)
-            : next()
+          this.#socketOptions.beforeFetch(request, server, next)
         ),
     }
   }
