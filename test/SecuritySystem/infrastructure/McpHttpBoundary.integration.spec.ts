@@ -81,7 +81,18 @@ import { CacheProviderService } from "@/Shared/infrastructure/services/CacheProv
 
 import { request as httpsRequest } from "node:https"
 import { connect as tlsConnect } from "node:tls"
-import { McpTlsEdge, testTlsEdge } from "./fixtures/McpTlsEdge"
+import {
+  McpTlsEdge,
+  testTlsEdge,
+  freeLoopbackPort,
+} from "./fixtures/McpTlsEdge"
+import {
+  localCodex,
+  hostLines,
+  waitHost,
+  codexRpc,
+} from "./fixtures/McpCodexHost"
+import puppeteer from "puppeteer"
 
 const testUri = process.env.MONGO_TEST_URI
 const suite = testUri ? describe : describe.skip
@@ -2704,6 +2715,279 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       actual.off("commandStarted", record)
     }
   }
+
+  const codexIt = process.env.MCP_CODEX_HOST_TEST === "1" ? it : it.skip
+  codexIt(
+    "runs real isolated Codex OAuth host over trusted TLS",
+    async () => {
+      if (!testTlsEdge) throw new Error("Codex requires real TLS edge")
+      await startBoundary("catalog")
+      const { agenda } = await seedRealCatalog()
+      const scopes = [...MCP_READ_OAUTH_SCOPES]
+      const callbackPort = await freeLoopbackPort()
+      const callbackUri = "http://127.0.0.1:" + callbackPort + "/callback"
+      const registered = await book!.preregister(registrar, {
+        kind: "host",
+        name: "Synthetic Codex",
+        redirectUris: [callbackUri],
+        applicationType: "native",
+        authMethod: "none",
+        scopes,
+      })
+      const host = await localCodex(
+        resource,
+        registered.clientId,
+        callbackPort,
+        tlsEdge!.ca
+      )
+      let browser: Awaited<ReturnType<typeof puppeteer.launch>> | undefined
+      try {
+        // Explicit resource plus PRM discovery is duplicated by this Codex version.
+        // Keep the original request, and prove the authority rejects it.
+        async function authorize(
+          extra: boolean,
+          visit: (
+            url: URL,
+            child: ReturnType<typeof host.spawn>
+          ) => Promise<void>
+        ) {
+          const child = host.spawn([
+            "mcp",
+            "login",
+            "--no-browser",
+            "--scopes",
+            scopes.join(","),
+            ...(extra
+              ? [
+                  "-c",
+                  "mcp_servers.gloria.oauth_resource=" +
+                    JSON.stringify(resource),
+                ]
+              : []),
+            "gloria",
+          ])
+          let url: URL | undefined, exit: number | undefined
+          const capture = (line: string) => {
+            const candidate = line.match(/https:\/\/[^\s]+/)?.[0]
+            if (!candidate) return
+            try {
+              const parsed = new URL(candidate)
+              if (
+                parsed.origin === publicOrigin &&
+                parsed.pathname === "/oauth/oauth2/authorize"
+              )
+                url = parsed
+            } catch {
+              /* No URL printed or parsed as authority. */
+            }
+          }
+          const output = hostLines(child.stdout, capture),
+            errors = hostLines(child.stderr, capture)
+          void child.exited.then((code) => {
+            exit = code
+          })
+          try {
+            const request = await waitHost(() => {
+              if (exit !== undefined)
+                throw new Error(
+                  "Codex login exited before authorize; status=" + exit
+                )
+              return url
+            }, "Codex authorization URL absent")
+            expect(
+              request.searchParams.get("client_id") === registered.clientId
+            ).toBe(true)
+            expect(request.searchParams.get("redirect_uri")).toBe(callbackUri)
+            expect(request.searchParams.get("code_challenge_method")).toBe(
+              "S256"
+            )
+            expect(request.searchParams.get("code_challenge")?.length).toBe(43)
+            expect(
+              request.searchParams.get("scope")?.split(" ").sort()
+            ).toEqual(scopes.slice().sort())
+            await visit(request, child)
+            if (!extra)
+              expect(
+                await waitHost(() => exit, "Codex token exchange timed out")
+              ).toBe(0)
+          } finally {
+            if (exit === undefined) child.kill()
+            await child.exited
+            await Promise.all([output, errors])
+          }
+        }
+        await authorize(true, async (url) => {
+          expect(url.searchParams.getAll("resource")).toEqual([
+            resource,
+            resource,
+          ])
+          const rejected = await tlsEdge!.fetch(url)
+          expect(rejected.status).toBe(400)
+          expect(((await rejected.json()) as { error: string }).error).toBe(
+            "invalid_request"
+          )
+          expect(
+            await erp
+              .collection(McpGrant.collectionName())
+              .countDocuments({ clientId: registered.clientId })
+          ).toBe(0)
+        })
+        browser = await puppeteer.launch({
+          headless: "shell",
+          pipe: true,
+          acceptInsecureCerts: false,
+          env: tlsEdge!.browserEnv,
+          args: [
+            "--no-sandbox",
+            "--disable-setuid-sandbox",
+            "--disable-background-networking",
+            "--disable-dev-shm-usage",
+            "--no-first-run",
+            "--no-proxy-server",
+          ],
+        })
+        await authorize(false, async (url, child) => {
+          expect(url.searchParams.getAll("resource")).toEqual([resource])
+          const page = await browser!.newPage()
+          await page.setRequestInterception(true)
+          let callback: URL | undefined
+          page.on("request", (request) => {
+            const target = new URL(request.url())
+            if (target.origin === publicOrigin) void request.continue()
+            else if (
+              target.origin + target.pathname === callbackUri &&
+              request.isNavigationRequest()
+            ) {
+              callback = target
+              void request.continue()
+            } else void request.abort()
+          })
+          const response = await page.goto(url.href, {
+            waitUntil: "domcontentloaded",
+          })
+          expect(response?.status()).toBe(200)
+          expect(new URL(page.url()).pathname).toBe("/login")
+          await page.type("#email", email)
+          await page.type("#password", password)
+          await Promise.all([
+            page.waitForNavigation({ waitUntil: "domcontentloaded" }),
+            page.click("#primary"),
+          ])
+          expect(new URL(page.url()).pathname).toBe("/consent")
+          expect(
+            await page.$$eval('input[name="scope"]', (boxes) =>
+              boxes.every((box) => !(box as HTMLInputElement).checked)
+            )
+          ).toBe(true)
+          for (const scope of scopes)
+            await page.click('input[name="scope"][value="' + scope + '"]')
+          await page.click("#primary")
+          const observed = await waitHost(
+            () => callback,
+            "Browser callback absent"
+          )
+          expect(
+            observed.searchParams.get("state") === url.searchParams.get("state")
+          ).toBe(true)
+          expect(observed.searchParams.get("iss")).toBe(issuer)
+          expect(Boolean(observed.searchParams.get("code"))).toBe(true)
+          // --no-browser accepts the exact callback URL via stdin. No manual token exchange.
+          child.stdin.write(observed.href + "\n")
+          await child.stdin.flush()
+        })
+        const grant = await erp
+          .collection(McpGrant.collectionName())
+          .findOne({
+            userId,
+            churchId,
+            clientId: registered.clientId,
+            status: "ACTIVE",
+          })
+        expect(Boolean(grant)).toBe(true)
+        expect(grant!.scopes.slice().sort()).toEqual(scopes.slice().sort())
+        host.checkNetwork()
+        console.log("Codex OAuth login succeeded")
+        await codexRpc(host, async (rpc) => {
+          const inventory = await rpc("mcpServerStatus/list", {
+            serverName: "gloria",
+          })
+          const list = inventory.result as {
+            data?: {
+              name: string
+              tools: Record<string, unknown>
+              authStatus: string
+            }[]
+          }
+          console.log("Codex inventory observation", {
+            error: inventory.error?.code,
+            servers: list?.data?.length,
+            tools: Object.keys(list?.data?.[0]?.tools ?? {}),
+            authStatus: list?.data?.[0]?.authStatus,
+          })
+          expect(inventory.error).toBeUndefined()
+          expect(Object.keys(list.data![0]!.tools).sort()).toEqual(
+            [...catalogNames].sort()
+          )
+          const started = await rpc("thread/start", {
+            cwd: host.directory,
+            ephemeral: true,
+            approvalPolicy: "never",
+            sandbox: "read-only",
+          })
+          const thread = (started.result as { thread?: { id: string } })?.thread
+          console.log("Codex thread/start", {
+            error: started.error?.code,
+            started: Boolean(thread?.id),
+          })
+          expect(Boolean(thread?.id)).toBe(true)
+          const args = {
+            [contextTool]: {},
+            [accountBalancesTool]: {},
+            [financialSummaryTool]: period,
+            [financialRecordsTool]: range,
+            [agendaTool]: agenda,
+            [cashFlowTool]: cashArgs,
+          }
+          await observeCatalogReads(async () => {
+            for (const name of catalogNames) {
+              const reply = await rpc("mcpServer/tool/call", {
+                threadId: thread!.id,
+                server: "gloria",
+                tool: name,
+                arguments: args[name as keyof typeof args],
+              })
+              const result = reply.result as {
+                isError?: boolean
+                structuredContent?: Record<string, unknown>
+              }
+              expect(reply.error).toBeUndefined()
+              expect(result.isError).not.toBe(true)
+              expect(Boolean(result.structuredContent)).toBe(true)
+              expect(JSON.stringify(result)).not.toContain("private-")
+              expect(JSON.stringify(result)).not.toContain("churchId")
+            }
+          }, true)
+          await book!.disconnect(registrar, grant!.grantId)
+          const stale = await rpc("mcpServer/tool/call", {
+            threadId: thread!.id,
+            server: "gloria",
+            tool: contextTool,
+            arguments: {},
+          })
+          expect(
+            Boolean(
+              stale.error || (stale.result as { isError?: boolean })?.isError
+            )
+          ).toBe(true)
+        })
+        host.checkNetwork()
+      } finally {
+        await browser?.close()
+        await host.close()
+      }
+    },
+    120000
+  )
 
   for (const version of [legacy, modern]) {
     it(`exercises the real six-tool catalog on ${version} with exact OAuth capabilities and no ERP data writes`, async () => {
