@@ -4,7 +4,11 @@ import type { PrepareMcpIncome } from "@/Financial/applications/financeRecord/Pr
 import type { GetMcpIncomeOperationStatus } from "@/Financial/applications/financeRecord/GetMcpIncomeOperationStatus"
 import { McpIncomeOperationStatus } from "@/Financial/domain/McpIncomeOperation"
 import { McpToolRegistration } from "./McpToolRegistry"
-import { MCP_INCOME_TOOL_POLICY } from "./McpIncomeToolPolicy"
+import type { ManageMcpIncomeOperation } from "@/Financial/applications/financeRecord/ManageMcpIncomeOperation"
+import {
+  MCP_INCOME_TOOL_POLICY,
+  MCP_INCOME_RECORD_TOOL_POLICY,
+} from "./McpIncomeToolPolicy"
 import { mcpReadResult } from "./McpReadResult"
 
 const exactString = z
@@ -56,6 +60,7 @@ const prepareOutput = z.strictObject({
   symbol: exactString,
   accountName: name,
   financialConceptName: name,
+  description: z.string().optional(),
 })
 const statusOutput = z
   .strictObject({
@@ -96,12 +101,16 @@ export function createIncomeOptionsTool(
 
 export function createPrepareIncomeTool(
   useCase: PrepareMcpIncome,
-  confirmationPage: URL
+  confirmationPage: URL,
+  recordEnabled = false
 ): McpToolRegistration {
   return McpToolRegistration.define({
     name: "prepare_income",
     description:
-      "Prepare a draft of income already received in CASH. Use account and INCOME concept IDs from list_income_options internally. Keep details already provided in the conversation; ask only for missing or ambiguous information rather than presenting a form. Resolve date and currency from context only when unequivocal; never invent values. No financial record, payment, or balance change occurs. Show the prepared summary and ask the user to open confirmationUrl for personal confirmation in Gloria Finance. This tool cannot confirm the operation.",
+      "Prepare a draft of income already received in CASH. Use account and INCOME concept IDs from list_income_options internally. Keep details already provided in the conversation; ask only for missing or ambiguous information rather than presenting a form. Resolve date and currency from context only when unequivocal; never invent values. No financial record, payment, or balance change occurs. Show the prepared summary. This tool cannot confirm the operation." +
+      (recordEnabled
+        ? " If confirm_income is available to this connection, it can record the existing draft under delegated authorization; otherwise personal confirmation via confirmationUrl is required."
+        : " Ask the user to open confirmationUrl for personal confirmation in Gloria Finance."),
     inputSchema: prepareInput,
     outputSchema: prepareOutput,
     annotations: { readOnlyHint: false, destructiveHint: false },
@@ -126,6 +135,8 @@ export function createPrepareIncomeTool(
         symbol: data.symbol,
         accountName: data.accountName,
         financialConceptName: data.financialConceptName,
+        ...(recordEnabled &&
+          data.description !== undefined && { description: data.description }),
       })
     },
   })
@@ -146,6 +157,38 @@ export function createIncomeOperationStatusTool(
       const status = await useCase.execute(identity, args.operationId)
       context.signal.throwIfAborted()
       return mcpReadResult(statusOutput, status)
+    },
+  })
+}
+
+export function createConfirmIncomeTool(
+  status: Pick<GetMcpIncomeOperationStatus, "execute">,
+  management: Pick<ManageMcpIncomeOperation, "confirm">
+): McpToolRegistration {
+  return McpToolRegistration.define({
+    name: "confirm_income",
+    description:
+      "Records an already-received CASH income from an existing immutable draft identified by operationId, creating a financial record and increasing the accounting balance. Requires mcp:income:record and an active grant matching the draft's user, church, client and grant. Repeating a confirmed operationId with the same authorized grant returns the existing receipt without recording another income. Does not collect money, make payments, transfer funds or register expenses or purchases.",
+    inputSchema: z.strictObject({ operationId }),
+    outputSchema: statusOutput,
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      openWorldHint: false,
+      idempotentHint: true,
+    },
+    requirement: MCP_INCOME_RECORD_TOOL_POLICY,
+    execute: async (args, identity, context) => {
+      // Match the immutable operation to this exact authorized connection
+      // before using the existing first-party transaction and receipt flow.
+      const current = await status.execute(identity, args.operationId)
+      context.signal.throwIfAborted()
+      const result =
+        current.status === McpIncomeOperationStatus.PENDING
+          ? await management.confirm(identity.userId, args.operationId)
+          : current
+      context.signal.throwIfAborted()
+      return mcpReadResult(statusOutput, result)
     },
   })
 }

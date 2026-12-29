@@ -20,7 +20,10 @@ never commit them, put secrets in command-line arguments or log them:
 - `MCP_VERIFIER_CLIENT_ID`, `MCP_VERIFIER_CLIENT_SECRET` (from private registration).
 - `MCP_BROWSER_ORIGINS` (optional exact HTTPS origins, comma-separated; empty
   initially).
-- `MCP_INCOME_ENABLED=false` initially.
+- `MCP_INCOME_ENABLED=false` initially. When enabled, the runtime advertises
+  `mcp:income:prepare` and `mcp:income:record` independently. Existing grants
+  require explicit consent for delegated recording. See
+  [income preparation and recording](mcp-income-preparation.md).
 - `MCP_EXPENSE_ENABLED=false` by default. When enabled, the runtime advertises
   `mcp:expense:prepare` and `mcp:expense:record` independently; existing grants
   do not gain the recording scope without explicit consent. See
