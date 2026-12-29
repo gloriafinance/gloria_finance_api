@@ -16,6 +16,9 @@ import type { McpMongoTopology } from "../persistence/McpMongoPolicy"
 import {
   mcpOAuthConfigSchema,
   mcpClientRegistrationSchema,
+  mcpClientScopeUpdateSchema,
+  type McpClientScopeUpdate,
+  type McpUpdatedClientScopes,
   isMcpRedirectUri,
   type McpOAuthConfig,
   type McpClientRegistration,
@@ -153,7 +156,8 @@ function createProvider(
     ...hooks.options,
     clientReference: () => "gloria-mcp",
     clientPrivileges: async ({ action, user }) =>
-      action === "create" && (await isOperator(user?.id)),
+      (action === "create" || action === "update") &&
+      (await isOperator(user?.id)),
     resourcePrivileges: async ({ action, user, resourceId }) =>
       action === "link" &&
       resourceId === config.resource &&
@@ -345,6 +349,38 @@ export class McpOAuthProvider {
       authMethod: "client_secret_post",
       clientSecret: result.client_secret,
     }
+  }
+
+  async extendHostScopes(
+    sessionHeaders: Headers,
+    input: McpClientScopeUpdate
+  ): Promise<McpUpdatedClientScopes> {
+    const parsed = mcpClientScopeUpdateSchema.safeParse(input)
+    if (!parsed.success) throw new Error("Invalid MCP OAuth scope update")
+    const { clientId, addScopes } = parsed.data
+    // Only the private server method can update a host. The existing check
+    // excludes the verifier, disabled and unowned clients, and requires PKCE.
+    const client = await this.client(clientId, "host")
+    if (!client.scopes?.length)
+      throw new Error("Invalid MCP OAuth client scopes")
+    const scopes = [...new Set([...client.scopes, ...addScopes])]
+    if (!scopes.every((scope) => this.#config.scopes.includes(scope)))
+      throw new Error("Invalid MCP OAuth client scopes")
+
+    // Better Auth's server-only API enforces the fresh operator privileges
+    // and client ownership. Updating only scope preserves the client secret,
+    // redirects, grant types, auth method and the existing resource link.
+    const result = await this.#auth.api.adminUpdateOAuthClient({
+      headers: sessionHeaders,
+      body: { client_id: clientId, update: { scope: scopes.join(" ") } },
+    })
+    if (
+      result.client_id !== clientId ||
+      !result.scope ||
+      !sameScopes(parseScopes(result.scope), scopes)
+    )
+      throw new Error("MCP OAuth client scope update unavailable")
+    return { kind: "host-scope-update", clientId, scopes }
   }
 
   async handle(request: Request): Promise<Response> {

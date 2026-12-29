@@ -119,3 +119,20 @@ export type McpRegisteredClient =
       authMethod: "client_secret_post"
       clientSecret: string
     }
+
+// Private operator command only. A new capability is added to the existing
+// host registration without modifying redirects, credentials or grants.
+export const mcpClientScopeUpdateSchema = z.strictObject({
+  kind: z.literal("host-scope-update"),
+  clientId: z
+    .string()
+    .min(1)
+    .refine((value) => value.trim() === value),
+  addScopes: z.array(scope).min(1).refine(uniqueStrings),
+})
+export type McpClientScopeUpdate = z.infer<typeof mcpClientScopeUpdateSchema>
+export type McpUpdatedClientScopes = {
+  kind: "host-scope-update"
+  clientId: string
+  scopes: string[]
+}
