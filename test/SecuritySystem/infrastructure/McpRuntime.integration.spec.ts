@@ -28,6 +28,7 @@ const keys = [
   "MCP_ENABLED",
   "MCP_INCOME_ENABLED",
   "MCP_EXPENSE_ENABLED",
+  "MCP_PURCHASE_ENABLED",
   "MCP_PUBLIC_ORIGIN",
   "MCP_OAUTH_SECRET",
   "MCP_OPERATOR_USER_IDS",
@@ -86,6 +87,13 @@ describe("MCP production environment", () => {
     expect(config.oauth.scopes).toEqual([...MCP_READ_OAUTH_SCOPES])
     expect(config.browserOrigins).toEqual([])
     expect(config.incomeConfirmationPage).toBeUndefined()
+    expect(config.purchaseConfirmationPage).toBeUndefined()
+    process.env.MCP_PURCHASE_ENABLED = "true"
+    expect(readMcpRuntimeConfig()!.purchaseConfirmationPage).toBe(origin + "/purchase-confirmation")
+    expect(readMcpRuntimeConfig()!.oauth.scopes).toContain("mcp:purchase:prepare")
+    process.env.MCP_PURCHASE_ENABLED = "1"
+    expect(() => readMcpRuntimeConfig()).toThrow("MCP_PURCHASE_ENABLED")
+    process.env.MCP_PURCHASE_ENABLED = "false"
     process.env.MCP_INCOME_ENABLED = "true"
     expect(readMcpRuntimeConfig()!.oauth.scopes).toContain(
       MCP_INCOME_TOOL_POLICY.scope

@@ -1,3 +1,10 @@
+import { OAUTH_BODY_BYTES } from "@/SecuritySystem/infrastructure/mcp/McpHttpLimits"
+import { RecordPurchase } from "@/Purchases/applications/RecordPurchase"
+import { McpPurchaseOperationMongoRepository } from "@/SecuritySystem/infrastructure/persistence/McpPurchaseOperationMongoRepository"
+import { IdentifyEntity } from "@/Shared/adapter"
+import { PDFDocument } from "pdf-lib"
+import { StorageProviderService } from "@/Shared/infrastructure"
+import { MCP_PURCHASE_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpPurchaseToolPolicy"
 import { MCP_EXPENSE_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpExpenseToolPolicy"
 import {
   afterAll,
@@ -219,6 +226,8 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       "financial_months",
       "mcp_income_operations",
       "mcp_expense_operations",
+      "mcp_purchase_operations",
+      "purchases",
       "movement_bank",
     ])
       await erp.collection(name).deleteMany({})
@@ -279,13 +288,13 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
 
   // Explicitly select the product composition or fault-injection fixture.
   // Both reuse the same real local OAuth, Mongo and Bun listener setup.
-  async function startBoundary(mode: "catalog" | "fixture" | "income" | "expense", nestedIncome = false) {
+  async function startBoundary(mode: "catalog" | "fixture" | "income" | "expense" | "purchase", nestedIncome = false) {
     // Nested paths exercise the boundary with the actual loopback Bun peer,
     // independently of the fixture's fixed Nginx path allowlist.
     if (testTlsEdge && !nestedIncome)
       tlsEdge = await McpTlsEdge.prepare("/login", "/consent", edgePort, mode === "income")
     const enabledScopes =
-      mode === "expense" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES, MCP_EXPENSE_TOOL_POLICY.scope] : mode === "catalog" ? [...MCP_READ_OAUTH_SCOPES] : mode === "income" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES] : scopes
+      mode === "purchase" ? [...MCP_READ_OAUTH_SCOPES, MCP_PURCHASE_TOOL_POLICY.scope] : mode === "expense" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES, MCP_EXPENSE_TOOL_POLICY.scope] : mode === "catalog" ? [...MCP_READ_OAUTH_SCOPES] : mode === "income" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES] : scopes
     const oauth = {
       mongoUri: uri,
       issuer: nestedIncome ? publicOrigin + "/interaction/oauth" : issuer,
@@ -329,11 +338,12 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       },
       connectionsPage: publicOrigin + "/connections",
       ...((mode === "income" || mode === "expense") ? { incomeConfirmationPage: publicOrigin + (nestedIncome ? "/interaction" : "/income-confirmation") } : {}),
+      ...(mode === "purchase" ? { purchaseConfirmationPage: publicOrigin + (nestedIncome ? "/interaction" : "/purchase-confirmation") } : {}),
       ...(mode === "expense" ? { expenseConfirmationPage: publicOrigin + "/expense-confirmation" } : {}),
       browserOrigins: [browserOrigin],
     }
     const tools =
-      mode === "catalog" || mode === "income" || mode === "expense" ? createGloriaMcpReadCatalog() : fixtureTools()
+      mode === "catalog" || mode === "income" || mode === "expense" || mode === "purchase" ? createGloriaMcpReadCatalog() : fixtureTools()
     boundary = await McpHttpBoundary.open(config, tools)
     const adapter = new ChurchBankingWebhookBunAdapter({
       beforeFetch: (request, server, next) =>
@@ -3796,6 +3806,352 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     60000
   )
 
+  it("prepares paid purchases through the SDK and commits exactly once after original invoice confirmation", async () => {
+    // The shared unit preload assigns a fixed ID per entity prefix; real
+    // RecordPurchase creates a fresh UUID for each normal (non-Assistance) purchase.
+    const ids = spyOn(IdentifyEntity, "get").mockImplementation(prefix => "urn:" + prefix + ":" + randomUUID())
+    const actualRun = DatabaseTransaction.run
+    const diagnostic = spyOn(DatabaseTransaction, "run").mockImplementation(async callback => {
+      try { return await actualRun(callback) }
+      catch (error) {
+        // Synthetic fixture only; disclose no request, token or connection string.
+        const e = error as {name?:string, code?:number, message?:string}
+        console.error("Synthetic purchase transaction failure", {name:e.name, code:e.code, message:e.message})
+        throw error
+      }
+    })
+    let uploads = 0
+    let afterUpload: (() => Promise<void>) | undefined
+    const deleted: string[] = []
+    const storage = spyOn(
+      StorageProviderService,
+      "getInstance"
+    ).mockReturnValue({
+      uploadFile: async () => { const key = "synthetic-invoice-" + ++uploads; await afterUpload?.(); return key },
+      deleteFile: async (key: string) => {
+        deleted.push(key)
+      },
+    } as never)
+    try {
+      await startBoundary("purchase")
+      const { date } = await seedIncomeFixture()
+      const permission = MCP_PURCHASE_TOOL_POLICY.permissionsAnyOf[0]
+      await storePermissions([permission])
+      await RolePermissionMongoRepository.getInstance().replacePermissions(
+        churchId,
+        roleId,
+        [permission, contextPermission]
+      )
+      await erp
+        .collection("financial_concepts")
+        .updateOne(
+          { financialConceptId: "outgo" },
+          { $set: { type: "PURCHASE" } }
+        )
+      await erp
+        .collection(Church.collectionName())
+        .updateOne(
+          { churchId },
+          {
+            $set: {
+              costCenters: [
+                {
+                  costCenterId: "purchase-center",
+                  name: "Purchase center",
+                  active: true,
+                  churchId,
+                  category: "ESPECIAL_PROJECT",
+                  description: "",
+                  createdAt: new Date(),
+                },
+              ],
+            },
+          }
+        )
+      await erp
+        .collection("availability_accounts")
+        .updateOne(
+          { availabilityAccountId: "income-cash-usd" },
+          { $set: { accountType: "WALLET" } }
+        )
+      // BANK links use the same existing transaction/effect pipeline.
+      await erp
+        .collection(Church.collectionName())
+        .updateOne(
+          { churchId },
+          {
+            $set: {
+              banks: [
+                {
+                  bankId: "purchase-bank",
+                  churchId,
+                  name: "Synthetic Bank",
+                  tag: "BANK",
+                  active: true,
+                  accountType: "CHECKING",
+                  addressInstancePayment: "",
+                  bankInstruction: "",
+                },
+              ],
+            },
+          }
+        )
+      await erp
+        .collection("availability_accounts")
+        .updateOne(
+          { availabilityAccountId: "income-bank" },
+          { $set: { source: { bankId: "purchase-bank" } } }
+        )
+      const scopes = [MCP_PURCHASE_TOOL_POLICY.scope, "offline_access"]
+      const token = await issue(scopes)
+      const sdk = await connectForToken(token.access_token, modern)
+      const doc = await PDFDocument.create()
+      doc.addPage()
+      const pdf = new Uint8Array(await doc.save())
+      const image = new File([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+r0f8AAAAASUVORK5CYII=", "base64")], "receipt.png", {type:"image/png"})
+      async function confirm(id: string, body: BodyInit = pdf, origin = publicOrigin, session: Headers = registrar) {
+        const headers = new Headers(session)
+        headers.set("origin", origin)
+        const form = new FormData()
+        form.append("operationId", id)
+        form.append("file", body instanceof File ? body : new File([body as BlobPart], "invoice.pdf", {type:"application/pdf"}))
+        return request("/purchase-confirmation/confirm", {method:"POST",headers,body:form})
+      }
+      try {
+        expect((await sdk.listTools()).tools.map((t) => t.name)).toEqual([
+          "list_purchase_options",
+          "prepare_purchase",
+          "get_purchase_operation_status",
+        ])
+        const options = await sdk.callTool({
+          name: "list_purchase_options",
+          arguments: {},
+        })
+        expect(JSON.stringify(options)).not.toContain("foreign-cash")
+        for (const [id, symbol, status] of [
+          ["income-cash-brl", "R$", "RECONCILED"],
+          ["income-bank", "R$", "CLEARED"],
+          ["income-cash-usd", "US$", "CLEARED"],
+        ]) {
+          const result = await sdk.callTool({
+            name: "prepare_purchase",
+            arguments: {
+              availabilityAccountId: id,
+              financialConceptId: "outgo",
+              costCenterId: "purchase-center",
+              symbol,
+              purchaseDate: date,
+              total: 10,
+              tax: 0,
+              description: "Synthetic purchase",
+              items: [{ name: "Item", quantity: 1, price: 10, total: 10 }],
+            },
+          })
+          expect(result.isError).not.toBe(true)
+          const operationId = result.structuredContent!.operationId as string
+          expect(
+            await erp
+              .collection("financial_records")
+              .findOne({ availabilityAccountId: id })
+          ).toBeNull()
+          expect((await confirm(operationId, "not a PDF")).status).toBe(415)
+          expect(
+            (await confirm(operationId, pdf, "https://evil.test")).status
+          ).toBe(403)
+          const [a, b] = await Promise.all([
+            confirm(operationId, id === "income-cash-usd" ? image : pdf),
+            confirm(operationId, id === "income-cash-usd" ? image : pdf),
+          ])
+          if (a.status !== 200 || b.status !== 200)
+            console.error("Synthetic confirmation statuses", {account:id, first:a.status, second:b.status})
+          expect(a.status).toBe(200)
+          expect(b.status).toBe(200)
+          const ra = (await a.json()) as any,
+            rb = (await b.json()) as any
+          expect(ra.receipt.purchaseId).toBe(rb.receipt.purchaseId)
+          const stored = await erp
+            .collection("purchases")
+            .findOne({ purchaseId: ra.receipt.purchaseId })
+          expect(stored?.paymentType).toBe("cash")
+          expect(deleted).not.toContain(stored?.invoice)
+          const financial = await erp
+            .collection("financial_records")
+            .findOne({ "reference.entityId": ra.receipt.purchaseId })
+          expect(financial?.status).toBe(status)
+          expect(
+            await erp
+              .collection("financial_records")
+              .countDocuments({ "reference.entityId": ra.receipt.purchaseId })
+          ).toBe(1)
+          expect(
+            (
+              await erp
+                .collection("availability_accounts")
+                .findOne({ availabilityAccountId: id })
+            )?.balance
+          ).toBe(90)
+        }
+        expect(await erp.collection("purchases").countDocuments()).toBe(3)
+        expect(await erp.collection("financial_records").countDocuments()).toBe(
+          3
+        )
+
+        expect(await erp.collection("movement_bank").countDocuments()).toBe(1)
+        const masters = await erp.collection("availability_accounts_master").find({churchId}).toArray()
+        expect(masters.length).toBe(3)
+        expect(masters.every(m => m.totalOutput === 10)).toBe(true)
+        const args = { availabilityAccountId: "income-cash-brl", financialConceptId: "outgo", costCenterId: "purchase-center", symbol: "R$", purchaseDate: date, total: 10, tax: 0, description: "Synthetic purchase", items: [{name: "Item", quantity: 1, price: 10}] }
+        const makeDraft = async () => {
+          const result = await sdk.callTool({name: "prepare_purchase", arguments: args})
+          expect(result.isError).not.toBe(true)
+          return result.structuredContent!.operationId as string
+        }
+        // A catalog rename after preparation invalidates the human's draft.
+        // The channel adapter rejects before claiming or writing the purchase.
+        const renamed = await makeDraft()
+        await erp.collection("availability_accounts").updateOne(
+          { churchId, availabilityAccountId: args.availabilityAccountId },
+          { $set: { accountName: "Renamed purchase account" } }
+        )
+        const purchasesBeforeRename = await erp.collection("purchases").countDocuments()
+        const recordsBeforeRename = await erp.collection("financial_records").countDocuments()
+        expect((await confirm(renamed)).status).toBe(409)
+        expect(await erp.collection("purchases").countDocuments()).toBe(purchasesBeforeRename)
+        expect(await erp.collection("financial_records").countDocuments()).toBe(recordsBeforeRename)
+        await erp.collection("availability_accounts").updateOne(
+          { churchId, availabilityAccountId: args.availabilityAccountId },
+          { $set: { accountName: "Same synthetic name" } }
+        )
+
+        // A draft is only a proposal. The shared manual preparation rejects
+        // the closed period before storage, and no ledger is written.
+        await erp.collection("financial_months").updateOne({ churchId }, { $set: { closed: true } })
+        const closedPeriod = await makeDraft()
+        const beforeClosedPeriod = uploads
+        expect((await confirm(closedPeriod)).status).toBe(409)
+        expect(uploads).toBe(beforeClosedPeriod)
+        expect(await erp.collection("purchases").countDocuments()).toBe(3)
+        expect(await erp.collection("financial_records").countDocuments()).toBe(3)
+        expect(await erp.collection("mcp_purchase_operations").findOne({ operationId: closedPeriod })).toMatchObject({ status: "PENDING" })
+        await erp.collection("financial_months").updateOne({ churchId }, { $set: { closed: false } })
+        const cancelled = await makeDraft()
+        expect((await json("/purchase-confirmation/cancel", {operationId: cancelled, cancel:true}, registrar)).status).toBe(200)
+        const cancelledResult = await confirm(cancelled)
+        expect((await cancelledResult.json() as {status:string}).status).toBe("CANCELLED")
+        expect(await erp.collection("purchases").countDocuments()).toBe(3)
+        const uncertain = await makeDraft()
+        const lost = diagnostic.mockImplementationOnce(async callback => {
+          await actualRun(callback)
+          throw new Error("Synthetic commit acknowledgement lost")
+        })
+        try {
+          const response = await confirm(uncertain)
+          expect(response.status).toBe(200)
+          const {receipt} = await response.json() as {receipt: {purchaseId:string}}
+          const stored = await erp.collection("purchases").findOne({purchaseId:receipt.purchaseId})
+          expect(stored).not.toBeNull()
+          expect(deleted).not.toContain(stored?.invoice)
+          const replay = await (await confirm(uncertain)).json() as {receipt:{purchaseId:string}}
+          expect(replay.receipt.purchaseId).toBe(receipt.purchaseId)
+          expect(await erp.collection("financial_records").countDocuments()).toBe(4)
+        } finally { lost.mockRestore() }
+
+        const resume = (id: string) => json("/purchase-confirmation/confirm", {operationId:id, confirm:true}, registrar)
+        const cancelledDuringUpload = await makeDraft()
+        afterUpload = async () => {
+          const cancelled = await json("/purchase-confirmation/cancel", {operationId:cancelledDuringUpload, cancel:true}, registrar)
+          expect((await cancelled.json() as {status:string}).status).toBe("CANCELLED")
+        }
+        expect((await (await confirm(cancelledDuringUpload)).json() as {status:string}).status).toBe("CANCELLED")
+        expect(deleted).toContain("synthetic-invoice-" + uploads)
+        expect(await erp.collection("financial_records").countDocuments()).toBe(4)
+        afterUpload = undefined
+
+        const interrupted = await makeDraft()
+        const record = spyOn(RecordPurchase.prototype, "execute").mockRejectedValueOnce(new Error("Synthetic interrupted before accounting"))
+        try {
+          expect((await confirm(interrupted)).status).toBe(503)
+        } finally { record.mockRestore() }
+        const claim = await erp.collection("mcp_purchase_operations").findOne({operationId:interrupted})
+        expect(claim?.status).toBe("CONFIRMING")
+        expect(deleted).not.toContain(claim?.invoice)
+        expect(await erp.collection("financial_records").countDocuments()).toBe(4)
+        // A rename while CONFIRMING is also rejected on resume when no
+        // deterministic purchase has been created yet.
+        await erp.collection("financial_concepts").updateOne(
+          { churchId, financialConceptId: args.financialConceptId },
+          { $set: { name: "Renamed during resume" } }
+        )
+        expect((await resume(interrupted)).status).toBe(409)
+        expect(await erp.collection("financial_records").countDocuments()).toBe(4)
+        await erp.collection("financial_concepts").updateOne(
+          { churchId, financialConceptId: args.financialConceptId },
+          { $set: { name: "Same synthetic concept" } }
+        )
+        await erp.collection("mcp_purchase_operations").updateOne({operationId:interrupted}, {$set:{expiresAt:new Date(0)}})
+        const cancellation = await json("/purchase-confirmation/cancel", {operationId:interrupted, cancel:true}, registrar)
+        expect((await cancellation.json() as {status:string}).status).toBe("CONFIRMING")
+        // Restart the boundary as a real process interruption would. No
+        // production rate limit is changed and the persisted claim survives.
+        await boundary!.close()
+        boundary = await McpHttpBoundary.open(config, createGloriaMcpReadCatalog())
+        const oversized = await json("/purchase-confirmation/confirm", {operationId:interrupted, confirm:true, padding:"x".repeat(OAUTH_BODY_BYTES)}, registrar)
+        expect(oversized.status).toBe(413)
+        expect(await erp.collection("financial_records").countDocuments()).toBe(4)
+        const beforeResume = uploads
+        const [retry1,retry2] = await Promise.all([resume(interrupted),resume(interrupted)])
+        expect(retry1.status).toBe(200)
+        expect(retry2.status).toBe(200)
+        const receipt1 = (await retry1.json() as any).receipt
+        const receipt2 = (await retry2.json() as any).receipt
+        expect(receipt1.purchaseId).toBe(receipt2.purchaseId)
+        expect(uploads).toBe(beforeResume)
+        expect(await erp.collection("financial_records").countDocuments()).toBe(5)
+
+        const receiptInterrupted = await makeDraft()
+        const complete = spyOn(McpPurchaseOperationMongoRepository.prototype,"completeConfirmation").mockRejectedValueOnce(new Error("Synthetic interrupted before receipt"))
+        try {
+          const incomplete = await confirm(receiptInterrupted)
+          expect(incomplete.status).toBe(200)
+          expect((await incomplete.json() as {status:string}).status).toBe("CONFIRMING")
+        } finally { complete.mockRestore() }
+        expect(await erp.collection("financial_records").countDocuments()).toBe(6)
+        const receiptUpload = uploads
+        const recovered = await resume(receiptInterrupted)
+        expect(recovered.status).toBe(200)
+        expect((await recovered.json() as {status:string}).status).toBe("CONFIRMED")
+        expect(uploads).toBe(receiptUpload)
+        expect(await erp.collection("financial_records").countDocuments()).toBe(6)
+
+        const expired = await makeDraft()
+        await erp.collection("mcp_purchase_operations").updateOne({operationId:expired}, {$set:{expiresAt:new Date(0)}})
+        expect((await (await confirm(expired)).json() as {status:string}).status).toBe("EXPIRED")
+        const foreignDraft = await makeDraft()
+        const otherLogin = await book!.login({email:financeOtherEmail,password})
+        const headers = new Headers({cookie:otherLogin.headers.getSetCookie().map(v=>v.split(";")[0]).join("; ")})
+        const before = uploads
+        expect((await confirm(foreignDraft,pdf,publicOrigin,headers)).status).toBe(404)
+        expect(uploads).toBe(before)
+        const revoked = await makeDraft()
+        afterUpload = async () => {
+          await RolePermissionMongoRepository.getInstance().replacePermissions(churchId, roleId, [contextPermission])
+        }
+        const denied = await confirm(revoked)
+        expect(denied.status).toBe(403)
+        expect(deleted).toContain("synthetic-invoice-" + uploads)
+        expect(await erp.collection("mcp_purchase_operations").findOne({operationId:revoked})).toMatchObject({status:"PENDING"})
+        expect(await erp.collection("financial_records").countDocuments()).toBe(6)
+        afterUpload = undefined
+      } finally {
+        await sdk.close()
+      }
+    } finally {
+      ids.mockRestore()
+      diagnostic.mockRestore()
+      storage.mockRestore()
+    }
+  }, 60000)
+
   it("resolves registered nested OAuth endpoints before blocking unknown income descendants", async () => {
     await startBoundary("income", true)
     await seedIncomeFixture()
@@ -3818,6 +4174,39 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     for (const path of ["/interaction/unknown", "/interaction/oauth/oauth2/register", "/interaction/oauth/oauth2/introspect"]) {
       expect((await request(path)).status).toBe(404)
     }
+  }, 20000)
+
+  it("resolves registered nested OAuth endpoints before blocking unknown purchase descendants", async () => {
+    await startBoundary("purchase", true)
+    const permission = MCP_PURCHASE_TOOL_POLICY.permissionsAnyOf[0]
+    await storePermissions([permission])
+    await RolePermissionMongoRepository.getInstance().replacePermissions(
+      churchId,
+      roleId,
+      [permission]
+    )
+    await erp.collection(Church.collectionName()).updateOne(
+      { churchId },
+      { $set: { name: "Synthetic first church" } }
+    )
+    const scopes = [MCP_PURCHASE_TOOL_POLICY.scope, "offline_access"]
+    const authorization = await begin(scopes)
+    expect((await request(authorization.login.pathname + authorization.login.search)).status).toBe(200)
+    const flow = await logged(authorization)
+    expect((await request("/interaction/consent?" + flow.query, { headers: flow.cookie })).status).toBe(200)
+    const target = await redirect(await json("/interaction/oauth/oauth2/consent", {
+      accept: true, scope: scopes.join(" "), oauth_query: flow.query,
+    }, flow.cookie))
+    expect(target.searchParams.get("state")).toBe(authorization.state)
+    const response = await exchange({
+      grant_type: "authorization_code", code: target.searchParams.get("code")!,
+      redirect_uri: redirectUri, code_verifier: authorization.codeVerifier,
+    })
+    expect(response.status).toBe(200)
+    const token = (await response.json()) as { access_token: string }
+    expect(Boolean(token.access_token)).toBe(true)
+    for (const path of ["/interaction/unknown", "/interaction/oauth/oauth2/register", "/interaction/oauth/oauth2/introspect"])
+      expect((await request(path)).status).toBe(404)
   }, 20000)
 
   it("confirms or cancels income only through the first-party session and atomically commits the exact ledger receipt", async () => {

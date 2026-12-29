@@ -1,3 +1,6 @@
+import { purchaseConfirmationPage } from "./McpPurchaseConfirmationPage"
+import { MCP_PURCHASE_TOOL_POLICY } from "./McpPurchaseToolPolicy"
+import { McpPurchaseOperationError } from "../../domain/exceptions/McpPurchaseOperationError"
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
 import { APIError } from "better-auth/api"
@@ -66,6 +69,7 @@ const boundarySchema = z.strictObject({
   oauth: mcpOAuthConfigSchema,
   connectionsPage: mcpOAuthConfigSchema.shape.loginPage,
   expenseConfirmationPage: mcpOAuthConfigSchema.shape.loginPage.optional(),
+  purchaseConfirmationPage: mcpOAuthConfigSchema.shape.loginPage.optional(),
   incomeConfirmationPage: mcpOAuthConfigSchema.shape.loginPage.optional(),
   verifier: z.strictObject({
     clientId: z.string().min(1),
@@ -90,6 +94,9 @@ const ALLOWED_METHODS: Record<McpEndpoint, readonly string[]> = {
   "expense-page": ["GET"],
   "expense-confirm": ["POST"],
   "expense-cancel": ["POST"],
+  "purchase-page": ["GET"],
+  "purchase-confirm": ["POST"],
+  "purchase-cancel": ["POST"],
   "income-page": ["GET"],
   "income-confirm": ["POST"],
   "income-cancel": ["POST"],
@@ -116,6 +123,7 @@ function interactionEndpoint(endpoint: McpEndpoint): boolean {
     endpoint === "consent-page" ||
     endpoint === "connections-page" ||
     endpoint === "expense-page" ||
+    endpoint === "purchase-page" ||
     endpoint === "income-page"
   )
 }
@@ -127,6 +135,8 @@ function interactionMutation(endpoint: McpEndpoint): boolean {
     endpoint === "connections-disconnect" ||
     endpoint === "expense-confirm" ||
     endpoint === "expense-cancel" ||
+    endpoint === "purchase-confirm" ||
+    endpoint === "purchase-cancel" ||
     endpoint === "income-confirm" ||
     endpoint === "income-cancel"
   )
@@ -435,6 +445,9 @@ export class McpHttpBoundary {
       expensePage = config.expenseConfirmationPage
         ? new URL(config.expenseConfirmationPage)
         : null
+    const purchasePage = config.purchaseConfirmationPage
+      ? new URL(config.purchaseConfirmationPage)
+      : null
     const reservedPage = (path: string) =>
       path === "/" ||
       [MCP_HTTP_PATH, issuer.pathname, "/.well-known"].some(
@@ -459,6 +472,13 @@ export class McpHttpBoundary {
           expensePage.pathname + "/cancel",
         ]
       : []
+    const purchasePaths = purchasePage
+      ? [
+          purchasePage.pathname,
+          purchasePage.pathname + "/confirm",
+          purchasePage.pathname + "/cancel",
+        ]
+      : []
     if (
       config.oauth.scopes.includes(MCP_EXPENSE_TOOL_POLICY.scope) !==
         (expensePage !== null) ||
@@ -473,6 +493,22 @@ export class McpHttpBoundary {
                 consentPage.pathname,
                 ...managementPaths,
                 ...incomePaths,
+              ].includes(path)
+          ))) ||
+      config.oauth.scopes.includes(MCP_PURCHASE_TOOL_POLICY.scope) !==
+        (purchasePage !== null) ||
+      (purchasePage !== null &&
+        (purchasePage.origin !== issuer.origin ||
+          purchasePage.pathname.endsWith("/") ||
+          purchasePaths.some(
+            (path) =>
+              reservedPage(path) ||
+              [
+                loginPage.pathname,
+                consentPage.pathname,
+                ...managementPaths,
+                ...incomePaths,
+                ...expensePaths,
               ].includes(path)
           ))) ||
       config.oauth.scopes.includes(MCP_INCOME_TOOL_POLICY.scope) !==
@@ -508,15 +544,16 @@ export class McpHttpBoundary {
       reservedPage(consentPage.pathname)
     )
       throw new Error("Invalid MCP boundary origin/path policy")
-    const registry = new McpToolRegistry(
-      [
-        ...tools,
-        ...(incomePage ? createGloriaMcpIncomeCatalog(incomePage) : []),
-      ],
-      config.oauth.scopes
-    )
     const security = await McpSecurity.open(config.oauth)
     try {
+      const registry = new McpToolRegistry(
+        [
+          ...tools,
+          ...(incomePage ? createGloriaMcpIncomeCatalog(incomePage) : []),
+          ...(purchasePage ? security.purchaseTools(purchasePage) : []),
+        ],
+        config.oauth.scopes
+      )
       const raw = await security.metadata()
       if (
         raw.issuer !== config.oauth.issuer ||
@@ -574,6 +611,14 @@ export class McpHttpBoundary {
     if (path === managementPath) return "connections-page"
     if (path === managementPath + "/login") return "connections-login"
     if (path === managementPath + "/disconnect") return "connections-disconnect"
+    const purchasePath = this.#config.purchaseConfirmationPage
+      ? new URL(this.#config.purchaseConfirmationPage).pathname
+      : undefined
+    if (purchasePath) {
+      if (path === purchasePath) return "purchase-page"
+      if (path === purchasePath + "/confirm") return "purchase-confirm"
+      if (path === purchasePath + "/cancel") return "purchase-cancel"
+    }
     const incomePath = this.#config.incomeConfirmationPage
       ? new URL(this.#config.incomeConfirmationPage).pathname
       : undefined
@@ -608,7 +653,8 @@ export class McpHttpBoundary {
       path === this.#issuer.pathname ||
       path.startsWith(this.#issuer.pathname + "/") ||
       (incomePath && path.startsWith(incomePath + "/")) ||
-      (expensePath && path.startsWith(expensePath + "/"))
+      (expensePath && path.startsWith(expensePath + "/")) ||
+      (purchasePath && path.startsWith(purchasePath + "/"))
     )
       return "blocked"
   }
@@ -747,6 +793,35 @@ export class McpHttpBoundary {
     mcpRequestId: string
   ): Promise<Response> {
     if (endpoint === "blocked") return errorResponse(404, "not_found")
+    if (endpoint === "purchase-page") {
+      const language = request.headers.get("accept-language")
+      const params = new URL(request.url).searchParams
+      const operationId = incomeOperationId.safeParse(params.get("operationId"))
+      if (params.size !== 1 || !operationId.success)
+        return interactionErrorPage(language, 400)
+      try {
+        const preview = await this.#security.previewPurchase(
+          request.headers,
+          operationId.data
+        )
+        return purchaseConfirmationPage(
+          preview,
+          language,
+          new URL(this.#config.purchaseConfirmationPage!).pathname,
+          new URL(this.#config.connectionsPage).pathname + "/login",
+          operationId.data
+        )
+      } catch (error) {
+        return interactionErrorPage(
+          language,
+          error instanceof McpAuthorizationError ||
+            (error instanceof McpPurchaseOperationError &&
+              error.name === "MCP_PURCHASE_NOT_FOUND")
+            ? 404
+            : 503
+        )
+      }
+    }
     if (endpoint === "income-page") {
       const language = request.headers.get("accept-language")
       const params = new URL(request.url).searchParams
@@ -865,6 +940,7 @@ export class McpHttpBoundary {
           })
         : Response.json(data)
     }
+    if (endpoint === "purchase-confirm") return this.confirmPurchase(request)
     let body: string | undefined, parsedBody: unknown
     if (request.method === "POST") {
       const contentType = request.headers.get("content-type")
@@ -904,7 +980,130 @@ export class McpHttpBoundary {
       return this.manageIncome(normalized, endpoint)
     if (endpoint === "expense-confirm" || endpoint === "expense-cancel")
       return this.manageExpense(normalized, endpoint)
+    if (endpoint === "purchase-cancel") {
+      try {
+        const body = await readJson(normalized, incomeCancelBody)
+        const result = await this.#security.cancelPurchase(
+          normalized.headers,
+          body.operationId
+        )
+        return result
+          ? Response.json(result)
+          : errorResponse(401, "invalid_session")
+      } catch (error) {
+        return this.purchaseError(error)
+      }
+    }
     return this.#security.handle(normalized)
+  }
+  private async confirmPurchase(request: Request): Promise<Response> {
+    try {
+      if (
+        request.headers.has("content-encoding") &&
+        request.headers.get("content-encoding") !== "identity"
+      )
+        return errorResponse(415, "unsupported_media_type")
+      if (isJsonContentType(request.headers.get("content-type"))) {
+        const normalized = canonicalRequest(
+          request,
+          new URL(request.url),
+          await readMcpBody(request, OAUTH_BODY_BYTES)
+        )
+        const body = await readJson(normalized, incomeConfirmBody)
+        const result = await this.#security.confirmPurchase(
+          normalized.headers,
+          body.operationId
+        )
+        return result
+          ? Response.json(result)
+          : errorResponse(401, "invalid_session")
+      }
+      const contentType = request.headers.get("content-type") ?? ""
+      if (!contentType.toLowerCase().startsWith("multipart/form-data;"))
+        return errorResponse(415, "unsupported_media_type")
+      // Match the existing purchase UI's 10 MiB limit and the ERP upload caps.
+      const maxFileBytes = Math.min(
+        10 * 1024 * 1024,
+        Number(process.env.UPLOAD_MAX_FILE_BYTES ?? 25 * 1024 * 1024)
+      )
+      const maxBodyBytes = Number(
+        process.env.UPLOAD_MAX_BODY_BYTES ?? 25 * 1024 * 1024
+      )
+      if (
+        !Number.isSafeInteger(maxFileBytes) ||
+        maxFileBytes <= 0 ||
+        !Number.isSafeInteger(maxBodyBytes) ||
+        maxBodyBytes <= 0
+      )
+        throw new Error("Invalid ERP upload configuration")
+      const bytes = await readMcpBody(
+        request,
+        Math.min(maxBodyBytes, maxFileBytes + 16 * 1024),
+        true
+      )
+      let form: Awaited<ReturnType<Response["formData"]>>
+      try {
+        form = await new Response(new Uint8Array(bytes), {
+          headers: { "Content-Type": contentType },
+        }).formData()
+      } catch {
+        return errorResponse(400, "invalid_request")
+      }
+      const operationId = incomeOperationId.safeParse(form.get("operationId"))
+      const invoice = form.get("file")
+      if (
+        [...form.keys()].length !== 2 ||
+        !operationId.success ||
+        !(invoice instanceof File) ||
+        !invoice.size
+      )
+        return errorResponse(400, "invalid_request")
+      if (invoice.size > maxFileBytes)
+        return errorResponse(413, "payload_too_large")
+      // Same formats as FormPurchaseCash; the ERP uploader already accepts PDF/image MIME types.
+      const header = Buffer.from(await invoice.arrayBuffer()).subarray(0, 12)
+      const allowed =
+        invoice.type === "application/pdf"
+          ? header.subarray(0, 5).equals(Buffer.from("%PDF-"))
+          : invoice.type === "image/jpeg"
+            ? header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff
+            : invoice.type === "image/png"
+              ? header
+                  .subarray(0, 8)
+                  .equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+              : invoice.type === "image/webp"
+                ? header.toString("ascii", 0, 4) === "RIFF" &&
+                  header.toString("ascii", 8, 12) === "WEBP"
+                : false
+      if (!allowed || !/\.(pdf|jpe?g|png|webp)$/i.test(invoice.name))
+        return errorResponse(415, "unsupported_media_type")
+      const result = await this.#security.confirmPurchase(
+        request.headers,
+        operationId.data,
+        invoice
+      )
+      return result
+        ? Response.json(result)
+        : errorResponse(401, "invalid_session")
+    } catch (error) {
+      if (error instanceof McpHttpInputError) throw error
+      return this.purchaseError(error)
+    }
+  }
+  private purchaseError(error: unknown): Response {
+    if (error instanceof APIError && error.statusCode === 400)
+      return errorResponse(400, "invalid_request")
+    if (error instanceof McpAuthorizationError)
+      return errorResponse(403, "authorization_denied")
+    if (error instanceof McpPurchaseOperationError) {
+      if (error.name === "MCP_PURCHASE_NOT_FOUND")
+        return errorResponse(404, "not_found")
+      if (error.name === "MCP_PURCHASE_OUTCOME_UNKNOWN")
+        return errorResponse(503, "outcome_unknown")
+    }
+    if (error instanceof DomainException)
+      return errorResponse(409, "operation_rejected")
+    return errorResponse(503, "outcome_unknown")
   }
   private async manageIncome(
     request: Request,

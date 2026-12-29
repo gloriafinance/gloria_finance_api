@@ -1,3 +1,7 @@
+import { McpPurchasePreparation } from "../mcp/McpPurchasePreparation"
+import { createMcpPurchaseTools } from "../mcp/McpPurchaseTools"
+import { McpPurchaseOperationMongoRepository } from "../persistence/McpPurchaseOperationMongoRepository"
+import { MCP_PURCHASE_TOOL_POLICY } from "../mcp/McpPurchaseToolPolicy"
 import { FindChurchById } from "@/Church/applications/church/FindChurchById"
 import { McpExpensePreparation } from "../mcp/McpExpensePreparation"
 import { createGloriaMcpExpenseCatalog } from "../mcp/McpExpenseTools"
@@ -49,19 +53,22 @@ export class McpSecurity {
   #provider: McpOAuthProvider
   #toolAuthorization: AuthorizeMcpTool
   #expense: McpExpensePreparation | null
+  #purchase: McpPurchasePreparation | null
   #income: ManageMcpIncomeOperation | null
   private constructor(
     policy: McpMongoPolicy,
     provider: McpOAuthProvider,
     toolAuthorization: AuthorizeMcpTool,
     income: ManageMcpIncomeOperation | null,
-    expense: McpExpensePreparation | null
+    expense: McpExpensePreparation | null,
+    purchase: McpPurchasePreparation | null
   ) {
     this.#policy = policy
     this.#provider = provider
     this.#toolAuthorization = toolAuthorization
     this.#income = income
     this.#expense = expense
+    this.#purchase = purchase
   }
 
   static async open(config: McpOAuthConfig): Promise<McpSecurity> {
@@ -81,6 +88,9 @@ export class McpSecurity {
     }
     if (config.scopes.includes(MCP_EXPENSE_TOOL_POLICY.scope)) {
       await McpExpenseOperationMongoRepository.getInstance().initializeIndexes()
+    }
+    if (config.scopes.includes(MCP_PURCHASE_TOOL_POLICY.scope)) {
+      await McpPurchaseOperationMongoRepository.getInstance().initializeIndexes()
     }
     await policy.assertCurrent()
     const identity = new ResolveMcpIdentity(users, churches)
@@ -144,6 +154,14 @@ export class McpSecurity {
                 FinancialConfigurationMongoRepository.getInstance()
               ),
               createCreateFinancialRecord()
+            )
+          : null,
+        config.scopes.includes(MCP_PURCHASE_TOOL_POLICY.scope)
+          ? new McpPurchasePreparation(
+              McpPurchaseOperationMongoRepository.getInstance(),
+              identity,
+              toolAuthorization,
+              MCP_PURCHASE_TOOL_POLICY
             )
           : null
       )
@@ -268,6 +286,38 @@ export class McpSecurity {
   cancelExpense(headers: Headers, operationId: string) {
     return this.expenseSession(headers, (expense, userId) =>
       expense.cancel(userId, operationId)
+    )
+  }
+
+  purchaseTools(confirmationPage: URL) {
+    if (!this.#purchase) throw new Error("Purchase interaction unavailable")
+    return createMcpPurchaseTools(this.#purchase, confirmationPage)
+  }
+
+  private purchaseSession<T>(
+    headers: Headers,
+    work: (purchase: McpPurchasePreparation, userId: string) => Promise<T>
+  ): Promise<T | null> {
+    return this.current(async () => {
+      if (!this.#purchase) throw new Error("Purchase interaction unavailable")
+      const userId = await this.#provider.authenticatedUser(headers)
+      return userId ? work(this.#purchase, userId) : null
+    })
+  }
+
+  previewPurchase(headers: Headers, operationId: string) {
+    return this.purchaseSession(headers, (purchase, userId) =>
+      purchase.preview(userId, operationId)
+    )
+  }
+  confirmPurchase(headers: Headers, operationId: string, invoice?: File) {
+    return this.purchaseSession(headers, (purchase, userId) =>
+      purchase.confirm(userId, operationId, invoice)
+    )
+  }
+  cancelPurchase(headers: Headers, operationId: string) {
+    return this.purchaseSession(headers, (purchase, userId) =>
+      purchase.cancel(userId, operationId)
     )
   }
 

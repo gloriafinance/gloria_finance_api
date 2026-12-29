@@ -10,6 +10,7 @@ import {
   type McpOAuthConfig,
 } from "../oauth/McpOAuthConfig"
 import { MCP_EXPENSE_TOOL_POLICY } from "./McpExpenseToolPolicy"
+import { MCP_PURCHASE_TOOL_POLICY } from "./McpPurchaseToolPolicy"
 import { MCP_INCOME_TOOL_POLICY } from "./McpIncomeToolPolicy"
 import {
   createGloriaMcpReadCatalog,
@@ -71,6 +72,8 @@ export function readMcpOAuthConfig(): McpOAuthConfig {
     scopes.push(MCP_INCOME_TOOL_POLICY.scope)
   if (readFlag("MCP_EXPENSE_ENABLED", false))
     scopes.push(MCP_EXPENSE_TOOL_POLICY.scope)
+  if (readFlag("MCP_PURCHASE_ENABLED", false))
+    scopes.push(MCP_PURCHASE_TOOL_POLICY.scope)
   const erpMongoUri = required("MONGO_URI")
   const parsed = mcpOAuthConfigSchema.safeParse({
     mongoUri:
@@ -112,6 +115,9 @@ export function readMcpRuntimeConfig(): McpHttpBoundaryConfig | undefined {
     }),
     ...(oauth.scopes.includes(MCP_EXPENSE_TOOL_POLICY.scope) && {
       expenseConfirmationPage: publicOrigin + "/expense-confirmation",
+    }),
+    ...(oauth.scopes.includes(MCP_PURCHASE_TOOL_POLICY.scope) && {
+      purchaseConfirmationPage: publicOrigin + "/purchase-confirmation",
     }),
     verifier: {
       clientId: required("MCP_VERIFIER_CLIENT_ID"),
