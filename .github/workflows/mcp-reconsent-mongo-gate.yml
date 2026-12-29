@@ -1,0 +1,41 @@
+name: Isolated MCP reconsent Mongo gate
+on:
+  push:
+    branches:
+      - qa/mcp-reconsent-mongo-gate
+permissions:
+  contents: read
+jobs:
+  verify-reconsent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.5.0'
+      - run: bun install --frozen-lockfile
+      - name: Start disposable loopback replica set
+        run: |
+          docker run --rm -d --name mcpqa -p 127.0.0.1:27017:27017 mongo:7.0.26 --replSet mcpqa --bind_ip_all --quiet
+          for i in $(seq 1 45); do
+            if docker exec mcpqa mongosh --quiet --eval 'db.adminCommand({ping:1}).ok' | grep -qx 1; then break; fi
+            sleep 1
+          done
+          docker exec mcpqa mongosh --quiet --eval 'rs.initiate({_id:"mcpqa",members:[{_id:0,host:"127.0.0.1:27017"}]})'
+          for i in $(seq 1 45); do
+            if docker exec mcpqa mongosh --quiet --eval 'db.hello().isWritablePrimary' | grep -qx true; then exit 0; fi
+            sleep 1
+          done
+          echo "Replica set did not become primary"; exit 1
+      - name: Real migration and persistence cases
+        run: |
+          env -i PATH="$PATH" HOME="$HOME" NODE_ENV=test CACHE_DRIVER=memory BUCKET_FILES=synthetic-mcp CLOUD_PROVIDER=gcp MONGO_TEST_URI='mongodb://127.0.0.1:27017/?replicaSet=mcpqa' bun --no-env-file test test/SecuritySystem/infrastructure/McpGrantMongoRepository.integration.spec.ts
+      - name: Real OAuth reconsent and token scope cases
+        run: |
+          env -i PATH="$PATH" HOME="$HOME" NODE_ENV=test CACHE_DRIVER=memory BUCKET_FILES=synthetic-mcp CLOUD_PROVIDER=gcp MONGO_TEST_URI='mongodb://127.0.0.1:27017/?replicaSet=mcpqa' bun --no-env-file test test/SecuritySystem/infrastructure/McpOAuthProvider.integration.spec.ts --test-name-pattern 'extends an existing host'
+      - name: Stop disposable database
+        if: always()
+        run: docker rm -f mcpqa || true
