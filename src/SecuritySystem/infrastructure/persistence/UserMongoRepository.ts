@@ -125,7 +125,7 @@ export class UserMongoRepository
     const collection = await this.collection()
 
     await collection.updateOne(
-      { _id: new ObjectId(user.getId()) },
+      { userId: user.getUserId() },
       {
         $set: {
           password: user.getPassword(),

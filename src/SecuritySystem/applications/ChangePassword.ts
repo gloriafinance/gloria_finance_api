@@ -1,10 +1,10 @@
 import {
-  IPasswordAdapter,
-  IUserRepository,
+  type IPasswordAdapter,
+  type IUserRepository,
   User,
   UserNotFound,
 } from "../domain"
-import { Logger } from "../../Shared/adapter"
+import { Logger } from "@/Shared/adapter"
 
 export class ChangePassword {
   private logger = Logger("ChangePassword")
