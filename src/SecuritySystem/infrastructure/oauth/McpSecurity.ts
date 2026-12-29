@@ -52,7 +52,11 @@ import { RolePermissionMongoRepository } from "../persistence/RolePermissionMong
 import { UserAssignmentMongoRepository } from "../persistence/UserAssignmentMongoRepository"
 import { UserMongoRepository } from "../persistence/UserMongoRepository"
 import { McpOAuthProvider } from "./McpOAuthProvider"
-import type { McpClientRegistration, McpOAuthConfig } from "./McpOAuthConfig"
+import type {
+  McpClientRegistration,
+  McpClientScopeUpdate,
+  McpOAuthConfig,
+} from "./McpOAuthConfig"
 
 /** The composition used by the future HTTP boundary. No injected fake dependencies. */
 export class McpSecurity {
@@ -201,6 +205,9 @@ export class McpSecurity {
   }
   preregister(headers: Headers, request: McpClientRegistration) {
     return this.current(() => this.#provider.preregister(headers, request))
+  }
+  extendHostScopes(headers: Headers, request: McpClientScopeUpdate) {
+    return this.current(() => this.#provider.extendHostScopes(headers, request))
   }
   metadata() {
     return this.current(() => this.#provider.metadata())

@@ -900,7 +900,8 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
     hostClient: PilotClient,
     instance = provider,
     redirectUri = host.redirectUris[0]!,
-    omitResource = false
+    omitResource = false,
+    requestedScopes = scopes
   ): Promise<OAuthFlow> {
     const verifierValue = randomBytes(32).toString("base64url")
     const challenge = createHash("sha256")
@@ -915,7 +916,7 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
       client_id: hostClient.clientId,
       redirect_uri: redirectUri,
       resource: config.resource,
-      scope: scopes.join(" "),
+      scope: requestedScopes.join(" "),
       code_challenge: challenge,
       code_challenge_method: "S256",
       state,
@@ -963,10 +964,18 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
     }
   }
 
-  async function approve(flow: OAuthFlow, instance = provider) {
+  async function approve(
+    flow: OAuthFlow,
+    instance = provider,
+    selectedScopes = scopes
+  ) {
     const response = await submitJson(
       "/oauth2/consent",
-      { accept: true, scope: scopes.join(" "), oauth_query: flow.signed },
+      {
+        accept: true,
+        scope: selectedScopes.join(" "),
+        oauth_query: flow.signed,
+      },
       flow.cookie,
       instance
     )
@@ -1049,6 +1058,148 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
       omitResource
     )
   }
+
+  it("extends an existing host without widening its live grant or tokens; new scope requires consent", async () => {
+    const { hostClient, verifierClient } = await pilot()
+    const flow = await openFlow(hostClient)
+    const original = await issued(await exchange(flow, await approve(flow)))
+    const oldAuthorization = await provider.verifyAccessToken(
+      original.access_token,
+      verifierClient
+    )
+    expect(oldAuthorization?.scopes).toEqual(scopes)
+    const oldGrants = await erpDb
+      .collection(McpGrant.collectionName())
+      .find({})
+      .toArray()
+    const oldTokens = await authDb
+      .collection("oauthAccessToken")
+      .find({})
+      .toArray()
+    const oldRefresh = await authDb
+      .collection("oauthRefreshToken")
+      .find({})
+      .toArray()
+    const existingClient = await authDb
+      .collection("oauthClient")
+      .findOne({ clientId: hostClient.clientId })
+    const links = await authDb
+      .collection("oauthClientResource")
+      .find({})
+      .toArray()
+    const newScope = "mcp:income:record"
+    const expandedScopes = [...scopes, newScope]
+    const expanded = await McpOAuthProvider.open(
+      { ...config, scopes: expandedScopes },
+      dependencies,
+      topology
+    )
+    try {
+      const registrarResult = await expanded.login({
+        email: operator.email,
+        password,
+      })
+      const registrar = new Headers({
+        cookie: registrarResult.headers
+          .getSetCookie()
+          .map((v) => v.split(";")[0])
+          .join("; "),
+      })
+      expect(
+        await expanded.extendHostScopes(registrar, {
+          kind: "host-scope-update",
+          clientId: hostClient.clientId,
+          addScopes: [newScope],
+        })
+      ).toEqual({
+        kind: "host-scope-update",
+        clientId: hostClient.clientId,
+        scopes: expandedScopes,
+      })
+      expect(await authDb.collection("oauthClient").countDocuments()).toBe(2)
+      const after = await authDb
+        .collection("oauthClient")
+        .findOne({ clientId: hostClient.clientId })
+      expect(after?._id).toEqual(existingClient?._id)
+      expect(after?.redirectUris).toEqual(existingClient?.redirectUris)
+      expect(after?.tokenEndpointAuthMethod).toEqual(
+        existingClient?.tokenEndpointAuthMethod
+      )
+      expect(
+        await authDb.collection("oauthClientResource").find({}).toArray()
+      ).toEqual(links)
+      expect(
+        await erpDb.collection(McpGrant.collectionName()).find({}).toArray()
+      ).toEqual(oldGrants)
+      expect(
+        await authDb.collection("oauthAccessToken").find({}).toArray()
+      ).toEqual(oldTokens)
+      expect(
+        await authDb.collection("oauthRefreshToken").find({}).toArray()
+      ).toEqual(oldRefresh)
+      const stillOld = await expanded.verifyAccessToken(
+        original.access_token,
+        verifierClient
+      )
+      expect(stillOld?.scopes).toEqual(scopes)
+      expect(stillOld?.grantId).toBe(oldAuthorization?.grantId)
+
+      // A refresh cannot acquire the newly allowed scope.
+      const attempted = await tokenRequest(
+        {
+          grant_type: "refresh_token",
+          client_id: hostClient.clientId,
+          refresh_token: original.refresh_token,
+          scope: expandedScopes.join(" "),
+        },
+        expanded
+      )
+      expect(attempted.status).toBe(400)
+      const fresh = await openFlow(
+        hostClient,
+        expanded,
+        host.redirectUris[0]!,
+        false,
+        expandedScopes
+      )
+      // A new flow reached the consent page, not a code or token.
+      expect(new URLSearchParams(fresh.signed).get("scope")).toBe(
+        expandedScopes.join(" ")
+      )
+      const approved = await approve(fresh, expanded, expandedScopes)
+      const current = await issued(
+        await tokenRequest(
+          {
+            grant_type: "authorization_code",
+            client_id: hostClient.clientId,
+            redirect_uri: host.redirectUris[0]!,
+            code: approved,
+            code_verifier: fresh.verifier,
+          },
+          expanded
+        )
+      )
+      const authorization = await expanded.verifyAccessToken(
+        current.access_token,
+        verifierClient
+      )
+      expect(authorization?.scopes).toEqual(expandedScopes)
+      expect(authorization?.grantId).not.toBe(oldAuthorization?.grantId)
+      expect(
+        await expanded.verifyAccessToken(original.access_token, verifierClient)
+      ).toBeNull()
+    } finally {
+      await expanded.close()
+      // Restore the fixture scope policy for the next test, without touching
+      // any real resources; provider startup merges the configured catalogue.
+      const restore = await McpOAuthProvider.open(
+        config,
+        dependencies,
+        topology
+      )
+      await restore.close()
+    }
+  }, 20000)
 
   it("rejects runtime OAuth query in operator login and malformed interaction redirects", async () => {
     const clients = await pilot()

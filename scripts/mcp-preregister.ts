@@ -3,7 +3,11 @@ import { createInterface } from "node:readline/promises"
 import { Writable } from "node:stream"
 import { MongoClientFactory } from "@abejarano/ts-mongodb-criteria"
 import { McpSecurity } from "@/SecuritySystem/infrastructure/oauth/McpSecurity"
-import { mcpClientRegistrationSchema } from "@/SecuritySystem/infrastructure/oauth/McpOAuthConfig"
+import { z } from "zod"
+import {
+  mcpClientRegistrationSchema,
+  mcpClientScopeUpdateSchema,
+} from "@/SecuritySystem/infrastructure/oauth/McpOAuthConfig"
 import { readMcpOAuthConfig } from "@/SecuritySystem/infrastructure/mcp/McpRuntime"
 
 export async function preregisterMcpClient(
@@ -12,9 +16,9 @@ export async function preregisterMcpClient(
   credentials: { email: string; password: string }
 ): Promise<void> {
   const config = readMcpOAuthConfig()
-  const request = mcpClientRegistrationSchema.safeParse(
-    JSON.parse(await readFile(requestFile, "utf8"))
-  )
+  const request = z
+    .union([mcpClientRegistrationSchema, mcpClientScopeUpdateSchema])
+    .safeParse(JSON.parse(await readFile(requestFile, "utf8")))
   if (!request.success) throw new Error("Invalid MCP registration request")
   // Refuse existing paths (including symlinks); reserve the private destination
   // before creating an OAuth client whose secret cannot be retrieved again.
@@ -30,7 +34,10 @@ export async function preregisterMcpClient(
         .map((value) => value.split(";")[0])
         .join("; "),
     })
-    const registered = await security.preregister(headers, request.data)
+    const registered =
+      request.data.kind === "host-scope-update"
+        ? await security.extendHostScopes(headers, request.data)
+        : await security.preregister(headers, request.data)
     await file.writeFile(JSON.stringify(registered, null, 2) + "\n")
     await file.sync()
   } finally {
@@ -83,7 +90,7 @@ async function main() {
     io.close()
     await preregisterMcpClient(requestFile, resultFile, { email, password })
     process.stderr.write(
-      "MCP client registered; credentials stored in the private result file.\n"
+      "MCP client operation completed; result stored in the private result file.\n"
     )
   } finally {
     io.close()

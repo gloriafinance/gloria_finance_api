@@ -47,7 +47,7 @@ explicit income flag. The OAuth provider merges the configured allowed scopes
 into the existing resource at startup, preserving its identity and client
 links. The startup equality check still fails closed on a mismatch. For a
 coordinated activation, restart with `MCP_INCOME_ENABLED=true`, verify the
-advertised scope, and privately preregister the approved income-capable host.
+advertised scope. Extend the existing approved host registration privately (see below), rather than create another client for each feature.
 The existing resource verifier remains valid. Existing read-only hosts and
 grants are unchanged; users must explicitly authorize the income scope, and
 the ERP financial-record creation permission is still mandatory.
@@ -131,6 +131,64 @@ must be handled with the same restrictions as the verifier. Registration does
 not confer permissions or bypass consent: the existing ERP RBAC and OAuth
 scope checks apply at execution. Never create registrations with manual
 MongoDB writes or a public DCR endpoint.
+
+## Extend scopes of an existing host (one registration per platform)
+
+Use the same private operator CLI and original client ID; do not create another
+client or change its redirect, authentication method or secret. For example, in
+a private request file, add only the desired scopes enabled by the current
+runtime:
+
+```json
+{
+  "kind": "host-scope-update",
+  "clientId": "<existing host client ID>",
+  "addScopes": ["mcp:income:prepare", "mcp:income:record", "mcp:income:bank"]
+}
+```
+
+```sh
+bun scripts/mcp-preregister.ts /private/mcp-host-scope-update.json /private/mcp-host-scope-update-result.json
+```
+
+The result path must be new and private (0600); it contains the same client ID
+and the complete allowed scope list, never a new secret. Keep the original
+credential result file. This is an addition-only operation: it rejects
+unconfigured scopes, disabled/non-host clients and the resource verifier.
+Run once per existing platform client as an authenticated authorized operator;
+do not run simultaneous scope updates of the same client (the provider API
+updates the scope list as one value). When a successful write acknowledgement
+is uncertain, repeat the same request with a new private result path, without
+re-registering the client. Use the same capability flags as the running API.
+
+The client registration's allowed scopes are not a grant. Existing access and
+refresh tokens retain their original consent; refresh cannot gain scopes.
+Configure the platform to request the newly allowed scopes with the original
+client ID and callback, then explicitly reauthorize the connection. New
+consent creates a fresh grant generation and revokes the previous generation
+for the same user/client. ERP RBAC is still checked. No public update endpoint
+or direct database edit is used.
+
+### ChatGPT: update the same plugin configuration
+
+The scope extension above changes only the Gloria Finance OAuth provider; it
+does not modify ChatGPT's configured scope request. For a directly connected
+custom MCP server, use the existing ChatGPT plugin connection's settings and
+refresh its metadata after the server change. Reauthorize the same connection
+with the intended scopes. Refreshing tool metadata alone is not new OAuth
+consent. See [Connect and test your plugin](https://developers.openai.com/plugins/deploy/connect-chatgpt).
+
+For an existing directory plugin, edit the package's existing MCP server
+entry in `mcp.json`. Preserve its server key, resource, provided client ID
+and authentication settings; include the full intended scope set in
+`extensions["com.openai"].auth.baseScopes`, including existing scopes.
+In the existing plugin's dashboard upload a new version, stage the MCP change,
+reconnect and scan, and publish only after approval. The staged configuration
+can request a callback URL; verify the exact URI matches the registered
+client, and coordinate any required callback change separately rather than
+create another client or accept a wildcard. Existing installations follow the
+published MCP configuration; OAuth users reauthorize when prompted without
+reinstalling the plugin. See [Update your MCP server](https://developers.openai.com/plugins/deploy/submission#update-your-mcp-server).
 
 ## Composition and shutdown
 
