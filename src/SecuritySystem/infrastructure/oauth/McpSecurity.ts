@@ -1,3 +1,12 @@
+import { CreateScheduleEvent } from "@/Schedule/application/CreateScheduleEvent"
+import { ScheduleEventMongoRepository } from "@/Schedule/infrastructure/persistence/ScheduleEventMongoRepository"
+import {
+  MemberMongoRepository,
+  ChurchDepartmentMongoRepository,
+} from "@/Church/infrastructure"
+import { McpAgendaOperationMongoRepository } from "../persistence/McpAgendaOperationMongoRepository"
+import { MCP_AGENDA_CREATE_POLICY } from "../mcp/McpAgendaToolPolicy"
+import { createMcpAgendaTools } from "../mcp/McpAgendaTools"
 import { BankMongoRepository } from "@/Banking/infrastructure/persistence/BankMongoRepository"
 import { FinanceRecordMongoRepository } from "@/Financial/infrastructure/persistence/FinanceRecordMongoRepository"
 import { StorageProviderService } from "@/Shared/infrastructure"
@@ -103,6 +112,9 @@ export class McpSecurity {
     }
     if (config.scopes.includes(MCP_PURCHASE_TOOL_POLICY.scope)) {
       await McpPurchaseOperationMongoRepository.getInstance().initializeIndexes()
+    }
+    if (config.scopes.includes(MCP_AGENDA_CREATE_POLICY.scope)) {
+      await McpAgendaOperationMongoRepository.getInstance().initializeIndexes()
     }
     await policy.assertCurrent()
     const identity = new ResolveMcpIdentity(users, churches)
@@ -247,6 +259,22 @@ export class McpSecurity {
   }
   disconnect(headers: Headers, grantId: string) {
     return this.current(() => this.#provider.disconnect(headers, grantId))
+  }
+
+  agendaTools() {
+    const members = MemberMongoRepository.getInstance()
+    const departments = ChurchDepartmentMongoRepository.getInstance()
+    return createMcpAgendaTools(
+      McpAgendaOperationMongoRepository.getInstance(),
+      members,
+      departments,
+      new CreateScheduleEvent(
+        ScheduleEventMongoRepository.getInstance(),
+        ChurchMongoRepository.getInstance(),
+        members,
+        departments
+      )
+    )
   }
 
   incomeTools(confirmationPage: URL, recordEnabled = false) {

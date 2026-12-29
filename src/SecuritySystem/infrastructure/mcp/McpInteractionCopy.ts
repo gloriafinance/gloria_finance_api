@@ -1,3 +1,4 @@
+import { MCP_AGENDA_CREATE_POLICY } from "./McpAgendaToolPolicy"
 import { MCP_READ_TOOL_POLICIES } from "./McpReadToolPolicy"
 import { MCP_EXPENSE_TOOL_POLICY } from "./McpExpenseToolPolicy"
 import { MCP_EXPENSE_RECORD_TOOL_POLICY } from "./McpExpenseRecordToolPolicy"
@@ -29,6 +30,9 @@ type InteractionCopy = {
   choose: string
   permit: string
   deny: string
+  agendaConsentTitle: string
+  agendaConsentIntro: string
+  agendaNote: string
   readOnly: string
   combinedConsentTitle: string
   combinedNote: string
@@ -81,6 +85,11 @@ const copies: Record<Language, InteractionCopy> = {
     choose: "Selecione pelo menos uma permissão de leitura.",
     permit: "Autorizar selecionadas",
     deny: "Negar acesso",
+    agendaConsentTitle: "Autorizar acesso e criação de eventos",
+    agendaConsentIntro:
+      "Escolha as permissões do aplicativo em nome da sua igreja.",
+    agendaNote:
+      "Se concedida, a autorização de agenda permite consultar nomes de membros e departamentos e criar eventos em rascunho, sem publicar nem enviar avisos. O Gloria Finance não pode verificar uma aprovação pessoal por operação no aplicativo.",
     readOnly:
       "Nenhuma destas permissões permite criar ou alterar registros. O acesso também depende das suas permissões atuais na igreja.",
     combinedConsentTitle:
@@ -128,6 +137,11 @@ const copies: Record<Language, InteractionCopy> = {
     noScript:
       "Esta página necessita de JavaScript para continuar com segurança.",
     scopes: {
+      [MCP_AGENDA_CREATE_POLICY.scope]: {
+        label: "Criar eventos em rascunho (delegado)",
+        detail:
+          "Consultar membros aprovados e departamentos ativos e criar eventos em rascunho. Não publica nem envia avisos.",
+      },
       [scope.churchContext.scope]: {
         label: "Contexto da igreja",
         detail: "Consultar o nome, idioma e fuso horário efetivos da igreja.",
@@ -214,6 +228,11 @@ const copies: Record<Language, InteractionCopy> = {
     choose: "Selecciona al menos un permiso de lectura.",
     permit: "Autorizar seleccionados",
     deny: "Denegar acceso",
+    agendaConsentTitle: "Autorizar acceso y creación de eventos",
+    agendaConsentIntro:
+      "Elige los permisos del aplicativo en nombre de tu iglesia.",
+    agendaNote:
+      "Si se concede, el permiso de agenda permite consultar nombres de miembros y departamentos y crear eventos como borrador, sin publicar ni enviar avisos. Gloria Finance no puede verificar una aprobación personal por operación en el aplicativo.",
     readOnly:
       "Ninguno de estos permisos permite crear ni cambiar registros. El acceso también depende de tus permisos actuales en la iglesia.",
     combinedConsentTitle: "Autorizar acceso y preparación de ingresos y gastos",
@@ -259,6 +278,11 @@ const copies: Record<Language, InteractionCopy> = {
     errorTitle: "Conexión no disponible",
     noScript: "Esta página necesita JavaScript para continuar de forma segura.",
     scopes: {
+      [MCP_AGENDA_CREATE_POLICY.scope]: {
+        label: "Crear eventos como borrador (delegado)",
+        detail:
+          "Consultar miembros aprobados y departamentos activos y crear eventos como borrador. No publica ni envía avisos.",
+      },
       [scope.churchContext.scope]: {
         label: "Contexto de la iglesia",
         detail:
@@ -345,6 +369,11 @@ const copies: Record<Language, InteractionCopy> = {
     choose: "Select at least one read permission.",
     permit: "Authorize selected",
     deny: "Deny access",
+    agendaConsentTitle: "Authorize access and event creation",
+    agendaConsentIntro:
+      "Choose the permissions the application may use on behalf of your church.",
+    agendaNote:
+      "If granted, agenda permission allows lookup of member and department names and creation of draft events, without publishing or sending notifications. Gloria Finance cannot verify personal approval for each operation within the application.",
     readOnly:
       "None of these permissions allow creating or changing records. Access also depends on your current permissions in the church.",
     combinedConsentTitle: "Authorize access and income and expense preparation",
@@ -390,6 +419,11 @@ const copies: Record<Language, InteractionCopy> = {
     errorTitle: "Connection unavailable",
     noScript: "This page requires JavaScript to continue securely.",
     scopes: {
+      [MCP_AGENDA_CREATE_POLICY.scope]: {
+        label: "Create draft events (delegated)",
+        detail:
+          "Look up approved members and active departments and create draft events. Does not publish or send notifications.",
+      },
       [scope.churchContext.scope]: {
         label: "Church context",
         detail:

@@ -29,6 +29,7 @@ const keys = [
   "MCP_INCOME_ENABLED",
   "MCP_EXPENSE_ENABLED",
   "MCP_PURCHASE_ENABLED",
+  "MCP_AGENDA_ENABLED",
   "MCP_PUBLIC_ORIGIN",
   "MCP_OAUTH_SECRET",
   "MCP_OPERATOR_USER_IDS",
@@ -85,6 +86,17 @@ describe("MCP production environment", () => {
     expect(config.oauth.consentPage).toBe(origin + "/consent")
     expect(config.connectionsPage).toBe(origin + "/connections")
     expect(config.oauth.scopes).toEqual([...MCP_READ_OAUTH_SCOPES])
+    process.env.MCP_AGENDA_ENABLED = "true"
+    expect(readMcpRuntimeConfig()!.oauth.scopes).toEqual([
+      ...MCP_READ_OAUTH_SCOPES,
+      "mcp:agenda:create",
+    ])
+    process.env.MCP_AGENDA_ENABLED = "1"
+    expect(() => readMcpRuntimeConfig()).toThrow("MCP_AGENDA_ENABLED")
+    process.env.MCP_AGENDA_ENABLED = "false"
+    expect(readMcpRuntimeConfig()!.oauth.scopes).toEqual([
+      ...MCP_READ_OAUTH_SCOPES,
+    ])
     expect(config.browserOrigins).toEqual([])
     expect(config.incomeConfirmationPage).toBeUndefined()
     expect(config.purchaseConfirmationPage).toBeUndefined()

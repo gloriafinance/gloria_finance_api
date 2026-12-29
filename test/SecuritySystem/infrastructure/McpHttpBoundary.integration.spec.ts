@@ -1,3 +1,6 @@
+import { MCP_AGENDA_CREATE_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpAgendaToolPolicy"
+import { ChurchDepartment } from "@/Church/domain/ChurchDepartment"
+import { Member } from "@/Church/domain/Member"
 import { OAUTH_BODY_BYTES } from "@/SecuritySystem/infrastructure/mcp/McpHttpLimits"
 import { RecordPurchase } from "@/Purchases/applications/RecordPurchase"
 import { McpPurchaseOperationMongoRepository } from "@/SecuritySystem/infrastructure/persistence/McpPurchaseOperationMongoRepository"
@@ -229,6 +232,9 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       "mcp_income_operations",
       "mcp_expense_operations",
       "mcp_purchase_operations",
+      "mcp_agenda_operations",
+      Member.collectionName(),
+      ChurchDepartment.collectionName(),
       "purchases",
       "movement_bank",
     ])
@@ -290,13 +296,13 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
 
   // Explicitly select the product composition or fault-injection fixture.
   // Both reuse the same real local OAuth, Mongo and Bun listener setup.
-  async function startBoundary(mode: "catalog" | "fixture" | "income" | "expense" | "purchase", nestedIncome = false, delegatedExpense = false, delegatedIncome = false, delegatedPurchase = false) {
+  async function startBoundary(mode: "catalog" | "fixture" | "income" | "expense" | "purchase" | "agenda", nestedIncome = false, delegatedExpense = false, delegatedIncome = false, delegatedPurchase = false) {
     // Nested paths exercise the boundary with the actual loopback Bun peer,
     // independently of the fixture's fixed Nginx path allowlist.
     if (testTlsEdge && !nestedIncome)
       tlsEdge = await McpTlsEdge.prepare("/login", "/consent", edgePort, mode === "income")
     const enabledScopes =
-      mode === "purchase" ? [...MCP_READ_OAUTH_SCOPES, MCP_PURCHASE_TOOL_POLICY.scope, ...(delegatedPurchase ? [MCP_PURCHASE_RECORD_TOOL_POLICY.scope] : [])] : mode === "expense" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES, MCP_EXPENSE_TOOL_POLICY.scope, ...(delegatedExpense ? [MCP_EXPENSE_RECORD_TOOL_POLICY.scope] : [])] : mode === "catalog" ? [...MCP_READ_OAUTH_SCOPES] : mode === "income" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES, ...(delegatedIncome ? [MCP_INCOME_RECORD_TOOL_POLICY.scope, MCP_INCOME_BANK_TOOL_POLICY.scope] : [])] : scopes
+      mode === "agenda" ? [...MCP_READ_OAUTH_SCOPES, MCP_AGENDA_CREATE_POLICY.scope] : mode === "purchase" ? [...MCP_READ_OAUTH_SCOPES, MCP_PURCHASE_TOOL_POLICY.scope, ...(delegatedPurchase ? [MCP_PURCHASE_RECORD_TOOL_POLICY.scope] : [])] : mode === "expense" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES, MCP_EXPENSE_TOOL_POLICY.scope, ...(delegatedExpense ? [MCP_EXPENSE_RECORD_TOOL_POLICY.scope] : [])] : mode === "catalog" ? [...MCP_READ_OAUTH_SCOPES] : mode === "income" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES, ...(delegatedIncome ? [MCP_INCOME_RECORD_TOOL_POLICY.scope, MCP_INCOME_BANK_TOOL_POLICY.scope] : [])] : scopes
     const oauth = {
       mongoUri: uri,
       issuer: nestedIncome ? publicOrigin + "/interaction/oauth" : issuer,
@@ -345,7 +351,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       browserOrigins: [browserOrigin],
     }
     const tools =
-      mode === "catalog" || mode === "income" || mode === "expense" || mode === "purchase" ? createGloriaMcpReadCatalog() : fixtureTools()
+      mode === "catalog" || mode === "income" || mode === "expense" || mode === "purchase" || mode === "agenda" ? createGloriaMcpReadCatalog() : fixtureTools()
     boundary = await McpHttpBoundary.open(config, tools)
     const adapter = new ChurchBankingWebhookBunAdapter({
       beforeFetch: (request, server, next) =>
@@ -705,6 +711,149 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     )
     return sdk
   }
+
+  it("creates only one draft through real HTTP MCP, exact OAuth/RBAC and Mongo agenda repositories", async () => {
+    await startBoundary("agenda");
+    await storePermissions(["schedule:configure", "schedule:read"]);
+    await RolePermissionMongoRepository.getInstance().replacePermissions(
+      churchId,
+      roleId,
+      ["schedule:configure"],
+    );
+    await erp.collection(Member.collectionName()).insertMany([
+      {
+        memberId: "agenda-member-a",
+        name: "Synthetic Director",
+        dni: "agenda-dni-a",
+        status: "APPROVED",
+        church: { churchId },
+        email: "not-in-result@example.invalid",
+      },
+      {
+        memberId: "agenda-member-b",
+        name: "Synthetic Director Other",
+        dni: "agenda-dni-b",
+        status: "APPROVED",
+        church: { churchId: "other-church" },
+      },
+      {
+        memberId: "agenda-member-inactive",
+        name: "Synthetic Director Inactive",
+        dni: "agenda-dni-c",
+        status: "INACTIVE",
+        church: { churchId },
+      },
+    ]);
+    const department = ChurchDepartment.create({
+      churchId,
+      name: "Synthetic worship team",
+      createdByUserId: userId,
+    });
+    await erp
+      .collection(ChurchDepartment.collectionName())
+      .insertOne(department.toPrimitives());
+    const grant = await issue([MCP_AGENDA_CREATE_POLICY.scope]);
+    const sdk = await connectForToken(grant.access_token, legacy);
+    try {
+      const listed = await sdk.listTools();
+      expect(listed.tools.map((t) => t.name)).toEqual([
+        "search_agenda_options",
+        "prepare_agenda_event",
+        "confirm_agenda_event",
+      ]);
+      const search = await sdk.callTool({
+        name: "search_agenda_options",
+        arguments: { kind: "MEMBER", name: "synthetic director", page: 1 },
+      });
+      expect(search.structuredContent).toEqual({
+        kind: "MEMBER",
+        results: [{ id: "agenda-member-a", name: "Synthetic Director" }],
+        nextPage: null,
+      });
+      const body = {
+        type: "SUNDAY_SERVICE",
+        title: "Synthetic Sunday service",
+        startsAt: "2027-01-03T13:00:00.000Z",
+        endsAt: "2027-01-03T15:00:00.000Z",
+        timezone: "America/Sao_Paulo",
+        location: { name: "Synthetic temple" },
+        director: { memberId: "agenda-member-a", name: "Wrong name" },
+        teams: [
+          {
+            departmentId: department.getDepartmentId(),
+            departmentName: "Wrong department",
+            participants: [{ memberId: "agenda-member-a", name: "Wrong name" }],
+          },
+        ],
+        visibility: "PUBLIC",
+      };
+      const foreign = await sdk.callTool({
+        name: "prepare_agenda_event",
+        arguments: {
+          ...body,
+          director: { memberId: "agenda-member-b", name: "Other" },
+        },
+      });
+      expect(foreign.isError).toBe(true);
+      const prepared = await sdk.callTool({
+        name: "prepare_agenda_event",
+        arguments: body,
+      });
+      expect(prepared.isError).not.toBe(true);
+      expect(prepared.structuredContent?.event).toMatchObject({
+        director: { memberId: "agenda-member-a", name: "Synthetic Director" },
+      });
+      const operationId = prepared.structuredContent?.operationId;
+      expect(await erp.collection("schedule_events").countDocuments({})).toBe(0);
+      const confirm = () =>
+        sdk.callTool({
+          name: "confirm_agenda_event",
+          arguments: { operationId },
+        });
+      await RolePermissionMongoRepository.getInstance().replacePermissions(
+        churchId,
+        roleId,
+        ["schedule:read"],
+      );
+      expect((await confirm()).isError).toBe(true);
+      expect(await erp.collection("schedule_events").countDocuments({})).toBe(0);
+      await RolePermissionMongoRepository.getInstance().replacePermissions(
+        churchId,
+        roleId,
+        ["schedule:configure"],
+      );
+      await Promise.all([confirm(), confirm()]);
+      const receipt = await confirm();
+      expect(receipt.structuredContent).toMatchObject({
+        status: "CREATED",
+        eventStatus: "DRAFT",
+      });
+      expect(await erp.collection("schedule_events").countDocuments({})).toBe(1);
+      expect(
+        await erp.collection("schedule_events").findOne({ churchId }),
+      ).toMatchObject({
+        scheduleId: receipt.structuredContent?.scheduleId,
+        churchId,
+        createdByUserId: userId,
+        status: "DRAFT",
+        director: { memberId: "agenda-member-a", name: "Synthetic Director" },
+      });
+      expect(
+        await erp.collection("mcp_agenda_operations").findOne({ operationId }),
+      ).not.toHaveProperty("body");
+      const otherGrant = await issue([MCP_READ_TOOL_POLICIES.agenda.scope]);
+      const oldRead = await connectForToken(otherGrant.access_token, modern);
+      try {
+        expect((await oldRead.listTools()).tools.map((t) => t.name)).toEqual([
+          "list_upcoming_events",
+        ]);
+      } finally {
+        await oldRead.close();
+      }
+    } finally {
+      await sdk.close();
+    }
+  }, 45000);
 
   const contextScope = MCP_READ_TOOL_POLICIES.churchContext.scope
   const contextPermission =

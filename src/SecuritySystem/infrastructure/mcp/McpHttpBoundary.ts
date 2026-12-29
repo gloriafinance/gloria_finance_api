@@ -1,3 +1,4 @@
+import { MCP_AGENDA_CREATE_POLICY } from "./McpAgendaToolPolicy"
 import { purchaseConfirmationPage } from "./McpPurchaseConfirmationPage"
 import {
   MCP_PURCHASE_TOOL_POLICY,
@@ -565,6 +566,9 @@ export class McpHttpBoundary {
       const registry = new McpToolRegistry(
         [
           ...tools,
+          ...(config.oauth.scopes.includes(MCP_AGENDA_CREATE_POLICY.scope)
+            ? security.agendaTools()
+            : []),
           ...(incomePage
             ? security.incomeTools(
                 incomePage,
