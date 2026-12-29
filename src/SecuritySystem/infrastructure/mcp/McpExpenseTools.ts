@@ -15,6 +15,7 @@ import { McpExpenseOperationStatus } from "@/SecuritySystem/domain/McpExpenseOpe
 import type { McpExpensePreparation } from "./McpExpensePreparation"
 import { McpToolRegistration } from "./McpToolRegistry"
 import { MCP_EXPENSE_TOOL_POLICY } from "./McpExpenseToolPolicy"
+import { mcpReceiptFileInput } from "./McpReceiptDownload"
 import { MCP_EXPENSE_RECORD_TOOL_POLICY } from "./McpExpenseRecordToolPolicy"
 import { mcpReadResult } from "./McpReadResult"
 
@@ -96,6 +97,16 @@ const statusOutput = z
     (data) =>
       (data.status === McpExpenseOperationStatus.CONFIRMED) ===
       (data.receipt !== undefined)
+  )
+
+const confirmationOutput = statusOutput
+  .safeExtend({
+    voucherAttached: z.boolean().optional(),
+  })
+  .refine(
+    (data) =>
+      data.voucherAttached === undefined ||
+      data.status === McpExpenseOperationStatus.CONFIRMED
   )
 
 function createExpenseOptionsTool(
@@ -218,9 +229,13 @@ function createConfirmExpenseTool(
   return McpToolRegistration.define({
     name: "confirm_expense",
     description:
-      "Records an already-paid expense from an existing immutable draft identified by operationId, creating a financial record and updating accounting balances. Requires mcp:expense:record and an active grant matching the draft's user, church, client and grant. Repeating a confirmed operationId with the same authorized grant returns the existing receipt without recording another expense. Does not make payments, transfer funds, or register purchases or income.",
-    inputSchema: z.strictObject({ operationId }),
-    outputSchema: statusOutput,
+      "Records an already-paid expense from an existing immutable draft identified by operationId, creating a financial record and updating accounting balances. Requires mcp:expense:record and an active grant matching the draft's user, church, client and grant. An optional file supplies the original receipt when the user includes one; omitting file registers without uploading a voucher. voucherAttached reports whether a voucher is associated with the committed record when verified. It does not confirm association if absent. Repeating a confirmed operationId with the same authorized grant returns the existing receipt without recording another expense or replacing its voucher. Does not make payments, transfer funds, or register purchases or income.",
+    inputSchema: z.strictObject({
+      operationId,
+      file: mcpReceiptFileInput.optional(),
+    }),
+    outputSchema: confirmationOutput,
+    _meta: { "openai/fileParams": ["file"] },
     annotations: {
       readOnlyHint: false,
       destructiveHint: true,
@@ -231,10 +246,11 @@ function createConfirmExpenseTool(
     execute: async (args, identity, context) => {
       const status = await preparation.confirmDelegated(
         identity,
-        args.operationId
+        args.operationId,
+        args.file ? { file: args.file, signal: context.signal } : undefined
       )
       context.signal.throwIfAborted()
-      return mcpReadResult(statusOutput, status)
+      return mcpReadResult(confirmationOutput, status)
     },
   })
 }
