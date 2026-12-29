@@ -1,3 +1,5 @@
+import type { IBankRepository } from "@/Banking/domain"
+import { findManualIncomeBank } from "./ListMcpIncomeOptions"
 import {
   AccountType,
   ConceptType,
@@ -27,12 +29,14 @@ export class PrepareMcpIncome {
     private readonly accounts: IAvailabilityAccountRepository,
     private readonly concepts: IFinancialConceptRepository,
     private readonly financialMonth: FinancialMonthValidator,
-    private readonly operations: Pick<IMcpIncomeOperationRepository, "create">
+    private readonly operations: Pick<IMcpIncomeOperationRepository, "create">,
+    private readonly banks: Pick<IBankRepository, "one">
   ) {}
 
   async execute(
     reference: McpGrantReference,
-    request: PrepareMcpIncomeRequest
+    request: PrepareMcpIncomeRequest,
+    allowBank = false
   ): Promise<McpIncomeOperation> {
     const now = new Date()
     const today = new Date(now.toISOString().slice(0, 10))
@@ -45,7 +49,7 @@ export class PrepareMcpIncome {
       churchId,
       availabilityAccountId: request.availabilityAccountId,
       active: true,
-      accountType: AccountType.CASH,
+      ...(!allowBank && { accountType: AccountType.CASH }),
     }
     const conceptFilter = {
       churchId,
@@ -53,13 +57,7 @@ export class PrepareMcpIncome {
       active: true,
       type: ConceptType.INCOME,
     }
-    this.logger.info("Preparing received CASH income", {
-      accountFilter,
-      conceptFilter,
-      amount: request.amount,
-      symbol: request.symbol,
-      date: request.date,
-    })
+    this.logger.info("Preparing received income")
     const [account, concept] = await Promise.all([
       this.accounts.one(accountFilter),
       this.concepts.one(conceptFilter),
@@ -67,6 +65,12 @@ export class PrepareMcpIncome {
     if (!account || !concept) {
       throw new GenericException("Income selection is unavailable")
     }
+    const bankId =
+      account.getType() === AccountType.BANK && allowBank
+        ? await findManualIncomeBank(account, this.banks)
+        : undefined
+    if (account.getType() !== AccountType.CASH && !bankId)
+      throw new GenericException("Income account is unavailable")
     const symbol = account.getSymbol()
     if (symbol !== request.symbol) {
       throw new GenericException(
@@ -86,6 +90,7 @@ export class PrepareMcpIncome {
       reference,
       {
         ...request,
+        ...(bankId && { bankId }),
         symbol,
         accountName: account.getAccountName(),
         financialConceptName: concept.getName(),
@@ -94,7 +99,7 @@ export class PrepareMcpIncome {
     )
     await this.operations.create(operation)
     this.logger.info("Income operation prepared", {
-      operationId: operation.toPrimitives().operationId,
+      accountType: account.getType(),
     })
     return operation
   }

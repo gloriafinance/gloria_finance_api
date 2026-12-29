@@ -1,4 +1,7 @@
 import { describe, expect, it, mock } from "bun:test"
+import { ListMcpIncomeOptions } from "@/Financial/applications/financeRecord/ListMcpIncomeOptions"
+import type { IBankRepository } from "@/Banking/domain"
+import { Bank } from "@/Banking/domain/Bank"
 import {
   AccountType,
   AvailabilityAccount,
@@ -42,12 +45,15 @@ const selection = {
   accountName: "Synthetic cash",
   financialConceptName: "Synthetic income",
 }
-function fixture() {
+function fixture(accountType = AccountType.CASH, connected = false) {
   const account = AvailabilityAccount.fromPrimitives({
     availabilityAccountId: request.availabilityAccountId,
     churchId: reference.churchId,
     accountName: selection.accountName,
-    accountType: AccountType.CASH,
+    accountType,
+    ...(accountType === AccountType.BANK && {
+      source: { bankId: "manual-bank" },
+    }),
     symbol: request.symbol,
     active: true,
     balance: 0,
@@ -64,6 +70,13 @@ function fixture() {
     createdAt: now,
   })
   const accountOne = mock(async () => account)
+  const bank = Bank.fromPrimitives({
+    bankId: "manual-bank",
+    churchId: reference.churchId,
+    active: true,
+    ...(connected && { provider: "ASAAS" }),
+  })
+  const bankOne = mock(async () => bank)
   const conceptOne = mock(async () => concept)
   const validate = mock(async () => {})
   const create = mock(async (_operation: McpIncomeOperation) => {})
@@ -71,14 +84,26 @@ function fixture() {
     { one: accountOne } as unknown as IAvailabilityAccountRepository,
     { one: conceptOne } as unknown as IFinancialConceptRepository,
     { validate } as unknown as FinancialMonthValidator,
-    { create } as unknown as IMcpIncomeOperationRepository
+    { create } as unknown as IMcpIncomeOperationRepository,
+    { one: bankOne } as unknown as IBankRepository
   )
-  return { useCase, accountOne, conceptOne, validate, create }
+  return {
+    useCase,
+    accountOne,
+    conceptOne,
+    validate,
+    create,
+    bankOne,
+    account,
+    concept,
+  }
 }
 
 describe("MCP income preparation", () => {
   it("composes an explicitly opted-in catalog without altering the read-only scopes", () => {
-    const tools = createGloriaMcpIncomeCatalog(new URL("https://gloria.example.test/income-confirmation"))
+    const tools = createGloriaMcpIncomeCatalog(
+      new URL("https://gloria.example.test/income-confirmation")
+    )
     expect(tools.map((tool) => tool.name)).toEqual([
       "list_income_options",
       "prepare_income",
@@ -145,6 +170,69 @@ describe("MCP income preparation", () => {
     ).rejects.toThrow("requested currency")
     expect(f.validate).toHaveBeenCalledTimes(0)
     expect(f.create).toHaveBeenCalledTimes(0)
+  })
+
+  it("allows only a manually linked active BANK with explicit authorization", async () => {
+    const f = fixture(AccountType.BANK)
+    await expect(f.useCase.execute(reference, request)).rejects.toThrow(
+      "unavailable"
+    )
+    expect(f.bankOne).not.toHaveBeenCalled()
+    const operation = await f.useCase.execute(reference, request, true)
+    expect(operation.toPrimitives()).toMatchObject({
+      bankId: "manual-bank",
+      status: "PENDING",
+    })
+    expect(f.bankOne).toHaveBeenCalledWith(
+      { churchId: reference.churchId, bankId: "manual-bank" },
+      { transaction: undefined }
+    )
+    const integrated = fixture(AccountType.BANK, true)
+    await expect(
+      integrated.useCase.execute(reference, request, true)
+    ).rejects.toThrow("unavailable")
+    expect(integrated.create).not.toHaveBeenCalled()
+    const wallet = fixture(AccountType.WALLET)
+    await expect(
+      wallet.useCase.execute(reference, request, true)
+    ).rejects.toThrow("unavailable")
+  })
+
+  it("does not list banks for old grants and excludes connected provider banks", async () => {
+    const f = fixture(AccountType.BANK)
+    const cash = fixture().account
+    const many = mock(async (filter: any) =>
+      filter.accountType === AccountType.CASH ? [cash] : [f.account]
+    )
+    const options = new ListMcpIncomeOptions(
+      { many } as unknown as IAvailabilityAccountRepository,
+      {
+        many: async () => [f.concept],
+      } as unknown as IFinancialConceptRepository,
+      { one: f.bankOne }
+    )
+    expect((await options.execute(reference.churchId)).accounts).toEqual([
+      expect.objectContaining({ accountType: AccountType.CASH }),
+    ])
+    expect(f.bankOne).not.toHaveBeenCalled()
+    expect(
+      (await options.execute(reference.churchId, true)).accounts.map(
+        (a) => a.accountType
+      )
+    ).toEqual([AccountType.CASH, AccountType.BANK])
+    f.bankOne.mockImplementation(async () =>
+      Bank.fromPrimitives({
+        bankId: "manual-bank",
+        churchId: reference.churchId,
+        active: true,
+        provider: "ASAAS",
+      })
+    )
+    expect(
+      (await options.execute(reference.churchId, true)).accounts.map(
+        (a) => a.accountType
+      )
+    ).toEqual([AccountType.CASH])
   })
 
   it("uses a logical expiry boundary and exact owner/grant lookup, never inventing a receipt", async () => {

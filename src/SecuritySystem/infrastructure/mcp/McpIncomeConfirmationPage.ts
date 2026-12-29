@@ -135,7 +135,8 @@ export function financialConfirmationPage(
   operationId: string,
   text: { [K in keyof typeof copies.en]: string },
   extraRows: readonly [string, string][] = [],
-  stateId = "income-state"
+  stateId = "income-state",
+  allowConfirmation = true
 ): Response {
   const { copy } = interactionCopy(acceptLanguage)
   const escape = escapeHtml
@@ -174,7 +175,7 @@ export function financialConfirmationPage(
         css: string
       ) =>
         `<form method="post" data-operation="${operation}" data-operation-id="${escape(operationId)}" data-endpoint="${escape(pagePath + "/" + operation)}" ${common} data-denied="${escape(text.denied)}" data-rejected="${escape(text.rejected)}"><button type="submit" class="${css}" disabled>${escape(label)}</button></form>`
-      body += `<div class="actions">${form("confirm", text.confirm, "primary")}${form("cancel", text.cancel, "secondary")}</div>`
+      body += `<div class="actions">${allowConfirmation ? form("confirm", text.confirm, "primary") : ""}${form("cancel", text.cancel, "secondary")}</div>`
     }
   }
   const page = pagePath + "?operationId=" + encodeURIComponent(operationId)
@@ -194,12 +195,31 @@ export function incomeConfirmationPage(
   loginPath: string,
   operationId: string
 ): Response {
+  const language = interactionCopy(acceptLanguage).language
+  const text = copies[language]
+  const bankReceiptRequired = preview?.bankReceiptRequired === true
+  const bankFallback = {
+    "pt-BR":
+      "Receitas bancárias exigem comprovante na confirmação pelo aplicativo autorizado. Se ele não puder enviá-lo, cancele este rascunho e use o registro manual do Gloria Finance.",
+    es: "Los ingresos bancarios requieren comprobante en la confirmación mediante la aplicación autorizada. Si no puede enviarlo, cancela este borrador y usa el registro manual de Gloria Finance.",
+    en: "Bank income requires a receipt in the authorized app confirmation. If it cannot transfer the receipt, cancel this draft and use the existing manual register in Gloria Finance.",
+  }[language]
+  const bankTitle = {
+    "pt-BR": "Receita bancária recebida",
+    es: "Ingreso bancario recibido",
+    en: "Received bank income",
+  }[language]
   return financialConfirmationPage(
     preview,
     acceptLanguage,
     pagePath,
     loginPath,
     operationId,
-    copies[interactionCopy(acceptLanguage).language]
+    bankReceiptRequired
+      ? { ...text, title: bankTitle, pending: bankFallback }
+      : text,
+    [],
+    "income-state",
+    !bankReceiptRequired
   )
 }

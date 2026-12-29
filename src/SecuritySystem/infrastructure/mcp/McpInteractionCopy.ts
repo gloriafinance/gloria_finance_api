@@ -8,6 +8,7 @@ import {
 import {
   MCP_INCOME_TOOL_POLICY,
   MCP_INCOME_RECORD_TOOL_POLICY,
+  MCP_INCOME_BANK_TOOL_POLICY,
 } from "./McpIncomeToolPolicy"
 
 type Language = "pt-BR" | "es" | "en"
@@ -173,6 +174,11 @@ const copies: Record<Language, InteractionCopy> = {
         detail:
           "Permite ao aplicativo contabilizar uma receita em caixa preparada, alterando os registros financeiros e aumentando saldos, sem cobrança, pagamento ou transferência. Não exige confirmação pessoal no Gloria Finance.",
       },
+      [MCP_INCOME_BANK_TOOL_POLICY.scope]: {
+        label: "Receitas recebidas em banco manual (delegado)",
+        detail:
+          "Autoriza preparar e contabilizar receitas já recebidas em uma conta bancária manual, com comprovante original, em conjunto com as permissões de preparação e registro. Altera registros e saldos; não realiza cobranças, conciliação, pagamentos, transferências ou contribuições individuais. Contas integradas a provedores não são elegíveis.",
+      },
       [MCP_PURCHASE_TOOL_POLICY.scope]: {
         label: "Preparar compras pagas",
         detail:
@@ -298,6 +304,11 @@ const copies: Record<Language, InteractionCopy> = {
         label: "Registrar ingresos en efectivo ya recibidos (delegado)",
         detail:
           "Permite a la aplicación contabilizar un ingreso en efectivo preparado, cambiando registros financieros y aumentando saldos, sin cobros, pagos ni transferencias. No requiere confirmación personal en Gloria Finance.",
+      },
+      [MCP_INCOME_BANK_TOOL_POLICY.scope]: {
+        label: "Ingresos recibidos en banco manual (delegado)",
+        detail:
+          "Autoriza preparar y contabilizar ingresos ya recibidos en una cuenta bancaria manual, con comprobante original, junto con los permisos de preparación y registro. Modifica registros y saldos; no realiza cobros, conciliación, pagos, transferencias ni contribuciones individuales. No admite cuentas integradas a proveedores.",
       },
       [MCP_PURCHASE_TOOL_POLICY.scope]: {
         label: "Preparar compras pagadas",
@@ -425,6 +436,11 @@ const copies: Record<Language, InteractionCopy> = {
         label: "Record already-received cash income (delegated)",
         detail:
           "Allows the application to record prepared cash income, changing financial records and increasing balances without collecting money, making payments or transferring funds. Does not require personal confirmation in Gloria Finance.",
+      },
+      [MCP_INCOME_BANK_TOOL_POLICY.scope]: {
+        label: "Received income in manual bank accounts (delegated)",
+        detail:
+          "Authorizes preparing and recording income already received in a manual bank account with the original receipt, together with preparation and recording permissions. Changes financial records and balances; does not collect money, reconcile payments, transfer funds, or register individual member contributions. Provider-connected accounts are not eligible.",
       },
       [MCP_PURCHASE_TOOL_POLICY.scope]: {
         label: "Prepare paid purchases",

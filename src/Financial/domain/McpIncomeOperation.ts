@@ -16,6 +16,8 @@ export enum McpIncomeOperationStatus {
 export type McpIncomeSelection = {
   availabilityAccountId: string
   accountName: string
+  /** Present only for a manually recorded BANK income; CASH has no bank source. */
+  bankId?: string
   financialConceptId: string
   financialConceptName: string
   symbol: string

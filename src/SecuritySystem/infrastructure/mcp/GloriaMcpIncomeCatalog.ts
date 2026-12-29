@@ -1,3 +1,4 @@
+import { BankMongoRepository } from "@/Banking/infrastructure/persistence/BankMongoRepository"
 import { FinancialMonthValidator } from "@/ConsolidatedFinancial/applications/FinancialMonthValidator"
 import { FinancialYearMongoRepository } from "@/ConsolidatedFinancial/infrastructure"
 import { AvailabilityAccountMongoRepository } from "@/FinanceConfig/infrastructure/presistence/AvailabilityAccountMongoRepository"
@@ -24,25 +25,29 @@ export const MCP_INCOME_OAUTH_SCOPES = Object.freeze([
 /** Opt-in candidate only. Does not add routes or change the six read tools. */
 export function createGloriaMcpIncomeCatalog(
   confirmationPage: URL,
-  management?: Pick<ManageMcpIncomeOperation, "confirm">
+  management?: Pick<ManageMcpIncomeOperation, "confirmDelegated">
 ): readonly McpToolRegistration[] {
   const accounts = AvailabilityAccountMongoRepository.getInstance()
   const concepts = FinancialConceptMongoRepository.getInstance()
   const operations = McpIncomeOperationMongoRepository.getInstance()
   const status = new GetMcpIncomeOperationStatus(operations)
+  const banks = BankMongoRepository.getInstance()
   return Object.freeze([
-    createIncomeOptionsTool(new ListMcpIncomeOptions(accounts, concepts)),
+    createIncomeOptionsTool(
+      new ListMcpIncomeOptions(accounts, concepts, banks)
+    ),
     createPrepareIncomeTool(
       new PrepareMcpIncome(
         accounts,
         concepts,
         new FinancialMonthValidator(FinancialYearMongoRepository.getInstance()),
-        operations
+        operations,
+        banks
       ),
       confirmationPage,
       management !== undefined
     ),
     createIncomeOperationStatusTool(status),
-    ...(management ? [createConfirmIncomeTool(status, management)] : []),
+    ...(management ? [createConfirmIncomeTool(management)] : []),
   ])
 }
