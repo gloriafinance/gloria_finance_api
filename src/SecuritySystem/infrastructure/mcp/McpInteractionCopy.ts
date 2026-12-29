@@ -2,7 +2,10 @@ import { MCP_READ_TOOL_POLICIES } from "./McpReadToolPolicy"
 import { MCP_EXPENSE_TOOL_POLICY } from "./McpExpenseToolPolicy"
 import { MCP_EXPENSE_RECORD_TOOL_POLICY } from "./McpExpenseRecordToolPolicy"
 import { MCP_PURCHASE_TOOL_POLICY } from "./McpPurchaseToolPolicy"
-import { MCP_INCOME_TOOL_POLICY } from "./McpIncomeToolPolicy"
+import {
+  MCP_INCOME_TOOL_POLICY,
+  MCP_INCOME_RECORD_TOOL_POLICY,
+} from "./McpIncomeToolPolicy"
 
 type Language = "pt-BR" | "es" | "en"
 type ScopeCopy = { label: string; detail: string }
@@ -37,6 +40,11 @@ type InteractionCopy = {
   incomeConsentIntro: string
   incomeChoose: string
   incomeNote: string
+  incomeRecordConsentTitle: string
+  combinedRecordConsentTitle: string
+  incomeRecordNote: string
+  combinedRecordNote: string
+  incomePrepareWithDelegationDetail: string
   working: string
   invalidCredentials: string
   restart: string
@@ -86,6 +94,15 @@ const copies: Record<Language, InteractionCopy> = {
     purchaseNote:
       "Preparar operações não modifica saldos. A confirmação pessoal no Gloria Finance é obrigatória. O acesso depende das suas permissões atuais.",
     incomeConsentTitle: "Autorizar acesso e preparação de receitas",
+    incomeRecordConsentTitle: "Autorizar registro delegado de receitas",
+    combinedRecordConsentTitle:
+      "Autorizar registro delegado de receitas e despesas",
+    incomeRecordNote:
+      "Preparar não altera saldos. Autorizar o registro delegado de receitas permite contabilizar dinheiro já recebido em caixa e aumentar saldos, sem realizar cobranças, pagamentos ou transferências. O Gloria Finance não pode verificar uma aprovação pessoal por operação no aplicativo. Despesas sem autorização delegada e compras continuam exigindo confirmação pessoal no Gloria Finance.",
+    combinedRecordNote:
+      "Preparar não altera saldos. As autorizações delegadas de receitas e despesas permitem contabilizar dinheiro já recebido em caixa e despesas já pagas, alterando registros e saldos. Não realizam cobranças, pagamentos ou transferências. O Gloria Finance não pode verificar uma aprovação pessoal por operação no aplicativo. Compras continuam exigindo confirmação pessoal no Gloria Finance.",
+    incomePrepareWithDelegationDetail:
+      "Consultar opções e preparar receitas em caixa sem registrar dinheiro; é necessária confirmação pessoal ou autorização separada de registro delegado.",
     incomeConsentIntro:
       "Escolha quais consultas ou preparações o aplicativo poderá fazer em nome da sua igreja.",
     incomeChoose: "Selecione pelo menos uma permissão.",
@@ -140,6 +157,11 @@ const copies: Record<Language, InteractionCopy> = {
         detail:
           "Consultar opções de conta e conceito, preparar receitas recebidas e consultar o estado da preparação. Não registra dinheiro; requer confirmação pessoal.",
       },
+      [MCP_INCOME_RECORD_TOOL_POLICY.scope]: {
+        label: "Registrar receitas em caixa já recebidas (delegado)",
+        detail:
+          "Permite ao aplicativo contabilizar uma receita em caixa preparada, alterando os registros financeiros e aumentando saldos, sem cobrança, pagamento ou transferência. Não exige confirmação pessoal no Gloria Finance.",
+      },
       [MCP_PURCHASE_TOOL_POLICY.scope]: {
         label: "Preparar compras pagas",
         detail:
@@ -189,6 +211,15 @@ const copies: Record<Language, InteractionCopy> = {
     purchaseNote:
       "Preparar operaciones no modifica saldos. La confirmación personal en Gloria Finance es obligatoria. El acceso depende de tus permisos actuales.",
     incomeConsentTitle: "Autorizar acceso y preparación de ingresos",
+    incomeRecordConsentTitle: "Autorizar registro delegado de ingresos",
+    combinedRecordConsentTitle:
+      "Autorizar registro delegado de ingresos y gastos",
+    incomeRecordNote:
+      "Preparar no modifica saldos. Autorizar el registro delegado de ingresos permite contabilizar dinero ya recibido en efectivo y aumentar saldos, sin efectuar cobros, pagos ni transferencias. Gloria Finance no puede verificar una aprobación personal por operación dentro de la aplicación. Los gastos sin autorización delegada y las compras siguen requiriendo confirmación personal en Gloria Finance.",
+    combinedRecordNote:
+      "Preparar no modifica saldos. Las autorizaciones delegadas de ingresos y gastos permiten contabilizar dinero ya recibido en efectivo y gastos ya pagados, modificando registros y saldos. No realizan cobros, pagos ni transferencias. Gloria Finance no puede verificar una aprobación personal por operación dentro de la aplicación. Las compras siguen requiriendo confirmación personal en Gloria Finance.",
+    incomePrepareWithDelegationDetail:
+      "Consultar opciones y preparar ingresos en efectivo sin registrarlos; requiere confirmación personal o autorización separada de registro delegado.",
     incomeConsentIntro:
       "Elige qué consultas o preparaciones podrá realizar la aplicación en nombre de tu iglesia.",
     incomeChoose: "Selecciona al menos un permiso.",
@@ -242,6 +273,11 @@ const copies: Record<Language, InteractionCopy> = {
         detail:
           "Consultar opciones de cuenta y concepto, preparar ingresos recibidos y consultar el estado del borrador. No registra dinero; requiere confirmación personal.",
       },
+      [MCP_INCOME_RECORD_TOOL_POLICY.scope]: {
+        label: "Registrar ingresos en efectivo ya recibidos (delegado)",
+        detail:
+          "Permite a la aplicación contabilizar un ingreso en efectivo preparado, cambiando registros financieros y aumentando saldos, sin cobros, pagos ni transferencias. No requiere confirmación personal en Gloria Finance.",
+      },
       [MCP_PURCHASE_TOOL_POLICY.scope]: {
         label: "Preparar compras pagadas",
         detail:
@@ -291,6 +327,15 @@ const copies: Record<Language, InteractionCopy> = {
     purchaseNote:
       "Preparing operations does not change balances. Personal confirmation in Gloria Finance is required. Access depends on your current permissions.",
     incomeConsentTitle: "Authorize access and income preparation",
+    incomeRecordConsentTitle: "Authorize delegated income recording",
+    combinedRecordConsentTitle:
+      "Authorize delegated income and expense recording",
+    incomeRecordNote:
+      "Preparation does not change balances. Authorizing delegated income recording allows recording cash already received and increasing balances, without collecting money, making payments or transferring funds. Gloria Finance cannot verify personal approval of each operation within the application. Expenses without delegated authorization and purchases still require personal confirmation in Gloria Finance.",
+    combinedRecordNote:
+      "Preparation does not change balances. Delegated income and expense authorizations allow recording cash already received and expenses already paid, changing records and balances. They do not collect money, make payments or transfer funds. Gloria Finance cannot verify personal approval of each operation within the application. Purchases still require personal confirmation in Gloria Finance.",
+    incomePrepareWithDelegationDetail:
+      "List options and prepare received cash income without recording money; requires personal confirmation or separate delegated recording authorization.",
     incomeConsentIntro:
       "Choose which queries or preparations the application can perform on behalf of your church.",
     incomeChoose: "Select at least one permission.",
@@ -344,6 +389,11 @@ const copies: Record<Language, InteractionCopy> = {
         label: "Prepare received cash income",
         detail:
           "List account and concept options, prepare received income and read draft status. Does not record money; requires personal confirmation.",
+      },
+      [MCP_INCOME_RECORD_TOOL_POLICY.scope]: {
+        label: "Record already-received cash income (delegated)",
+        detail:
+          "Allows the application to record prepared cash income, changing financial records and increasing balances without collecting money, making payments or transferring funds. Does not require personal confirmation in Gloria Finance.",
       },
       [MCP_PURCHASE_TOOL_POLICY.scope]: {
         label: "Prepare paid purchases",

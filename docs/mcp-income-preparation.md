@@ -4,7 +4,7 @@ Este candidato es **opt-in**, sin nuevas rutas públicas ni cambios de bootstrap
 `createGloriaMcpReadCatalog` conserva sus seis consultas. Para habilitar este
 candidato en el boundary interno se configura explícitamente
 `incomeConfirmationPage` HTTPS (mismo origen, path sin colisión); el boundary
-compone las tres tools con esa URL y exige el scope correspondiente. Sin esa
+compone las tres tools de preparación con esa URL y exige el scope correspondiente. Sin esa
 opción no hay ruta de confirmación ni catálogo de ingreso. Se usa
 `MCP_INCOME_OAUTH_SCOPES` (`mcp:income:prepare` y `offline_access` requerido
 en la configuración técnica OAuth existente). El usuario puede no consentir
@@ -12,7 +12,12 @@ en la configuración técnica OAuth existente). El usuario puede no consentir
 La autorización exige el scope consentido y el permiso ERP vigente
 `financial_records:create`; ningún rol recibe acceso implícito. Una conexión
 de lectura anterior no adquiere el nuevo scope. Consentimiento pt-BR/es/en
-explica que preparar no contabiliza dinero.
+explica que preparar no contabiliza dinero. La flag única
+`MCP_INCOME_ENABLED=true` anuncia los scopes separados `mcp:income:prepare`
+y `mcp:income:record`; desactivarla retira ambos. Un grant existente conserva
+sus permisos; el registro delegado requiere consentimiento explícito adicional.
+El catálogo de preparación conserva el enlace first-party para clientes que
+no tienen el scope de registro.
 
 ## Contratos
 
@@ -37,14 +42,23 @@ explica que preparar no contabiliza dinero.
   `CreateFinancialRecord` conserva su validación transaccional del mes.
 - Devuelve operationId opaco, estado PENDING, confirmationRequired:true,
   confirmationUrl first-party exacta, vencimiento, importe/fecha/símbolo y
-  etiquetas de cuenta/concepto. La descripción se persiste exactamente, sin
-  repetirla en la respuesta MCP; la página de confirmación muestra el detalle
-  completo, escapado. No entrega financialRecordId antes de confirmar.
+  etiquetas de cuenta/concepto. La descripción se persiste exactamente y se
+  incluye cuando el catálogo permite registro delegado y existe descripción.
+  La página de confirmación muestra el detalle completo, escapado. No entrega financialRecordId antes de confirmar.
 - `get_income_operation_status({operationId})`: ID v4, consulta exacta por
   operación y binding user/church/client/grant. Otro usuario, tenant, cliente
   o generación no obtiene su estado. PENDING es borrador; EXPIRED se deriva
   del vencimiento. Nunca inventa recibo ni estado de contabilización. El
   estado CONFIRMED incluye recibo, CANCELLED/EXPIRED/PENDING no.
+
+- `confirm_income({operationId})`: registra solo ingresos CASH ya recibidos
+  desde el borrador inmutable de esa conexión exacta, con grant vigente,
+  scope `mcp:income:record` y RBAC fresco. Reutiliza la confirmación y
+  transacción existentes; no efectúa cobros, pagos ni transferencias.
+  Repetir la misma operación confirmada devuelve el recibo, sin repetir el
+  registro. La autorización delegada OAuth no es evidencia verificable por
+  Gloria Finance de una aprobación personal por operación. El usuario puede
+  elegir solo preparación y confirmar mediante la página first-party.
 
 ## Persistencia y garantías
 

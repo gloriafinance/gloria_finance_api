@@ -68,7 +68,7 @@ import {
 } from "@/SecuritySystem/infrastructure/mcp/GloriaMcpReadCatalog"
 import { MCP_READ_RESULT_BYTES } from "@/SecuritySystem/infrastructure/mcp/McpReadResult"
 import { MCP_INCOME_OAUTH_SCOPES } from "@/SecuritySystem/infrastructure/mcp/GloriaMcpIncomeCatalog"
-import { MCP_INCOME_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpIncomeToolPolicy"
+import { MCP_INCOME_TOOL_POLICY, MCP_INCOME_RECORD_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpIncomeToolPolicy"
 import { McpIncomeOperationMongoRepository } from "@/Financial/infrastructure/persistence/McpIncomeOperationMongoRepository"
 import { CreateFinancialRecord } from "@/Financial/applications/financeRecord/CreateFinancialRecord"
 import { DatabaseTransaction } from "@/Shared/adapter"
@@ -289,13 +289,13 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
 
   // Explicitly select the product composition or fault-injection fixture.
   // Both reuse the same real local OAuth, Mongo and Bun listener setup.
-  async function startBoundary(mode: "catalog" | "fixture" | "income" | "expense" | "purchase", nestedIncome = false, delegatedExpense = false) {
+  async function startBoundary(mode: "catalog" | "fixture" | "income" | "expense" | "purchase", nestedIncome = false, delegatedExpense = false, delegatedIncome = false) {
     // Nested paths exercise the boundary with the actual loopback Bun peer,
     // independently of the fixture's fixed Nginx path allowlist.
     if (testTlsEdge && !nestedIncome)
       tlsEdge = await McpTlsEdge.prepare("/login", "/consent", edgePort, mode === "income")
     const enabledScopes =
-      mode === "purchase" ? [...MCP_READ_OAUTH_SCOPES, MCP_PURCHASE_TOOL_POLICY.scope] : mode === "expense" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES, MCP_EXPENSE_TOOL_POLICY.scope, ...(delegatedExpense ? [MCP_EXPENSE_RECORD_TOOL_POLICY.scope] : [])] : mode === "catalog" ? [...MCP_READ_OAUTH_SCOPES] : mode === "income" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES] : scopes
+      mode === "purchase" ? [...MCP_READ_OAUTH_SCOPES, MCP_PURCHASE_TOOL_POLICY.scope] : mode === "expense" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES, MCP_EXPENSE_TOOL_POLICY.scope, ...(delegatedExpense ? [MCP_EXPENSE_RECORD_TOOL_POLICY.scope] : [])] : mode === "catalog" ? [...MCP_READ_OAUTH_SCOPES] : mode === "income" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES, ...(delegatedIncome ? [MCP_INCOME_RECORD_TOOL_POLICY.scope] : [])] : scopes
     const oauth = {
       mongoUri: uri,
       issuer: nestedIncome ? publicOrigin + "/interaction/oauth" : issuer,
@@ -4349,6 +4349,113 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     for (const path of ["/interaction/unknown", "/interaction/oauth/oauth2/register", "/interaction/oauth/oauth2/introspect"])
       expect((await request(path)).status).toBe(404)
   }, 20000)
+
+  ;(testTlsEdge ? it.skip : it)(
+    "records received CASH income through its exact delegated grant and one durable ledger receipt",
+    async () => {
+      await startBoundary("income", false, false, true)
+      const { date } = await seedIncomeFixture()
+      const scopes = [
+        MCP_INCOME_TOOL_POLICY.scope,
+        MCP_INCOME_RECORD_TOOL_POLICY.scope,
+        "offline_access",
+      ]
+      const tokens = await issue(scopes)
+      const sdk = await connectForToken(tokens.access_token, modern)
+      const args = {
+        availabilityAccountId: "income-cash-brl",
+        financialConceptId: "income-concept-a",
+        symbol: "R$",
+        amount: 1,
+        date,
+        description: "Synthetic delegated income",
+      }
+      const original = clientId
+      const otherHost = await book!.preregister(registrar, {
+        kind: "host",
+        name: "Other synthetic income",
+        redirectUris: [redirectUri],
+        applicationType: "web",
+        authMethod: "none",
+        scopes,
+      })
+      clientId = otherHost.clientId
+      const other = await issue(scopes)
+      const otherSdk = await connectForToken(other.access_token, modern)
+      clientId = original
+      const call = (operationId: string, client = sdk) =>
+        client.callTool({ name: "confirm_income", arguments: { operationId } })
+      try {
+        expect((await sdk.listTools()).tools.map((t) => t.name)).toContain(
+          "confirm_income"
+        )
+        const bad = await sdk.callTool({
+          name: "prepare_income",
+          arguments: { ...args, availabilityAccountId: "income-bank" },
+        })
+        expect(bad.isError).toBe(true)
+        const draft = await sdk.callTool({
+          name: "prepare_income",
+          arguments: args,
+        })
+        expect(draft.isError).not.toBe(true)
+        expect(draft.structuredContent?.description).toBe(args.description)
+        const id = draft.structuredContent!.operationId as string
+        expect(await erp.collection("financial_records").countDocuments({})).toBe(
+          0
+        )
+        expect((await call(id, otherSdk)).isError).toBe(true)
+        const receipt = await call(id)
+        expect(receipt.isError).not.toBe(true)
+        expect(receipt.structuredContent?.status).toBe("CONFIRMED")
+        expect((await call(id)).structuredContent).toEqual(
+          receipt.structuredContent
+        )
+        expect((await call(id, otherSdk)).isError).toBe(true)
+        expect(
+          await erp
+            .collection("financial_records")
+            .countDocuments({
+              churchId,
+              type: "INCOME",
+              source: "MANUAL",
+              status: "CLEARED",
+            })
+        ).toBe(1)
+        expect(
+          (
+            await erp
+              .collection("availability_accounts")
+              .findOne({
+                churchId,
+                availabilityAccountId: args.availabilityAccountId,
+              })
+          )?.balance
+        ).toBe(101)
+        const grant = await book!.verifyAccessToken(
+          tokens.access_token,
+          config.verifier
+        )
+        expect(grant).not.toBeNull()
+        await book!.disconnect(registrar, grant!.grantId)
+        const fresh = await issue(scopes)
+        const freshSdk = await connectForToken(fresh.access_token, modern)
+        try {
+          expect((await call(id, freshSdk)).isError).toBe(true)
+          expect(
+            await erp.collection("financial_records").countDocuments({})
+          ).toBe(1)
+        } finally {
+          await freshSdk.close()
+        }
+      } finally {
+        await sdk.close()
+        await otherSdk.close()
+        clientId = original
+      }
+    },
+    60000
+  )
 
   it("confirms or cancels income only through the first-party session and atomically commits the exact ledger receipt", async () => {
     await startBoundary("income")

@@ -1,6 +1,9 @@
 import { describe, expect, it } from "bun:test"
 import { interactionPage } from "@/SecuritySystem/infrastructure/mcp/McpInteractionPage"
-import { MCP_INCOME_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpIncomeToolPolicy"
+import {
+  MCP_INCOME_TOOL_POLICY,
+  MCP_INCOME_RECORD_TOOL_POLICY,
+} from "@/SecuritySystem/infrastructure/mcp/McpIncomeToolPolicy"
 import { MCP_EXPENSE_RECORD_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpExpenseRecordToolPolicy"
 import { MCP_EXPENSE_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpExpenseToolPolicy"
 
@@ -94,4 +97,62 @@ describe("MCP delegated expense consent", () => {
     expect(html).toContain(proof)
     expect(html).toContain('name="scope" value="mcp:expense:record"')
   })
+})
+
+describe("MCP delegated income consent", () => {
+  it.each([
+    [
+      "pt-BR",
+      "Registrar receitas em caixa já recebidas (delegado)",
+      "aumentando saldos",
+      "não pode verificar",
+      "Autorizar registro delegado de receitas e despesas",
+    ],
+    [
+      "es",
+      "Registrar ingresos en efectivo ya recibidos (delegado)",
+      "aumentando saldos",
+      "no puede verificar",
+      "Autorizar registro delegado de ingresos y gastos",
+    ],
+    [
+      "en",
+      "Record already-received cash income (delegated)",
+      "increasing balances",
+      "cannot verify",
+      "Authorize delegated income and expense recording",
+    ],
+  ])(
+    "explains separate and combined delegation in %s",
+    async (language, label, effects, proof, combined) => {
+      for (const expenseScopes of [
+        [],
+        [MCP_EXPENSE_TOOL_POLICY.scope, MCP_EXPENSE_RECORD_TOOL_POLICY.scope],
+      ]) {
+        const response = interactionPage(
+          {
+            kind: "consent",
+            clientName: "Synthetic",
+            churchName: "Synthetic church",
+            scopes: [
+              MCP_INCOME_TOOL_POLICY.scope,
+              MCP_INCOME_RECORD_TOOL_POLICY.scope,
+              ...expenseScopes,
+            ],
+          },
+          language,
+          "/oauth",
+          "/consent"
+        )
+        expect(response.status).toBe(200)
+        const html = await response.text()
+        expect(html).toContain(label)
+        expect(html).toContain(effects)
+        expect(html).toContain(proof)
+        expect(html).toContain('name="scope" value="mcp:income:record"')
+        if (expenseScopes.length)
+          expect(html).toContain("<h1>" + combined + "</h1>")
+      }
+    }
+  )
 })

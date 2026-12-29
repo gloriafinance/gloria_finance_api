@@ -102,12 +102,17 @@ describe("MCP production environment", () => {
     expect(readMcpRuntimeConfig()!.oauth.scopes).toContain(
       MCP_INCOME_TOOL_POLICY.scope
     )
+    expect(readMcpRuntimeConfig()!.oauth.scopes).toContain("mcp:income:record")
     expect(readMcpRuntimeConfig()!.incomeConfirmationPage).toBe(
       origin + "/income-confirmation"
     )
     process.env.MCP_INCOME_ENABLED = "1"
     expect(() => readMcpRuntimeConfig()).toThrow("MCP_INCOME_ENABLED")
     process.env.MCP_INCOME_ENABLED = "false"
+    expect(readMcpRuntimeConfig()!.oauth.scopes).toEqual([
+      ...MCP_READ_OAUTH_SCOPES,
+    ])
+    expect(readMcpRuntimeConfig()!.incomeConfirmationPage).toBeUndefined()
     expect(readMcpRuntimeConfig()!.expenseConfirmationPage).toBeUndefined()
     process.env.MCP_EXPENSE_ENABLED = "true"
     expect(readMcpRuntimeConfig()!.oauth.scopes).toContain(

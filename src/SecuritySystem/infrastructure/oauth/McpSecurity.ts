@@ -19,6 +19,7 @@ import { AvailabilityAccountMongoRepository } from "@/FinanceConfig/infrastructu
 import { FinancialConceptMongoRepository } from "@/FinanceConfig/infrastructure/presistence/FinancialConceptMongoRepository"
 import { McpIncomeOperationMongoRepository } from "@/Financial/infrastructure/persistence/McpIncomeOperationMongoRepository"
 import { MCP_INCOME_TOOL_POLICY } from "../mcp/McpIncomeToolPolicy"
+import { createGloriaMcpIncomeCatalog } from "../mcp/GloriaMcpIncomeCatalog"
 import { ChurchMongoRepository } from "@/Church/infrastructure/persistence/ChurchMongoRepository"
 import { CacheProviderService } from "@/Shared/infrastructure/services/CacheProvider.service"
 import { MakeLogin } from "../../applications/MakeLogin"
@@ -224,6 +225,14 @@ export class McpSecurity {
   }
   disconnect(headers: Headers, grantId: string) {
     return this.current(() => this.#provider.disconnect(headers, grantId))
+  }
+
+  incomeTools(confirmationPage: URL, recordEnabled = false) {
+    if (!this.#income) throw new Error("Income interaction unavailable")
+    return createGloriaMcpIncomeCatalog(
+      confirmationPage,
+      recordEnabled ? this.#income : undefined
+    )
   }
 
   private incomeSession<T>(

@@ -9,8 +9,10 @@ import { expenseConfirmationPage } from "./McpExpenseConfirmationPage"
 import { MCP_EXPENSE_TOOL_POLICY } from "./McpExpenseToolPolicy"
 import { McpExpenseOperationError } from "@/SecuritySystem/domain/exceptions/McpExpenseOperationError"
 import { incomeConfirmationPage } from "./McpIncomeConfirmationPage"
-import { createGloriaMcpIncomeCatalog } from "./GloriaMcpIncomeCatalog"
-import { MCP_INCOME_TOOL_POLICY } from "./McpIncomeToolPolicy"
+import {
+  MCP_INCOME_TOOL_POLICY,
+  MCP_INCOME_RECORD_TOOL_POLICY,
+} from "./McpIncomeToolPolicy"
 import { McpIncomeOperationError } from "@/Financial/domain/exceptions/McpIncomeOperationError"
 import { DomainException } from "@/Shared/domain/exceptions/domain-exception"
 import { isMcpGrantId } from "../../domain/McpGrant"
@@ -514,6 +516,8 @@ export class McpHttpBoundary {
                 ...expensePaths,
               ].includes(path)
           ))) ||
+      (config.oauth.scopes.includes(MCP_INCOME_RECORD_TOOL_POLICY.scope) &&
+        !config.oauth.scopes.includes(MCP_INCOME_TOOL_POLICY.scope)) ||
       config.oauth.scopes.includes(MCP_INCOME_TOOL_POLICY.scope) !==
         (incomePage !== null) ||
       (incomePage !== null &&
@@ -552,7 +556,14 @@ export class McpHttpBoundary {
       const registry = new McpToolRegistry(
         [
           ...tools,
-          ...(incomePage ? createGloriaMcpIncomeCatalog(incomePage) : []),
+          ...(incomePage
+            ? security.incomeTools(
+                incomePage,
+                config.oauth.scopes.includes(
+                  MCP_INCOME_RECORD_TOOL_POLICY.scope
+                )
+              )
+            : []),
           ...(purchasePage ? security.purchaseTools(purchasePage) : []),
         ],
         config.oauth.scopes

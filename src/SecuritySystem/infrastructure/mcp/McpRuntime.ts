@@ -12,7 +12,10 @@ import {
 import { MCP_EXPENSE_TOOL_POLICY } from "./McpExpenseToolPolicy"
 import { MCP_EXPENSE_RECORD_TOOL_POLICY } from "./McpExpenseRecordToolPolicy"
 import { MCP_PURCHASE_TOOL_POLICY } from "./McpPurchaseToolPolicy"
-import { MCP_INCOME_TOOL_POLICY } from "./McpIncomeToolPolicy"
+import {
+  MCP_INCOME_TOOL_POLICY,
+  MCP_INCOME_RECORD_TOOL_POLICY,
+} from "./McpIncomeToolPolicy"
 import {
   createGloriaMcpReadCatalog,
   MCP_READ_OAUTH_SCOPES,
@@ -70,7 +73,10 @@ export function readMcpOAuthConfig(): McpOAuthConfig {
   const publicOrigin = origin("MCP_PUBLIC_ORIGIN")
   const scopes = [...MCP_READ_OAUTH_SCOPES]
   if (readFlag("MCP_INCOME_ENABLED", false))
-    scopes.push(MCP_INCOME_TOOL_POLICY.scope)
+    scopes.push(
+      MCP_INCOME_TOOL_POLICY.scope,
+      MCP_INCOME_RECORD_TOOL_POLICY.scope
+    )
   if (readFlag("MCP_EXPENSE_ENABLED", false))
     scopes.push(
       MCP_EXPENSE_TOOL_POLICY.scope,
