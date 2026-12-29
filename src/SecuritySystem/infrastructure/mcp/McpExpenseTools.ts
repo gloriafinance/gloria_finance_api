@@ -218,7 +218,7 @@ function createConfirmExpenseTool(
   return McpToolRegistration.define({
     name: "confirm_expense",
     description:
-      "Record the exact prepared expense as already paid, using the separate mcp:expense:record delegation. Before calling this tool, ask only for missing expense details, show the exact persisted summary (amount, date, currency, account, concept, cost center and description), and ask the user to approve the action in the current conversation, using the host's confirmation UI if available. Approval in the host is not cryptographic proof to the server; the server records only the explicit OAuth delegation and the exact operation grant. Never invent or change operationId or claim success without the returned receipt. Do not project balances from previous data; query fresh balances only if requested. This does not pay money, transfer funds, or register purchases/income.",
+      "Records an already-paid expense from an existing immutable draft identified by operationId, creating a financial record and updating accounting balances. Requires mcp:expense:record and an active grant matching the draft's user, church, client and grant. Repeating a confirmed operationId with the same authorized grant returns the existing receipt without recording another expense. Does not make payments, transfer funds, or register purchases or income.",
     inputSchema: z.strictObject({ operationId }),
     outputSchema: statusOutput,
     annotations: {
