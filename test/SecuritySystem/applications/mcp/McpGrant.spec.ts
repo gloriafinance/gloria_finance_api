@@ -1,3 +1,4 @@
+import { MCP_AGENDA_CREATE_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpAgendaToolPolicy"
 import { describe, expect, it, mock } from "bun:test"
 import { Church } from "@/Church/domain/Church"
 import { ChurchStatus } from "@/Church/domain/enums/ChurchStatus.enum"
@@ -550,6 +551,34 @@ describe("MCP grant and trusted authorization", () => {
       "scope",
       "scope",
     ])
+    f.rbac.resolveAuthorizationFresh.mockResolvedValueOnce({
+      permissions: ["schedule:configure"],
+      roles: ["synthetic"],
+    })
+    expect(
+      await f.authorize.catalog(
+        incomplete,
+        [MCP_AGENDA_CREATE_POLICY],
+        [MCP_AGENDA_CREATE_POLICY.scope]
+      )
+    ).toEqual(["step_up"])
+    f.rbac.resolveAuthorizationFresh.mockResolvedValueOnce({
+      permissions: ["schedule:read"],
+      roles: ["synthetic"],
+    })
+    expect(
+      await f.authorize.catalog(
+        incomplete,
+        [MCP_AGENDA_CREATE_POLICY],
+        [MCP_AGENDA_CREATE_POLICY.scope]
+      )
+    ).toEqual(["permission"])
+    expect(
+      await f.authorize.catalog(incomplete, [MCP_AGENDA_CREATE_POLICY])
+    ).toEqual(["scope"])
+    await expect(
+      f.authorize.execute(incomplete, MCP_AGENDA_CREATE_POLICY)
+    ).rejects.toMatchObject({ name: "MCP_SCOPE_NOT_GRANTED" })
     await expect(
       f.authorize.execute(incomplete, MCP_READ_TOOL_POLICIES.agenda)
     ).rejects.toMatchObject({ name: "MCP_SCOPE_NOT_GRANTED" })

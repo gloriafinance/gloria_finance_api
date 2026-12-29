@@ -33,7 +33,8 @@ export class McpToolRegistration {
       auth: AuthInfo,
       authorize: Authorize,
       runAuthorizedTool: RunAuthorizedTool,
-      audit: AuditTool
+      audit: AuditTool,
+      lockedResult?: CallToolResult
     ) => void
   ) {
     Object.freeze(this)
@@ -66,7 +67,7 @@ export class McpToolRegistration {
     return new McpToolRegistration(
       name,
       requirement,
-      (server, auth, authorize, runAuthorizedTool, audit) => {
+      (server, auth, authorize, runAuthorizedTool, audit, lockedResult) => {
         server.registerTool(
           name,
           {
@@ -77,6 +78,12 @@ export class McpToolRegistration {
             ...(_meta && { _meta }),
           },
           async (args, context) => {
+            // A discoverable locked descriptor never runs authorization or
+            // business logic. A fresh token is required on a subsequent request.
+            if (lockedResult) {
+              audit("denied")
+              return lockedResult
+            }
             try {
               const identity = await authorize(auth, requirement)
               context.mcpReq.signal.throwIfAborted()
@@ -127,9 +134,17 @@ export class McpToolRegistration {
     auth: AuthInfo,
     authorize: Authorize,
     runAuthorizedTool: RunAuthorizedTool,
-    audit: AuditTool
+    audit: AuditTool,
+    lockedResult?: CallToolResult
   ) {
-    this.install(server, auth, authorize, runAuthorizedTool, audit)
+    this.install(
+      server,
+      auth,
+      authorize,
+      runAuthorizedTool,
+      audit,
+      lockedResult
+    )
   }
 }
 export class McpToolRegistry {

@@ -38,6 +38,7 @@ import {
   isJSONRPCRequest,
   isJsonContentType,
   type AuthInfo,
+  type CallToolResult,
   type OAuthMetadata,
 } from "@modelcontextprotocol/server"
 import { Logger } from "@/Shared/adapter/CustomLogger"
@@ -376,6 +377,7 @@ export class McpHttpBoundary {
     AuthInfo,
     {
       allowed: ReadonlySet<string>
+      stepUp: ReadonlySet<string>
       token: VerifiedAccess
       mcpRequestId: string
     }
@@ -420,7 +422,10 @@ export class McpHttpBoundary {
         { capabilities: { tools: {} } }
       )
       for (const tool of registry.tools)
-        if (authorization.allowed.has(tool.name))
+        if (
+          authorization.allowed.has(tool.name) ||
+          authorization.stepUp.has(tool.name)
+        )
           tool.register(
             server,
             authInfo,
@@ -431,7 +436,10 @@ export class McpHttpBoundary {
                 mcpRequestId: authorization.mcpRequestId,
                 tool: tool.name,
                 outcome,
-              })
+              }),
+            authorization.stepUp.has(tool.name)
+              ? this.agendaScopeChallenge()
+              : undefined
           )
       return server
     }, MCP_BODY_BYTES)
@@ -706,6 +714,18 @@ export class McpHttpBoundary {
       ...(scope && { requiredScopes: [scope] }),
     })
   }
+  private agendaScopeChallenge(): CallToolResult {
+    const message = "Additional agenda permission required"
+    return {
+      isError: true,
+      content: [{ type: "text", text: message }],
+      _meta: {
+        "mcp/www_authenticate": [
+          `Bearer error="insufficient_scope", error_description="${message}", scope="${MCP_AGENDA_CREATE_POLICY.scope}", resource_metadata="${this.#metadataUrl}"`,
+        ],
+      },
+    }
+  }
   private async reauthorize(auth: AuthInfo, requirement: McpToolRequirement) {
     const prior = this.#authorized.get(auth)?.token
     if (!prior || !this.#rate.take("mcp", "grant", prior.grantId))
@@ -785,16 +805,22 @@ export class McpHttpBoundary {
       ? this.#registry.tools
       : this.#registry.tools.filter((tool) => calls.includes(tool.name))
     const allowed = new Set<string>(),
+      stepUp = new Set<string>(),
       denied = new Map<string, Denial>()
     if (candidates.length) {
       try {
         const decisions = await this.#security.authorizeCatalog(
           verified,
-          candidates.map((tool) => tool.requirement)
+          candidates.map((tool) => tool.requirement),
+          verified.hostScopes.includes(MCP_AGENDA_CREATE_POLICY.scope) &&
+            this.#config.oauth.scopes.includes(MCP_AGENDA_CREATE_POLICY.scope)
+            ? [MCP_AGENDA_CREATE_POLICY.scope]
+            : []
         )
         for (const [index, tool] of candidates.entries()) {
           const decision = decisions[index]
           if (decision === "allowed") allowed.add(tool.name)
+          else if (decision === "step_up") stepUp.add(tool.name)
           else if (decision === "scope" || decision === "permission")
             denied.set(tool.name, decision)
           else return errorResponse(503, "temporarily_unavailable")
@@ -807,9 +833,10 @@ export class McpHttpBoundary {
     }
     for (const name of calls) {
       const denial = denied.get(name)
-      if (denial)
+      const lockedBatch = stepUp.has(name) && Array.isArray(parsedBody)
+      if (denial || lockedBatch)
         mcpHttpAudit.tool({ mcpRequestId, tool: name, outcome: "denied" })
-      if (denial === "scope")
+      if (denial === "scope" || lockedBatch)
         return this.challenge(
           new OAuthError(
             OAuthErrorCode.InsufficientScope,
@@ -822,7 +849,12 @@ export class McpHttpBoundary {
     }
     if (verified.expiresAt <= Date.now() / 1000)
       return this.challenge(invalidToken())
-    this.#authorized.set(auth, { allowed, token: verified, mcpRequestId })
+    this.#authorized.set(auth, {
+      allowed,
+      stepUp,
+      token: verified,
+      mcpRequestId,
+    })
     return this.#transport.fetch(
       request,
       async () => errorResponse(404, "not_found"),
