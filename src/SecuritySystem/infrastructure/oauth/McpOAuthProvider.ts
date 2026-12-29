@@ -797,7 +797,12 @@ export class McpOAuthProvider {
     token: string,
     verifier: { clientId: string; clientSecret: string }
   ): Promise<
-    (VerifiedMcpToken & { expiresAt: number; resource: string }) | null
+    | (VerifiedMcpToken & {
+        expiresAt: number
+        resource: string
+        hostScopes: readonly string[]
+      })
+    | null
   > {
     await this.client(verifier.clientId, "resource-verifier")
     const payload = await this.#auth.api.oauth2Introspect({
@@ -830,7 +835,7 @@ export class McpOAuthProvider {
     )
       return null
     try {
-      await this.client(payload.client_id, "host")
+      const host = await this.client(payload.client_id, "host")
       const scopes = parseScopes(payload.scope)
       const grant = await this.#lifecycle.requireActive(
         payload.gloria_grant_id,
@@ -845,6 +850,7 @@ export class McpOAuthProvider {
         churchId: grant.churchId,
         clientId: grant.clientId,
         scopes,
+        hostScopes: Array.isArray(host.scopes) ? host.scopes : [],
         expiresAt: payload.exp,
         resource: this.#config.resource,
       }

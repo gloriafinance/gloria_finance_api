@@ -60,3 +60,36 @@ A separate logging-only PR must be reviewed and merged before enabling
 MCP agenda creation. No change to its business logic is part of DEV12.1.
 Validate the real Mongo/HTTP integration test in the isolated fixture; no
 production events or notifications are part of these tests.
+
+## Incremental consent (DEV12.3)
+
+The three agenda descriptors advertise `_meta.securitySchemes` with
+`oauth2` and `mcp:agenda:create`. For an existing verified grant lacking
+the agenda scope, a descriptor can be discoverable **only** when the runtime
+has enabled the capability, the verified host OAuth client registration
+permits that scope, and the current ERP RBAC grants `schedule:configure`.
+Discovery is not execution authority. A single locked tool call returns
+`isError: true` plus `_meta["mcp/www_authenticate"]` with
+`insufficient_scope`, exact required scope and protected resource metadata.
+No business handler runs, no data is returned, and no grant is modified.
+Missing/invalid tokens and permission denial keep their existing 401/403
+behavior. Legacy batches containing locked calls fail before any call
+executes. Other scopes/tools retain existing catalogue rules.
+
+The same OAuth client must have been extended through the existing private
+`host-scope-update` operator flow. A capable host can then refresh its
+tool metadata and step up via explicit reauthorization; the host must
+request the **union** of its previous scopes and agenda creation. The
+authorization server neither adds scopes silently nor edits the signed
+request; consent denial keeps the previous ACTIVE generation. Successful
+consent creates a new grant and replaces the old generation as before.
+If a host proposes only agenda and omits existing scopes, deny that consent
+rather than lose access. Refresh does not itself grant anything.
+
+This follows the [MCP step-up contract](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization#step-up-authorization-flow)
+and [OpenAI tool-level authentication signaling](https://developers.openai.com/plugins/build/auth#triggering-authentication-ui).
+The installed SDK 2.6.0 supports the documented `_meta` mirror rather than
+a top-level tool securitySchemes property. The host's actual UI behavior,
+including retention of old scopes, must still be validated; not all MCP
+clients implement incremental OAuth or the OpenAI-specific result metadata.
+No public plugin configuration is changed.

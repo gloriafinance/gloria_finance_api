@@ -246,10 +246,11 @@ export class McpSecurity {
   }
   authorizeCatalog(
     token: VerifiedMcpToken,
-    requirements: readonly McpToolRequirement[]
+    requirements: readonly McpToolRequirement[],
+    stepUpScopes: readonly string[] = []
   ) {
     return this.current(() =>
-      this.#toolAuthorization.catalog(token, requirements)
+      this.#toolAuthorization.catalog(token, requirements, stepUpScopes)
     )
   }
   // Business reads must use the same verified ERP client as authorization.

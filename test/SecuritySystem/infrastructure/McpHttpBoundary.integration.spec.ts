@@ -893,7 +893,17 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       try {
         expect((await oldRead.listTools()).tools.map((t) => t.name)).toEqual([
           "list_upcoming_events",
+          "search_agenda_options",
+          "prepare_agenda_event",
+          "confirm_agenda_event",
         ])
+        const locked = await oldRead.callTool({
+          name: "search_agenda_options",
+          arguments: { kind: "MEMBER", page: 1 },
+        })
+        expect(locked.isError).toBe(true)
+        expect(locked.structuredContent).toBeUndefined()
+        expect(locked._meta?.["mcp/www_authenticate"]).toBeDefined()
       } finally {
         await oldRead.close()
       }
@@ -901,6 +911,231 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       await sdk.close()
     }
   }, 45000)
+
+  for (const version of [legacy, modern]) {
+    it(`agenda step-up keeps exact host, role and grant boundaries on ${version}`, async () => {
+      await startBoundary("agenda")
+      await storePermissions(["schedule:read", "schedule:configure"])
+      await RolePermissionMongoRepository.getInstance().replacePermissions(
+        churchId,
+        roleId,
+        ["schedule:configure"]
+      )
+      await erp.collection(Member.collectionName()).insertOne({
+        memberId: "step-up-member",
+        name: "Name visible only after consent",
+        dni: "step-up-dni",
+        status: "APPROVED",
+        church: { churchId },
+      })
+      const baseScopes = [MCP_READ_TOOL_POLICIES.agenda.scope, "offline_access"]
+      const agendaScope = MCP_AGENDA_CREATE_POLICY.scope
+      const host = await book!.preregister(registrar, {
+        kind: "host",
+        name: "Synthetic step-up host",
+        redirectUris: [redirectUri],
+        applicationType: "web",
+        authMethod: "none",
+        scopes: baseScopes,
+      })
+      clientId = host.clientId
+      const old = await issue(baseScopes)
+      const original = await book!.verifyAccessToken(
+        old.access_token,
+        config.verifier
+      )
+      const sdk = await connectForToken(old.access_token, version)
+      const search = { kind: "MEMBER", page: 1 }
+      const call = (name: string, arguments_: Record<string, unknown>) =>
+        sdk.callTool({ name, arguments: arguments_ })
+      const prepareBody = {
+        type: "SUNDAY_SERVICE",
+        title: "Synthetic new draft",
+        startsAt: "2027-01-03T13:00:00.000Z",
+        endsAt: "2027-01-03T15:00:00.000Z",
+        timezone: "America/Sao_Paulo",
+        location: { name: "Synthetic temple" },
+        director: { name: "Guest director" },
+        teams: [],
+        visibility: "PUBLIC",
+      }
+      try {
+        expect((await sdk.listTools()).tools.map((t) => t.name)).toEqual([
+          "list_upcoming_events",
+        ])
+        const notPermitted = await mcp(
+          "Bearer " + old.access_token,
+          "tools/call",
+          { name: "search_agenda_options", arguments: search },
+          version
+        )
+        expect(notPermitted.status).toBe(403)
+        const extension = await book!.extendHostScopes(registrar, {
+          kind: "host-scope-update",
+          clientId,
+          addScopes: [agendaScope],
+        })
+        const expanded = [...baseScopes, agendaScope]
+        expect(extension).toEqual({
+          kind: "host-scope-update",
+          clientId,
+          scopes: expanded,
+        })
+        const menu = await sdk.listTools()
+        expect(menu.tools.map((t) => t.name)).toEqual([
+          "list_upcoming_events",
+          "search_agenda_options",
+          "prepare_agenda_event",
+          "confirm_agenda_event",
+        ])
+        for (const tool of menu.tools.slice(1)) {
+          expect(tool._meta?.securitySchemes).toEqual([
+            { type: "oauth2", scopes: [agendaScope] },
+          ])
+        }
+        for (const [name, args] of [
+          ["search_agenda_options", search],
+          ["prepare_agenda_event", prepareBody],
+          ["confirm_agenda_event", { operationId: randomUUID() }],
+        ] as const) {
+          const locked = await call(name, args)
+          expect(locked.isError).toBe(true)
+          expect(locked.structuredContent).toBeUndefined()
+          expect(JSON.stringify(locked)).not.toContain(
+            "Name visible only after consent"
+          )
+          expect(locked._meta?.["mcp/www_authenticate"]).toEqual([
+            `Bearer error="insufficient_scope", error_description="Additional agenda permission required", scope="${agendaScope}", resource_metadata="${publicOrigin}/.well-known/oauth-protected-resource/mcp"`,
+          ])
+        }
+        if (version === legacy) {
+          const read = spyOn(ScheduleEventMongoRepository.getInstance(), "list")
+          try {
+            const mixed = await request("/mcp", {
+              method: "POST",
+              headers: {
+                authorization: "Bearer " + old.access_token,
+                "content-type": "application/json",
+                accept: "application/json, text/event-stream",
+                "mcp-protocol-version": legacy,
+              },
+              body: JSON.stringify([
+                {
+                  jsonrpc: "2.0",
+                  id: 1,
+                  method: "tools/call",
+                  params: {
+                    name: "list_upcoming_events",
+                    arguments: {
+                      to: new Date(Date.now() + 3600000).toISOString(),
+                      page: 1,
+                      perPage: 20,
+                    },
+                  },
+                },
+                {
+                  jsonrpc: "2.0",
+                  id: 2,
+                  method: "tools/call",
+                  params: {
+                    name: "prepare_agenda_event",
+                    arguments: prepareBody,
+                  },
+                },
+              ]),
+            })
+            expect(mixed.status).toBe(403)
+            expect(read).not.toHaveBeenCalled()
+          } finally {
+            read.mockRestore()
+          }
+        }
+        expect(
+          await erp.collection("mcp_agenda_operations").countDocuments({})
+        ).toBe(0)
+        expect(await erp.collection("schedule_events").countDocuments({})).toBe(0)
+        expect(
+          (await book!.verifyAccessToken(old.access_token, config.verifier))
+            ?.scopes
+        ).toEqual(baseScopes)
+        await RolePermissionMongoRepository.getInstance().replacePermissions(
+          churchId,
+          roleId,
+          ["schedule:read"]
+        )
+        expect((await sdk.listTools()).tools.map((t) => t.name)).toEqual([
+          "list_upcoming_events",
+        ])
+        const denied = await mcp(
+          "Bearer " + old.access_token,
+          "tools/call",
+          { name: "search_agenda_options", arguments: search },
+          version
+        )
+        expect(denied.status).toBe(403)
+        expect(denied.headers.get("www-authenticate")).toBeNull()
+        await RolePermissionMongoRepository.getInstance().replacePermissions(
+          churchId,
+          roleId,
+          ["schedule:configure"]
+        )
+        // A host asking for only the new scope can be refused without losing previous grants.
+        const declined = await logged(await begin([agendaScope]))
+        const target = await redirect(
+          await json(
+            new URL(config.oauth.issuer).pathname + "/oauth2/consent",
+            {
+              accept: false,
+              scope: agendaScope,
+              oauth_query: declined.query,
+            },
+            declined.cookie
+          )
+        )
+        expect(target.searchParams.get("error")).toBe("access_denied")
+        expect(
+          (await book!.verifyAccessToken(old.access_token, config.verifier))
+            ?.grantId
+        ).toBe(original?.grantId)
+        const fresh = await issue(expanded)
+        const verified = await book!.verifyAccessToken(
+          fresh.access_token,
+          config.verifier
+        )
+        expect(verified?.clientId).toBe(clientId)
+        expect(verified?.scopes).toEqual(expanded)
+        expect(verified?.grantId).not.toBe(original?.grantId)
+        expect(
+          await book!.verifyAccessToken(old.access_token, config.verifier)
+        ).toBeNull()
+        const newSdk = await connectForToken(fresh.access_token, version)
+        try {
+          const result = await newSdk.callTool({
+            name: "search_agenda_options",
+            arguments: search,
+          })
+          expect(result.structuredContent).toEqual({
+            kind: "MEMBER",
+            results: [
+              { id: "step-up-member", name: "Name visible only after consent" },
+            ],
+            nextPage: null,
+          })
+          expect(result._meta?.["mcp/www_authenticate"]).toBeUndefined()
+          expect(
+            await erp.collection("mcp_agenda_operations").countDocuments({})
+          ).toBe(0)
+          expect(await erp.collection("schedule_events").countDocuments({})).toBe(
+            0
+          )
+        } finally {
+          await newSdk.close()
+        }
+      } finally {
+        await sdk.close()
+      }
+    }, 60000)
+  }
 
   const contextScope = MCP_READ_TOOL_POLICIES.churchContext.scope
   const contextPermission =

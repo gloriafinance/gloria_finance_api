@@ -52,7 +52,7 @@ export function defineMcpToolRequirement(
   })
 }
 
-export type McpToolDecision = "allowed" | "scope" | "permission"
+export type McpToolDecision = "allowed" | "scope" | "permission" | "step_up"
 
 export class AuthorizeMcpTool {
   constructor(
@@ -120,16 +120,26 @@ export class AuthorizeMcpTool {
   // Decisions retain the order of the input; no decision is cached/reused by a call.
   async catalog(
     token: VerifiedMcpToken,
-    requirements: readonly McpToolRequirement[]
+    requirements: readonly McpToolRequirement[],
+    stepUpScopes: readonly string[] = []
   ): Promise<McpToolDecision[]> {
-    return (await this.evaluate(token, token.scopes, requirements)).decisions
+    return (
+      await this.evaluate(
+        token,
+        token.scopes,
+        requirements,
+        undefined,
+        stepUpScopes
+      )
+    ).decisions
   }
 
   private async evaluate(
     reference: McpGrantReference,
     scopes: readonly string[],
     requirements: readonly McpToolRequirement[],
-    actor?: McpIdentity
+    actor?: McpIdentity,
+    stepUpScopes: readonly string[] = []
   ): Promise<{ identity: McpIdentity; decisions: McpToolDecision[] }> {
     const grant = await this.grants.one({ grantId: reference.grantId })
     if (!grant || !grant.isActive() || !grant.matches(reference)) {
@@ -142,8 +152,10 @@ export class AuthorizeMcpTool {
     if (!actor && identity.churchId !== reference.churchId) {
       throw new McpAuthorizationError("MCP_IDENTITY_NOT_ALLOWED")
     }
-    const permissions = requirements.some((requirement) =>
-      scopes.includes(requirement.scope)
+    const permissions = requirements.some(
+      (requirement) =>
+        scopes.includes(requirement.scope) ||
+        stepUpScopes.includes(requirement.scope)
     )
       ? (
           await this.authorization.resolveAuthorizationFresh(
@@ -152,15 +164,18 @@ export class AuthorizeMcpTool {
           )
         ).permissions
       : []
-    const decisions = requirements.map((requirement): McpToolDecision =>
-      !scopes.includes(requirement.scope)
-        ? "scope"
-        : requirement.permissionsAnyOf.some((permission) =>
-              permissions.includes(permission)
-            )
-          ? "allowed"
-          : "permission"
-    )
+    const decisions = requirements.map((requirement): McpToolDecision => {
+      const hasScope = scopes.includes(requirement.scope)
+      const mayStepUp = stepUpScopes.includes(requirement.scope)
+      if (!hasScope && !mayStepUp) return "scope"
+      if (
+        !requirement.permissionsAnyOf.some((permission) =>
+          permissions.includes(permission)
+        )
+      )
+        return "permission"
+      return hasScope ? "allowed" : "step_up"
+    })
     // A disconnect may have completed during the identity/RBAC lookups.
     const current = await this.grants.one({ grantId: reference.grantId })
     if (
