@@ -9,7 +9,8 @@ import type { McpGrantReference } from "./McpGrant"
 type Base = McpGrantReference & { operationId: string; expiresAt: Date }
 type Data = Base &
   (
-    | { status: "PENDING" | "CONFIRMING"; body: CreateScheduleEventBody }
+    | { status: "PENDING"; body: CreateScheduleEventBody; purgeAt: Date }
+    | { status: "CONFIRMING" | "REJECTED" }
     | { status: "CREATED"; scheduleId: string }
   )
 
@@ -28,10 +29,12 @@ export class McpAgendaOperation extends AggregateRoot {
     body: CreateScheduleEventBody,
     now: Date
   ) {
+    const expiresAt = new Date(now.getTime() + 15 * 60 * 1000)
     return new McpAgendaOperation({
       ...reference,
       operationId: randomUUID(),
-      expiresAt: new Date(now.getTime() + 15 * 60 * 1000),
+      expiresAt,
+      purgeAt: new Date(expiresAt.getTime() + 60 * 60 * 1000),
       status: "PENDING",
       body,
     })

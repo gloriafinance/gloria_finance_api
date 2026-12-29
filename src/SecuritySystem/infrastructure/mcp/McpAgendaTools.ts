@@ -1,3 +1,4 @@
+import { ChurchNotFound } from "@/Church/domain/exceptions/ChurchNotFound.exception"
 import { z } from "zod"
 import {
   Criteria,
@@ -10,6 +11,7 @@ import type { IMemberRepository } from "@/Church/domain/interfaces/MemberReposit
 import type { IChurchDepartmentRepository } from "@/Church/domain/interfaces/ChurchDepartmentRepository.interface"
 import {
   ScheduleEvent,
+  InvalidScheduleEvent,
   ScheduleEventType,
   ScheduleEventVisibility,
   ScheduleEventStatus,
@@ -47,9 +49,15 @@ const bodySchema = z.strictObject({
     .max(150)
     .refine((value) => value.trim() === value),
   description: z.string().max(1000).optional(),
-  startsAt: z.iso.datetime({ precision: 3 }),
-  endsAt: z.iso.datetime({ precision: 3 }),
-  timezone,
+  startsAt: z.iso
+    .datetime({ precision: 3 })
+    .describe("Exact event start in ISO UTC with milliseconds (.sssZ)"),
+  endsAt: z.iso
+    .datetime({ precision: 3 })
+    .describe("Exact event end in ISO UTC with milliseconds (.sssZ)"),
+  timezone: timezone.describe(
+    "IANA timezone for local event display, e.g. America/Sao_Paulo"
+  ),
   location: z.strictObject({ name: exact }),
   director: person,
   preacher: person.optional(),
@@ -74,7 +82,7 @@ const prepareOutput = z.strictObject({
 })
 const confirmationOutput = z.strictObject({
   operationId,
-  status: z.enum(["CREATED", "CONFIRMING", "EXPIRED"]),
+  status: z.enum(["CREATED", "CONFIRMING", "EXPIRED", "REJECTED"]),
   scheduleId: exact.optional(),
   eventStatus: z.literal(ScheduleEventStatus.DRAFT).optional(),
 })
@@ -85,7 +93,7 @@ const optionsOutput = z.strictObject({
 })
 type OperationStore = Pick<
   McpAgendaOperationMongoRepository,
-  "one" | "create" | "claim" | "complete"
+  "one" | "create" | "claim" | "complete" | "reject"
 >
 
 /** The MCP operation coordinates an immutable draft; Schedule owns all event rules and persistence. */
@@ -175,7 +183,7 @@ export function createMcpAgendaTools(
     McpToolRegistration.define({
       name: "prepare_agenda_event",
       description:
-        "Prepare one church event as an immutable proposal, without creating an agenda event. Ask only missing or ambiguous details, using names and the church timezone when known. Give exact date, local start and end times, place, event type, director, visibility and other assignments the user requested; resolve member and department names through search_agenda_options. No recurrence. Present the prepared summary for the user's explicit confirmation in conversation before creation. The event will be a draft, not published or notified.",
+        "Prepare one church event as an immutable proposal, without creating an agenda event. Ask only missing or ambiguous details, using names and the church timezone when known. Give exact date, local start and end times, place, event type, director, visibility and other assignments the user requested; resolve member and department names through search_agenda_options. No recurrence. Convert the prepared UTC times to the selected timezone for the local-time summary. Present the summary for the user's explicit confirmation in conversation before creation. The event will be a draft, not published or notified.",
       requirement: MCP_AGENDA_CREATE_POLICY,
       annotations: {
         readOnlyHint: false,
@@ -218,7 +226,7 @@ export function createMcpAgendaTools(
     McpToolRegistration.define({
       name: "confirm_agenda_event",
       description:
-        "Creates an agenda event from the existing immutable proposal operationId for a user-approved proposal. The event is saved as DRAFT, not published or notified. Repeating the same operationId under the original authorized grant returns the existing result; CONFIRMING means creation is in progress or uncertain and must not be repeated with a new ID. Requires delegated mcp:agenda:create.",
+        "Creates an agenda event from the existing immutable proposal operationId for a user-approved proposal. The event is saved as DRAFT, not published or notified. Repeating the same operationId under the original authorized grant returns the existing result; CONFIRMING means creation is in progress or uncertain and must not be repeated with a new ID. REJECTED means the selected event or assignments are no longer valid and no event was created; prepare a corrected proposal. Requires delegated mcp:agenda:create.",
       requirement: MCP_AGENDA_CREATE_POLICY,
       annotations: {
         readOnlyHint: false,
@@ -248,11 +256,30 @@ export function createMcpAgendaTools(
         if (!(await operations.claim(reference, id, now())))
           return reply(await status(reference, id))
         try {
-          const event = await createEvent.execute({
-            ...data.body,
-            churchId: reference.churchId,
-            currentUserId: reference.userId,
-          })
+          let event: ScheduleEvent
+          try {
+            event = await createEvent.execute({
+              ...data.body,
+              churchId: reference.churchId,
+              currentUserId: reference.userId,
+            })
+          } catch (error) {
+            // The existing create case raises these deterministic domain
+            // failures only before upsert. Persistence/receipt errors stay uncertain.
+            if (
+              error instanceof InvalidScheduleEvent ||
+              error instanceof ChurchNotFound
+            ) {
+              if (!(await operations.reject(reference, id)))
+                throw new Error("Agenda rejection unavailable")
+              logger.info("Agenda event rejected before creation")
+              return mcpReadResult(confirmationOutput, {
+                operationId: id,
+                status: "REJECTED",
+              })
+            }
+            throw error
+          }
           if (
             !(await operations.complete(reference, id, event.getScheduleId()))
           )

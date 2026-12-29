@@ -52,7 +52,8 @@ describe("Agenda MCP SDK", () => {
     let actor = { ...reference },
       allowed = true,
       failWrite = false,
-      completeFails = false
+      completeFails = false,
+      memberApproved = true
     let now = new Date("2027-01-01T00:00:00.000Z")
     const drafts = new Map<
       string,
@@ -84,7 +85,8 @@ describe("Agenda MCP SDK", () => {
           data.expiresAt <= time
         )
           return false
-        drafts.set(id, { ...data, status: "CONFIRMING" })
+        const { body: _, purgeAt: __, ...base } = data
+        drafts.set(id, { ...base, status: "CONFIRMING" })
         return true
       }),
       complete: mock(
@@ -97,11 +99,17 @@ describe("Agenda MCP SDK", () => {
             completeFails
           )
             return false
-          const { body: _, ...base } = data
-          drafts.set(id, { ...base, status: "CREATED", scheduleId })
+          drafts.set(id, { ...data, status: "CREATED", scheduleId })
           return true
         }
       ),
+      reject: mock(async (caller: typeof reference, id: string) => {
+        const data = drafts.get(id)
+        if (!data || !owns(caller, data) || data.status !== "CONFIRMING")
+          return false
+        drafts.set(id, { ...data, status: "REJECTED" })
+        return true
+      }),
     }
     const member = {
       getMemberId: () => "member-a",
@@ -117,7 +125,8 @@ describe("Agenda MCP SDK", () => {
         expect(filter["church.churchId"]).toEqual({ $eq: "church-a" })
         expect(filter.status).toEqual({ $eq: "APPROVED" })
         const ids = filter.memberId?.$in
-        const results = !ids || ids.includes("member-a") ? [member] : []
+        const results =
+          memberApproved && (!ids || ids.includes("member-a")) ? [member] : []
         return { count: results.length, nextPag: null, results }
       }),
     } as unknown as IMemberRepository
@@ -189,6 +198,9 @@ describe("Agenda MCP SDK", () => {
       },
       expire: () => {
         now = new Date(now.getTime() + 16 * 60 * 1000)
+      },
+      deactivateMember: () => {
+        memberApproved = false
       },
       failWrite: () => {
         failWrite = true
@@ -306,6 +318,44 @@ describe("Agenda MCP SDK", () => {
       await f.close()
     }
   })
+  it("reports deterministic assignment rejection and retains no participant payload", async () => {
+    const f = await fixture()
+    try {
+      const prepared = await f.prepare()
+      const id = prepared.structuredContent!.operationId
+      const pending = f.drafts.get(String(id))!
+      expect(pending.status).toBe("PENDING")
+      expect(pending).toHaveProperty(
+        "purgeAt",
+        new Date(pending.expiresAt.getTime() + 60 * 60 * 1000)
+      )
+      f.deactivateMember()
+      expect((await f.confirm(id)).structuredContent).toEqual({
+        operationId: id,
+        status: "REJECTED",
+      })
+      expect((await f.confirm(id)).structuredContent).toEqual({
+        operationId: id,
+        status: "REJECTED",
+      })
+      expect(f.events).toHaveLength(0)
+      expect(f.drafts.get(String(id))).not.toHaveProperty("body")
+      expect(f.drafts.get(String(id))).not.toHaveProperty("purgeAt")
+      const corrected = await f.call("prepare_agenda_event", {
+        ...request,
+        director: { name: "Guest" },
+        teams: [],
+      })
+      expect(corrected.isError).not.toBe(true)
+      expect(
+        (await f.confirm(corrected.structuredContent!.operationId))
+          .structuredContent
+      ).toMatchObject({ status: "CREATED" })
+      expect(f.events).toHaveLength(1)
+    } finally {
+      await f.close()
+    }
+  })
   it.each(["write", "receipt"])(
     "reports uncertain %s and never repeats the create case",
     async (failure) => {
@@ -322,6 +372,7 @@ describe("Agenda MCP SDK", () => {
           status: "CONFIRMING",
         })
         expect(f.events).toHaveLength(1)
+        expect(f.drafts.get(String(id))).not.toHaveProperty("body")
       } finally {
         await f.close()
       }
