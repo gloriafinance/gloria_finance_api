@@ -71,14 +71,11 @@ export function readMcpOAuthConfig(): McpOAuthConfig {
   const scopes = [...MCP_READ_OAUTH_SCOPES]
   if (readFlag("MCP_INCOME_ENABLED", false))
     scopes.push(MCP_INCOME_TOOL_POLICY.scope)
-  const expenseEnabled = readFlag("MCP_EXPENSE_ENABLED", false)
-  const expenseRecordEnabled = readFlag("MCP_EXPENSE_RECORD_ENABLED", false)
-  if (expenseRecordEnabled && !expenseEnabled)
-    throw new Error(
-      "MCP_EXPENSE_RECORD_ENABLED requires MCP_EXPENSE_ENABLED=true"
+  if (readFlag("MCP_EXPENSE_ENABLED", false))
+    scopes.push(
+      MCP_EXPENSE_TOOL_POLICY.scope,
+      MCP_EXPENSE_RECORD_TOOL_POLICY.scope
     )
-  if (expenseEnabled) scopes.push(MCP_EXPENSE_TOOL_POLICY.scope)
-  if (expenseRecordEnabled) scopes.push(MCP_EXPENSE_RECORD_TOOL_POLICY.scope)
   if (readFlag("MCP_PURCHASE_ENABLED", false))
     scopes.push(MCP_PURCHASE_TOOL_POLICY.scope)
   const erpMongoUri = required("MONGO_URI")

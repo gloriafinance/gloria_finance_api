@@ -1,9 +1,12 @@
 # MCP: registrar gastos manuales ya pagados
 
 Opt-in independiente: `MCP_EXPENSE_ENABLED=false` por defecto. No modifica los
-seis tools de lectura ni los contratos de ingreso. Scope explícito
-`mcp:expense:prepare` y permiso ERP vigente `financial_records:create`.
-Un cliente anterior no recibe nuevos permisos por activar el flag.
+seis tools de lectura ni los contratos de ingreso. Al habilitarlo, se anuncian
+los scopes OAuth independientes `mcp:expense:prepare` y `mcp:expense:record`,
+con permiso ERP vigente `financial_records:create`. Activar el flag no otorga
+nuevos scopes a clientes anteriores: la confirmación delegada exige
+consentimiento explícito, y la confirmación first-party sigue disponible.
+Ver [registro delegado de gastos](mcp-expense-delegated-record.md).
 
 ## Contrato
 - `list_expense_options({})`: cuentas activas CASH/BANK/WALLET, conceptos
@@ -20,6 +23,10 @@ Un cliente anterior no recibe nuevos permisos por activar el flag.
   PENDING, resumen, URL first-party y expiración de 15 minutos.
 - `get_expense_operation_status({operationId})`: binding exacto usuario,
   iglesia, cliente y grant. Solo CONFIRMED implica recibo.
+- `confirm_expense({operationId})`: registra exclusivamente el borrador del
+  mismo usuario, iglesia, cliente y grant con el scope `mcp:expense:record`
+  concedido; no ejecuta pagos. Sin ese scope se mantiene la confirmación
+  first-party.
 
 La página first-party muestra el contenido sin ejecutar pagos. El usuario
 autentica y confirma expresamente un gasto YA pagado. La autorización fresh

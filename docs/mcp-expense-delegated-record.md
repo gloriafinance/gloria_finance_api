@@ -1,6 +1,6 @@
-# MCP delegated recording of paid expenses (DEV-11 candidate)
+# MCP delegated recording of paid expenses (DEV-11)
 
-This candidate adds an **opt-in** conversational path for an expense that has
+This feature provides an **opt-in** conversational path for an expense that has
 already been paid. It does not pay money, move funds, record purchases or
 income, and it does not change the existing Financial, FinanceConfig or
 Telegram use cases.
@@ -9,10 +9,11 @@ Telegram use cases.
 
 - `mcp:expense:prepare` remains the permission to create an immutable pending
   operation. It cannot confirm that operation through MCP.
-- `mcp:expense:record` is a separate, server-owned scope. It is emitted only
-  when both `MCP_EXPENSE_ENABLED=true` and `MCP_EXPENSE_RECORD_ENABLED=true`.
-- The second flag defaults to `false`; setting it without the prepare flag
-  fails closed at configuration time.
+- `mcp:expense:record` is a separate, server-owned scope. The single feature
+  flag `MCP_EXPENSE_ENABLED=true` advertises both preparation and recording;
+  it defaults to `false`, which disables both scopes.
+- Each scope still requires explicit OAuth consent. Clients without the
+  recording scope use the existing first-party confirmation link.
 - A grant must contain both scopes to prepare and then record an operation.
   Existing grants do not gain the new scope implicitly and must re-consent.
 - Both preparation and delegated recording require the existing
@@ -41,7 +42,7 @@ because accounting records and balances are changed.
 
 ## Release posture
 
-This is a candidate only. The flag remains absent/false in production. Before
+The flag controls capability availability, not delegated access. Before
 activation, run synthetic replica-set coverage for disabled opt-in, scope and
 grant mismatch, membership, revocation, expiry, idempotency, no-ledger-before-
 confirm, successful ledger side effects, and first-party browser regression.
