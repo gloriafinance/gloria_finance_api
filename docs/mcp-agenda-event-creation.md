@@ -30,9 +30,15 @@ require fresh `schedule:configure` exactly as the manual POST /api/v1/schedule.
 
 Each operation is bound to its original user, church, OAuth client and
 grant generation. The new `mcp_agenda_operations` collection has a unique
-operation-ID index and an atomic PENDING→CONFIRMING claim. A successful
-receipt stores scheduleId and removes the proposal body. Replays return
+operation-ID index and an atomic PENDING→CONFIRMING claim. The claim removes the proposal body and purge date atomically; the
+winning request keeps the body in memory. Abandoned proposals are removed
+by Mongo TTL one hour after expiry (eventual deletion); claimed operations
+retain only binding, state and optional receipt, never participant names.
+A successful receipt stores scheduleId. Replays return
 CREATED without new writes; no second creation on a concurrent call.
+Known pre-upsert domain failures (invalid assignment/event or missing
+church) return REJECTED without creating an event; the pastor may prepare
+a corrected proposal. No personal data is retained in rejected records.
 CONFIRMING means in-flight or outcome unknown: do not create another
 proposal for the same activity; inspect the existing manual calendar.
 No automatic retry of a non-idempotent existing CreateScheduleEvent after

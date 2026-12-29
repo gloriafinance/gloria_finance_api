@@ -24,7 +24,7 @@ export class McpAgendaOperationMongoRepository extends MongoRepository<McpAgenda
     const collection = await this.collection()
     const result = await collection.updateOne(
       { ...reference, operationId, status: "PENDING", expiresAt: { $gt: now } },
-      { $set: { status: "CONFIRMING" } }
+      { $set: { status: "CONFIRMING" }, $unset: { body: "", purgeAt: "" } }
     )
     return result.modifiedCount === 1
   }
@@ -36,7 +36,18 @@ export class McpAgendaOperationMongoRepository extends MongoRepository<McpAgenda
     const collection = await this.collection()
     const result = await collection.updateOne(
       { ...reference, operationId, status: "CONFIRMING" },
-      { $set: { status: "CREATED", scheduleId }, $unset: { body: "" } }
+      { $set: { status: "CREATED", scheduleId } }
+    )
+    return result.modifiedCount === 1
+  }
+  async reject(
+    reference: McpGrantReference,
+    operationId: string
+  ): Promise<boolean> {
+    const collection = await this.collection()
+    const result = await collection.updateOne(
+      { ...reference, operationId, status: "CONFIRMING" },
+      { $set: { status: "REJECTED" } }
     )
     return result.modifiedCount === 1
   }
@@ -45,5 +56,6 @@ export class McpAgendaOperationMongoRepository extends MongoRepository<McpAgenda
   }
   protected async ensureIndexes(collection: Collection): Promise<void> {
     await collection.createIndex({ operationId: 1 }, { unique: true })
+    await collection.createIndex({ purgeAt: 1 }, { expireAfterSeconds: 0 })
   }
 }
