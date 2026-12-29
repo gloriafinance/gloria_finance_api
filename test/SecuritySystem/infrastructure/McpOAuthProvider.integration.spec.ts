@@ -916,6 +916,7 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
       code_challenge: challenge,
       code_challenge_method: "S256",
       state,
+      ui_locales: "en-US",
     }).toString()
     const initial = await instance.handle(
       new Request(url.toString(), { headers: { accept: "text/html" } })
