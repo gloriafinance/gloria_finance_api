@@ -25,6 +25,8 @@ import {
   MCP_READ_OAUTH_SCOPES,
 } from "./GloriaMcpReadCatalog"
 
+import { MCP_AGENDA_CREATE_POLICY } from "./McpAgendaToolPolicy"
+
 const flag = z.enum(["true", "false"])
 
 function readFlag(name: string, fallback: boolean): boolean {
@@ -92,6 +94,8 @@ export function readMcpOAuthConfig(): McpOAuthConfig {
       MCP_PURCHASE_TOOL_POLICY.scope,
       MCP_PURCHASE_RECORD_TOOL_POLICY.scope
     )
+  if (readFlag("MCP_AGENDA_ENABLED", false))
+    scopes.push(MCP_AGENDA_CREATE_POLICY.scope)
   const erpMongoUri = required("MONGO_URI")
   const parsed = mcpOAuthConfigSchema.safeParse({
     mongoUri:

@@ -1,3 +1,4 @@
+import { MCP_AGENDA_CREATE_POLICY } from "./McpAgendaToolPolicy"
 import { randomBytes } from "node:crypto"
 import { readFileSync } from "node:fs"
 import logoPath from "./gloria-finance-logo-horizontal.png" with { type: "file" }
@@ -208,6 +209,9 @@ export function interactionPage(
   const recordsPurchase =
     preview.kind === "consent" &&
     preview.scopes.includes(MCP_PURCHASE_RECORD_TOOL_POLICY.scope)
+  const createsAgenda =
+    preview.kind === "consent" &&
+    preview.scopes.includes(MCP_AGENDA_CREATE_POLICY.scope)
   const preparesBoth = preparesIncome && preparesExpense
   const title = login
     ? copy.loginTitle
@@ -227,21 +231,26 @@ export function interactionPage(
                   ? copy.expenseConsentTitle
                   : preparesIncome
                     ? copy.incomeConsentTitle
-                    : copy.consentTitle
+                    : createsAgenda
+                      ? copy.agendaConsentTitle
+                      : copy.consentTitle
   const intro = login
     ? copy.loginIntro
     : recordsPurchase || recordsIncome || recordsExpense
       ? copy.expenseRecordIntro
       : preparesIncome || preparesExpense || preparesPurchase
         ? copy.incomeConsentIntro
-        : copy.consentIntro
+        : createsAgenda
+          ? copy.agendaConsentIntro
+          : copy.consentIntro
   const choose =
     recordsPurchase ||
     recordsIncome ||
     recordsExpense ||
     preparesIncome ||
     preparesExpense ||
-    preparesPurchase
+    preparesPurchase ||
+    createsAgenda
       ? copy.incomeChoose
       : copy.choose
   const endpoint = issuerPath + (login ? "/gloria/login" : "/oauth2/consent")
@@ -264,7 +273,8 @@ export function interactionPage(
         })
         .join(
           ""
-        )}</fieldset><p class="muted">${escapeHtml(recordsPurchase ? copy.purchaseRecordNote : recordsIncome && recordsExpense ? copy.combinedRecordNote : recordsIncome ? copy.incomeRecordNote : recordsExpense ? copy.expenseRecordNote : preparesPurchase ? copy.purchaseNote : preparesBoth ? copy.combinedNote : preparesExpense ? copy.expenseNote : preparesIncome ? copy.incomeNote : copy.readOnly)}</p>`
+        )}</fieldset><p class="muted">${escapeHtml(recordsPurchase ? copy.purchaseRecordNote : recordsIncome && recordsExpense ? copy.combinedRecordNote : recordsIncome ? copy.incomeRecordNote : recordsExpense ? copy.expenseRecordNote : preparesPurchase ? copy.purchaseNote : preparesBoth ? copy.combinedNote : preparesExpense ? copy.expenseNote : preparesIncome ? copy.incomeNote : createsAgenda ? "" : copy.readOnly)}</p>
+      ${createsAgenda ? `<p class="muted">${escapeHtml(copy.agendaNote)}</p>` : ""}`
   }
   const content = `<h1>${escapeHtml(title)}</h1><p>${escapeHtml(intro)}</p>${details}
     <form id="interaction" method="post" data-kind="${preview.kind}" data-endpoint="${escapeHtml(endpoint)}" data-consent-path="${escapeHtml(consentPath)}" data-working="${escapeHtml(copy.working)}" data-restart="${escapeHtml(copy.restart)}" data-invalid-credentials="${escapeHtml(copy.invalidCredentials)}" data-choose="${escapeHtml(choose)}">
