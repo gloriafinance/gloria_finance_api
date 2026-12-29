@@ -1,5 +1,6 @@
 import { MCP_READ_TOOL_POLICIES } from "./McpReadToolPolicy"
 import { MCP_EXPENSE_TOOL_POLICY } from "./McpExpenseToolPolicy"
+import { MCP_EXPENSE_RECORD_TOOL_POLICY } from "./McpExpenseRecordToolPolicy"
 import { MCP_PURCHASE_TOOL_POLICY } from "./McpPurchaseToolPolicy"
 import { MCP_INCOME_TOOL_POLICY } from "./McpIncomeToolPolicy"
 
@@ -26,6 +27,10 @@ type InteractionCopy = {
   combinedNote: string
   expenseConsentTitle: string
   expenseNote: string
+  expenseRecordConsentTitle: string
+  expensePrepareWithDelegationDetail: string
+  expenseRecordIntro: string
+  expenseRecordNote: string
   purchaseConsentTitle: string
   purchaseNote: string
   incomeConsentTitle: string
@@ -70,6 +75,13 @@ const copies: Record<Language, InteractionCopy> = {
     expenseConsentTitle: "Autorizar acesso e preparação de despesas",
     expenseNote:
       "Preparar um lançamento não modifica saldos. Confirmação pessoal obrigatória.",
+    expenseRecordConsentTitle: "Autorizar registro delegado de despesas",
+    expensePrepareWithDelegationDetail:
+      "Consultar opções e preparar despesas sem registrar ou pagar; é necessária confirmação pessoal ou autorização separada de registro delegado.",
+    expenseRecordIntro:
+      "Escolha o acesso que o aplicativo poderá usar em nome da sua igreja.",
+    expenseRecordNote:
+      "Preparar não altera saldos. Autorizar o registro delegado permite contabilizar despesas já pagas e reduzir saldos, sem efetuar pagamentos. O Gloria Finance não pode verificar uma aprovação pessoal por operação no aplicativo. Receitas e compras continuam exigindo confirmação pessoal no Gloria Finance.",
     purchaseConsentTitle: "Autorizar acesso e preparações",
     purchaseNote:
       "Preparar operações não modifica saldos. A confirmação pessoal no Gloria Finance é obrigatória. O acesso depende das suas permissões atuais.",
@@ -118,6 +130,11 @@ const copies: Record<Language, InteractionCopy> = {
         detail:
           "Consultar opções e preparar despesas; não efetua pagamentos. Requer confirmação pessoal.",
       },
+      [MCP_EXPENSE_RECORD_TOOL_POLICY.scope]: {
+        label: "Registrar despesas já pagas (delegado)",
+        detail:
+          "Permite ao aplicativo contabilizar uma despesa preparada, alterando os registros financeiros e saldos, sem pagamento ou transferência. Não exige confirmação pessoal no Gloria Finance.",
+      },
       [MCP_INCOME_TOOL_POLICY.scope]: {
         label: "Preparar receitas em caixa",
         detail:
@@ -161,6 +178,13 @@ const copies: Record<Language, InteractionCopy> = {
     expenseConsentTitle: "Autorizar acceso y preparación de gastos",
     expenseNote:
       "Preparar un registro no modifica saldos. Es obligatoria la confirmación personal.",
+    expenseRecordConsentTitle: "Autorizar registro delegado de gastos",
+    expensePrepareWithDelegationDetail:
+      "Consultar opciones y preparar gastos sin registrarlos ni pagarlos; requiere confirmación personal o autorización separada de registro delegado.",
+    expenseRecordIntro:
+      "Elige qué acceso podrá utilizar la aplicación en nombre de tu iglesia.",
+    expenseRecordNote:
+      "Preparar no modifica saldos. Autorizar el registro delegado permite contabilizar gastos ya pagados y reducir saldos, sin realizar pagos. Gloria Finance no puede verificar una aprobación personal por operación dentro de la aplicación. Los ingresos y las compras siguen requiriendo confirmación personal en Gloria Finance.",
     purchaseConsentTitle: "Autorizar acceso y preparaciones",
     purchaseNote:
       "Preparar operaciones no modifica saldos. La confirmación personal en Gloria Finance es obligatoria. El acceso depende de tus permisos actuales.",
@@ -208,6 +232,11 @@ const copies: Record<Language, InteractionCopy> = {
         detail:
           "Consultar opciones y preparar gastos; no ejecuta pagos. Requiere confirmación personal.",
       },
+      [MCP_EXPENSE_RECORD_TOOL_POLICY.scope]: {
+        label: "Registrar gastos ya pagados (delegado)",
+        detail:
+          "Permite a la aplicación contabilizar un gasto preparado, cambiando registros financieros y saldos, sin pagos ni transferencias. No requiere confirmación personal en Gloria Finance.",
+      },
       [MCP_INCOME_TOOL_POLICY.scope]: {
         label: "Preparar ingresos en efectivo",
         detail:
@@ -251,6 +280,13 @@ const copies: Record<Language, InteractionCopy> = {
     expenseConsentTitle: "Authorize access and expense preparation",
     expenseNote:
       "Preparing a record does not change balances. Personal confirmation is required.",
+    expenseRecordConsentTitle: "Authorize delegated expense recording",
+    expensePrepareWithDelegationDetail:
+      "List options and prepare expenses without recording or paying them; requires personal confirmation or separate delegated recording authorization.",
+    expenseRecordIntro:
+      "Choose which access the application may use on behalf of your church.",
+    expenseRecordNote:
+      "Preparation does not change balances. Authorizing delegated recording allows recording already-paid expenses and reducing balances without making payments. Gloria Finance cannot verify personal approval of each operation within the application. Income and purchases still require personal confirmation in Gloria Finance.",
     purchaseConsentTitle: "Authorize access and preparations",
     purchaseNote:
       "Preparing operations does not change balances. Personal confirmation in Gloria Finance is required. Access depends on your current permissions.",
@@ -298,6 +334,11 @@ const copies: Record<Language, InteractionCopy> = {
         label: "Prepare already-paid expenses",
         detail:
           "List options and prepare expenses; does not make payments. Requires personal confirmation.",
+      },
+      [MCP_EXPENSE_RECORD_TOOL_POLICY.scope]: {
+        label: "Record already-paid expenses (delegated)",
+        detail:
+          "Allows the application to record a prepared expense, changing financial records and balances without payments or transfers. Does not require personal confirmation in Gloria Finance.",
       },
       [MCP_INCOME_TOOL_POLICY.scope]: {
         label: "Prepare received cash income",

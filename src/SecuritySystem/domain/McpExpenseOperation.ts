@@ -53,7 +53,7 @@ type McpExpenseOperationPrimitives = McpGrantReference &
 
 const DRAFT_LIFETIME_MS = 15 * 60 * 1000
 
-/** A preparation is not a financial record. Only a later human confirmation may record it. */
+/** A preparation is not a financial record. Only a later authorized confirmation may record it. */
 export class McpExpenseOperation extends AggregateRoot {
   private constructor(private readonly data: McpExpenseOperationPrimitives) {
     super()

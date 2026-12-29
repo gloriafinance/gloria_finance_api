@@ -41,6 +41,7 @@ import { sameScopes } from "../../domain/McpAuthorizationAttempt"
 import { McpAuthorizationError } from "../../domain/exceptions/McpAuthorizationError"
 import type { McpToolRequirement } from "../../applications/mcp/AuthorizeMcpTool"
 import { McpSecurity } from "../oauth/McpSecurity"
+import { MCP_EXPENSE_RECORD_TOOL_POLICY } from "./McpExpenseRecordToolPolicy"
 import { mcpOAuthConfigSchema } from "../oauth/McpOAuthConfig"
 import {
   MCP_BODY_BYTES,
@@ -480,6 +481,8 @@ export class McpHttpBoundary {
         ]
       : []
     if (
+      (config.oauth.scopes.includes(MCP_EXPENSE_RECORD_TOOL_POLICY.scope) &&
+        !config.oauth.scopes.includes(MCP_EXPENSE_TOOL_POLICY.scope)) ||
       config.oauth.scopes.includes(MCP_EXPENSE_TOOL_POLICY.scope) !==
         (expensePage !== null) ||
       (expensePage !== null &&
@@ -594,7 +597,15 @@ export class McpHttpBoundary {
         security,
         expensePage
           ? new McpToolRegistry(
-              [...registry.tools, ...security.expenseTools(expensePage)],
+              [
+                ...registry.tools,
+                ...security.expenseTools(
+                  expensePage,
+                  config.oauth.scopes.includes(
+                    MCP_EXPENSE_RECORD_TOOL_POLICY.scope
+                  )
+                ),
+              ],
               config.oauth.scopes
             )
           : registry,

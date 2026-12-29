@@ -255,9 +255,13 @@ export class McpSecurity {
     )
   }
 
-  expenseTools(confirmationPage: URL) {
+  expenseTools(confirmationPage: URL, expenseRecordEnabled = false) {
     if (!this.#expense) throw new Error("Expense interaction unavailable")
-    return createGloriaMcpExpenseCatalog(this.#expense, confirmationPage)
+    return createGloriaMcpExpenseCatalog(
+      this.#expense,
+      confirmationPage,
+      expenseRecordEnabled
+    )
   }
 
   private expenseSession<T>(

@@ -5,6 +5,7 @@ import { IdentifyEntity } from "@/Shared/adapter"
 import { PDFDocument } from "pdf-lib"
 import { StorageProviderService } from "@/Shared/infrastructure"
 import { MCP_PURCHASE_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpPurchaseToolPolicy"
+import { MCP_EXPENSE_RECORD_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpExpenseRecordToolPolicy"
 import { MCP_EXPENSE_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpExpenseToolPolicy"
 import {
   afterAll,
@@ -288,13 +289,13 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
 
   // Explicitly select the product composition or fault-injection fixture.
   // Both reuse the same real local OAuth, Mongo and Bun listener setup.
-  async function startBoundary(mode: "catalog" | "fixture" | "income" | "expense" | "purchase", nestedIncome = false) {
+  async function startBoundary(mode: "catalog" | "fixture" | "income" | "expense" | "purchase", nestedIncome = false, delegatedExpense = false) {
     // Nested paths exercise the boundary with the actual loopback Bun peer,
     // independently of the fixture's fixed Nginx path allowlist.
     if (testTlsEdge && !nestedIncome)
       tlsEdge = await McpTlsEdge.prepare("/login", "/consent", edgePort, mode === "income")
     const enabledScopes =
-      mode === "purchase" ? [...MCP_READ_OAUTH_SCOPES, MCP_PURCHASE_TOOL_POLICY.scope] : mode === "expense" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES, MCP_EXPENSE_TOOL_POLICY.scope] : mode === "catalog" ? [...MCP_READ_OAUTH_SCOPES] : mode === "income" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES] : scopes
+      mode === "purchase" ? [...MCP_READ_OAUTH_SCOPES, MCP_PURCHASE_TOOL_POLICY.scope] : mode === "expense" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES, MCP_EXPENSE_TOOL_POLICY.scope, ...(delegatedExpense ? [MCP_EXPENSE_RECORD_TOOL_POLICY.scope] : [])] : mode === "catalog" ? [...MCP_READ_OAUTH_SCOPES] : mode === "income" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES] : scopes
     const oauth = {
       mongoUri: uri,
       issuer: nestedIncome ? publicOrigin + "/interaction/oauth" : issuer,
@@ -3801,6 +3802,146 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         )
       } finally {
         await sdk.close()
+      }
+    },
+    60000
+  )
+
+  expenseIt(
+    "records an immutable paid expense only with the exact delegated grant via the actual SDK",
+    async () => {
+      await startBoundary("expense", false, true)
+      const { date } = await seedIncomeFixture()
+      await erp
+        .collection("churches")
+        .updateOne(
+          { churchId },
+          {
+            $set: {
+              costCenters: [
+                {
+                  costCenterId: "expense-center",
+                  churchId,
+                  active: true,
+                  name: "Administration",
+                },
+              ],
+            },
+          }
+        )
+      const scope = MCP_EXPENSE_TOOL_POLICY.scope
+      const delegated = MCP_EXPENSE_RECORD_TOOL_POLICY.scope
+      const args = {
+        availabilityAccountId: "income-cash-brl",
+        financialConceptId: "outgo",
+        costCenterId: "expense-center",
+        symbol: "R$",
+        amount: 10.25,
+        date,
+        description: "Synthetic gasoline",
+      }
+      const a = await issue([scope, delegated, "offline_access"])
+      const sdk = await connectForToken(a.access_token, modern)
+      const call = (operationId: string, client = sdk) =>
+        client.callTool({ name: "confirm_expense", arguments: { operationId } })
+      const prepare = async () => {
+        const response = await sdk.callTool({
+          name: "prepare_expense",
+          arguments: args,
+        })
+        expect(response.isError).not.toBe(true)
+        expect(response.structuredContent?.description).toBe(args.description)
+        return response.structuredContent!.operationId as string
+      }
+      const original = clientId
+      const otherHost = await book!.preregister(registrar, {
+        kind: "host",
+        name: "Other synthetic host",
+        redirectUris: [redirectUri],
+        applicationType: "web",
+        authMethod: "none",
+        scopes: [scope, delegated, "offline_access"],
+      })
+      clientId = otherHost.clientId
+      const other = await issue([scope, delegated, "offline_access"])
+      const otherSdk = await connectForToken(other.access_token, modern)
+      const prepareOnlyHost = await book!.preregister(registrar, {
+        kind: "host",
+        name: "Preparation only",
+        redirectUris: [redirectUri],
+        applicationType: "web",
+        authMethod: "none",
+        scopes: [scope, "offline_access"],
+      })
+      clientId = prepareOnlyHost.clientId
+      const narrow = await issue([scope, "offline_access"])
+      const narrowSdk = await connectForToken(narrow.access_token, modern)
+      clientId = original
+      try {
+        const id = await prepare()
+        const expired = await prepare()
+        await erp
+          .collection("mcp_expense_operations")
+          .updateOne(
+            { operationId: expired },
+            { $set: { expiresAt: new Date(0) } }
+          )
+        expect((await call(expired)).structuredContent?.status).toBe("EXPIRED")
+        expect(await erp.collection("financial_records").countDocuments({})).toBe(
+          0
+        )
+        expect((await call(id, otherSdk)).isError).toBe(true)
+        expect(
+          (await narrowSdk.listTools()).tools.map((t) => t.name)
+        ).not.toContain("confirm_expense")
+        expect(await erp.collection("financial_records").countDocuments({})).toBe(
+          0
+        )
+        const result = await call(id)
+        expect(result.isError).not.toBe(true)
+        expect(result.structuredContent?.status).toBe("CONFIRMED")
+        expect((await call(id)).structuredContent).toEqual(
+          result.structuredContent
+        )
+        expect((await call(id, otherSdk)).isError).toBe(true)
+        expect(
+          await erp
+            .collection("financial_records")
+            .countDocuments({ churchId, type: "OUTGO", status: "CLEARED" })
+        ).toBe(1)
+        expect(
+          (
+            await erp
+              .collection("availability_accounts")
+              .findOne({
+                churchId,
+                availabilityAccountId: args.availabilityAccountId,
+              })
+          )?.balance
+        ).toBe(89.75)
+        const pending = await prepare()
+        const grant = await book!.verifyAccessToken(
+          a.access_token,
+          config.verifier
+        )
+        expect(grant).not.toBeNull()
+        await book!.disconnect(registrar, grant!.grantId)
+        const reconnected = await issue([scope, delegated, "offline_access"])
+        const freshSdk = await connectForToken(reconnected.access_token, modern)
+        try {
+          expect((await call(pending, freshSdk)).isError).toBe(true)
+          expect((await call(id, freshSdk)).isError).toBe(true)
+          expect(
+            await erp.collection("financial_records").countDocuments({})
+          ).toBe(1)
+        } finally {
+          await freshSdk.close()
+        }
+      } finally {
+        await sdk.close()
+        await otherSdk.close()
+        await narrowSdk.close()
+        clientId = original
       }
     },
     60000

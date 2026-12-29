@@ -4,6 +4,7 @@ import logoPath from "./gloria-finance-logo-horizontal.png" with { type: "file" 
 import type { McpInteractionPreview } from "../oauth/McpOAuthProvider"
 import { interactionCopy } from "./McpInteractionCopy"
 import { MCP_EXPENSE_TOOL_POLICY } from "./McpExpenseToolPolicy"
+import { MCP_EXPENSE_RECORD_TOOL_POLICY } from "./McpExpenseRecordToolPolicy"
 import { MCP_PURCHASE_TOOL_POLICY } from "./McpPurchaseToolPolicy"
 import { MCP_INCOME_TOOL_POLICY } from "./McpIncomeToolPolicy"
 
@@ -192,25 +193,32 @@ export function interactionPage(
   const preparesPurchase =
     preview.kind === "consent" &&
     preview.scopes.includes(MCP_PURCHASE_TOOL_POLICY.scope)
+  const recordsExpense =
+    preview.kind === "consent" &&
+    preview.scopes.includes(MCP_EXPENSE_RECORD_TOOL_POLICY.scope)
   const preparesBoth = preparesIncome && preparesExpense
   const title = login
     ? copy.loginTitle
-    : preparesPurchase
-      ? copy.purchaseConsentTitle
-      : preparesBoth
-        ? copy.combinedConsentTitle
-        : preparesExpense
-          ? copy.expenseConsentTitle
-          : preparesIncome
-            ? copy.incomeConsentTitle
-            : copy.consentTitle
+    : recordsExpense
+      ? copy.expenseRecordConsentTitle
+      : preparesPurchase
+        ? copy.purchaseConsentTitle
+        : preparesBoth
+          ? copy.combinedConsentTitle
+          : preparesExpense
+            ? copy.expenseConsentTitle
+            : preparesIncome
+              ? copy.incomeConsentTitle
+              : copy.consentTitle
   const intro = login
     ? copy.loginIntro
-    : preparesIncome || preparesExpense || preparesPurchase
-      ? copy.incomeConsentIntro
-      : copy.consentIntro
+    : recordsExpense
+      ? copy.expenseRecordIntro
+      : preparesIncome || preparesExpense || preparesPurchase
+        ? copy.incomeConsentIntro
+        : copy.consentIntro
   const choose =
-    preparesIncome || preparesExpense || preparesPurchase
+    recordsExpense || preparesIncome || preparesExpense || preparesPurchase
       ? copy.incomeChoose
       : copy.choose
   const endpoint = issuerPath + (login ? "/gloria/login" : "/oauth2/consent")
@@ -229,11 +237,11 @@ export function interactionPage(
       ${preview.scopes
         .map((scope) => {
           const text = copy.scopes[scope]!
-          return `<label class="option"><input type="checkbox" name="scope" value="${escapeHtml(scope)}"><span><strong>${escapeHtml(text.label)}</strong><small>${escapeHtml(text.detail)}</small></span></label>`
+          return `<label class="option"><input type="checkbox" name="scope" value="${escapeHtml(scope)}"><span><strong>${escapeHtml(text.label)}</strong><small>${escapeHtml(recordsExpense && scope === MCP_EXPENSE_TOOL_POLICY.scope ? copy.expensePrepareWithDelegationDetail : text.detail)}</small></span></label>`
         })
         .join(
           ""
-        )}</fieldset><p class="muted">${escapeHtml(preparesPurchase ? copy.purchaseNote : preparesBoth ? copy.combinedNote : preparesExpense ? copy.expenseNote : preparesIncome ? copy.incomeNote : copy.readOnly)}</p>`
+        )}</fieldset><p class="muted">${escapeHtml(recordsExpense ? copy.expenseRecordNote : preparesPurchase ? copy.purchaseNote : preparesBoth ? copy.combinedNote : preparesExpense ? copy.expenseNote : preparesIncome ? copy.incomeNote : copy.readOnly)}</p>`
   }
   const content = `<h1>${escapeHtml(title)}</h1><p>${escapeHtml(intro)}</p>${details}
     <form id="interaction" method="post" data-kind="${preview.kind}" data-endpoint="${escapeHtml(endpoint)}" data-consent-path="${escapeHtml(consentPath)}" data-working="${escapeHtml(copy.working)}" data-restart="${escapeHtml(copy.restart)}" data-invalid-credentials="${escapeHtml(copy.invalidCredentials)}" data-choose="${escapeHtml(choose)}">
