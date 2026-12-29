@@ -1155,6 +1155,77 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
         expanded
       )
       expect(attempted.status).toBe(400)
+      // Reconsent permits exactly one PENDING alongside the old ACTIVE.
+      // A competing attempt cannot claim that pending generation.
+      const denied = await openFlow(
+        hostClient,
+        expanded,
+        host.redirectUris[0]!,
+        false,
+        expandedScopes
+      )
+      expect(
+        await erpDb.collection(McpGrant.collectionName()).countDocuments({
+          clientId: hostClient.clientId,
+          status: McpGrantStatus.ACTIVE,
+        })
+      ).toBe(1)
+      expect(
+        await erpDb.collection(McpGrant.collectionName()).countDocuments({
+          clientId: hostClient.clientId,
+          status: McpGrantStatus.PENDING,
+        })
+      ).toBe(1)
+      await expect(
+        openFlow(
+          hostClient,
+          expanded,
+          host.redirectUris[0]!,
+          false,
+          expandedScopes
+        )
+      ).rejects.toThrow()
+      expect(
+        await erpDb.collection(McpGrant.collectionName()).countDocuments({
+          clientId: hostClient.clientId,
+          status: McpGrantStatus.PENDING,
+        })
+      ).toBe(1)
+      const rejection = await submitJson(
+        "/oauth2/consent",
+        {
+          accept: false,
+          scope: expandedScopes.join(" "),
+          oauth_query: denied.signed,
+        },
+        denied.cookie,
+        expanded
+      )
+      expect((await redirect(rejection)).searchParams.get("error")).toBe(
+        "access_denied"
+      )
+      expect(
+        (
+          await expanded.verifyAccessToken(
+            original.access_token,
+            verifierClient
+          )
+        )?.grantId
+      ).toBe(oldAuthorization?.grantId)
+      const expired = await openFlow(
+        hostClient,
+        expanded,
+        host.redirectUris[0]!,
+        false,
+        expandedScopes
+      )
+      await erpDb
+        .collection(McpAuthorizationAttempt.collectionName())
+        .updateOne(
+          { attemptId: expired.attemptId },
+          { $set: { expiresAt: new Date(0) } }
+        )
+      // The next authorization cleans only the expired PENDING, not the live grant.
       const fresh = await openFlow(
         hostClient,
         expanded,
@@ -1162,6 +1233,21 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
         false,
         expandedScopes
       )
+      expect(
+        (
+          await erpDb
+            .collection(McpAuthorizationAttempt.collectionName())
+            .findOne({ attemptId: expired.attemptId })
+        )?.status
+      ).toBe(McpAttemptStatus.CANCELLED)
+      expect(
+        (
+          await expanded.verifyAccessToken(
+            original.access_token,
+            verifierClient
+          )
+        )?.grantId
+      ).toBe(oldAuthorization?.grantId)
       // A new flow reached the consent page, not a code or token.
       expect(new URLSearchParams(fresh.signed).get("scope")).toBe(
         expandedScopes.join(" ")

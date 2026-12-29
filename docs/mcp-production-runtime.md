@@ -169,6 +169,22 @@ consent creates a fresh grant generation and revokes the previous generation
 for the same user/client. ERP RBAC is still checked. No public update endpoint
 or direct database edit is used.
 
+### Reconsentimiento en el mismo cliente
+
+La migración `20261229163000-split-mcp-grant-live-binding-index.js` permite un
+PENDING y un ACTIVE de la misma tupla. En una ventana de mantenimiento MCP,
+ejecutar las migraciones habituales antes de iniciar la nueva versión. El
+índice nuevo se crea con escritura mayoritaria antes de eliminar el antiguo;
+no se editan grants. El runtime requiere que el índice antiguo ya no exista.
+
+Un intento PENDING no revoca al usuario. Solo se sustituye el grant activo
+dentro del commit de consentimiento válido; si se cancela, expira o falla el
+commit, el anterior sigue vigente. En rollback de la migración, se crea
+primero el índice histórico más restrictivo: si existe una tupla con PENDING
+y ACTIVE simultáneos, se rechaza ese rollback sin perder el índice nuevo ni
+los grants. Resolver o cancelar los pendientes por sus vías existentes antes
+de reintentar, sin eliminar datos a mano.
+
 ### ChatGPT: update the same plugin configuration
 
 The scope extension above changes only the Gloria Finance OAuth provider; it
