@@ -1,6 +1,9 @@
 import { describe, expect, it } from "bun:test"
 import { APIError } from "better-auth/api"
-import { initialAuthorization } from "@/SecuritySystem/infrastructure/oauth/McpOAuthRequest"
+import {
+  initialAuthorization,
+  readTokenRequest,
+} from "@/SecuritySystem/infrastructure/oauth/McpOAuthRequest"
 
 const resource = "https://gloria.example.test/mcp"
 
@@ -76,4 +79,46 @@ describe("MCP OAuth authorization request compatibility", () => {
       body: { error: "invalid_request" },
     })
   })
+})
+
+describe("MCP OAuth token resource compatibility", () => {
+  for (const grantType of ["authorization_code", "refresh_token"] as const) {
+    const tokenRequest = (resources: string[]) => {
+      const params = new URLSearchParams({
+        grant_type: grantType,
+        client_id: "synthetic-client",
+      })
+      if (grantType === "authorization_code") {
+        params.set("code", "synthetic-code")
+        params.set("redirect_uri", "https://host.example.test/callback")
+        params.set("code_verifier", "a".repeat(43))
+      } else {
+        params.set("refresh_token", "synthetic-token")
+      }
+      for (const value of resources) params.append("resource", value)
+      return new Request("https://gloria.example.test/oauth/oauth2/token", {
+        method: "POST",
+        body: params,
+      })
+    }
+    it(`provides the exact configured resource for ${grantType} only when omitted`, async () => {
+      const parsed = await readTokenRequest(tokenRequest([]), resource)
+      expect(
+        new URLSearchParams(await parsed.request.text()).getAll("resource")
+      ).toEqual([resource])
+      const explicit = tokenRequest([resource])
+      expect((await readTokenRequest(explicit, resource)).request).toBe(
+        explicit
+      )
+      for (const values of [
+        [""],
+        ["https://wrong.example.test/mcp"],
+        [resource, resource],
+      ]) {
+        await expect(
+          readTokenRequest(tokenRequest(values), resource)
+        ).rejects.toMatchObject({ statusCode: 400 })
+      }
+    })
+  }
 })
