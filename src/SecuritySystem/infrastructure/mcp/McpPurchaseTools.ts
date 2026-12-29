@@ -14,7 +14,11 @@ import { ChurchMongoRepository } from "@/Church/infrastructure/persistence/Churc
 import type { McpPurchasePreparation } from "./McpPurchasePreparation"
 import { McpPurchaseOperationStatus } from "../../domain/McpPurchaseOperation"
 import { McpToolRegistration } from "./McpToolRegistry"
-import { MCP_PURCHASE_TOOL_POLICY } from "./McpPurchaseToolPolicy"
+import { mcpReceiptFileInput } from "./McpReceiptDownload"
+import {
+  MCP_PURCHASE_TOOL_POLICY,
+  MCP_PURCHASE_RECORD_TOOL_POLICY,
+} from "./McpPurchaseToolPolicy"
 import { mcpReadResult } from "./McpReadResult"
 
 const exact = z
@@ -77,6 +81,8 @@ const prepareOutput = z.strictObject({
   accountType: z.enum(AccountType),
   financialConceptName: name,
   costCenterName: name,
+  description: name.optional(),
+  items: purchasePrepareInput.shape.items.optional(),
 })
 const statusOutput = z
   .strictObject({
@@ -145,12 +151,16 @@ export function createPurchaseOptionsTool() {
 }
 export function createPreparePurchaseTool(
   preparation: Pick<McpPurchasePreparation, "prepare">,
-  confirmationPage: URL
+  confirmationPage: URL,
+  recordEnabled = false
 ) {
   return McpToolRegistration.define({
     name: "prepare_purchase",
     description:
-      "Prepare a purchase already paid, not credit. Use actual invoice fields and IDs from list_purchase_options internally. Keep information already supplied in the conversation or available from the invoice; ask only for missing or ambiguous details rather than presenting a form. Resolve date and currency from context only when unequivocal; preserve documentary item totals and never invent values. No ledger change. Show the prepared summary, then ask the user to open confirmationUrl, attach the single original invoice (PDF or supported image) and personally confirm in Gloria Finance. Do not replace the original invoice with extracted text or a generated document. No payment is made.",
+      "Prepare a purchase already paid, not credit. Use actual invoice fields and IDs from list_purchase_options internally. Keep information already supplied in the conversation or available from the invoice; ask only for missing or ambiguous details rather than presenting a form. Resolve date and currency from context only when unequivocal; preserve documentary item totals and never invent values. No ledger change. Show the prepared summary. Do not replace the single original invoice (PDF or supported image) with extracted text or a generated document. No payment is made." +
+      (recordEnabled
+        ? " If confirm_purchase is available to this connection, it can record the existing draft with the original invoice; otherwise personal confirmation and invoice attachment via confirmationUrl are required."
+        : " The user must open confirmationUrl, attach the original invoice and personally confirm in Gloria Finance."),
     inputSchema: purchasePrepareInput,
     outputSchema: prepareOutput,
     annotations: { readOnlyHint: false, destructiveHint: false },
@@ -178,6 +188,10 @@ export function createPreparePurchaseTool(
         accountType: data.accountType,
         financialConceptName: data.financialConceptName,
         costCenterName: data.costCenterName,
+        ...(recordEnabled && {
+          description: data.description,
+          items: data.items,
+        }),
       })
     },
   })
@@ -201,13 +215,50 @@ export function createPurchaseOperationStatusTool(
   })
 }
 
-export function createMcpPurchaseTools(
-  preparation: Pick<McpPurchasePreparation, "prepare" | "status">,
-  confirmationPage: URL
+export function createConfirmPurchaseTool(
+  preparation: Pick<McpPurchasePreparation, "confirmDelegated">
 ) {
-  return Object.freeze([
+  return McpToolRegistration.define({
+    name: "confirm_purchase",
+    description:
+      "Records an already-paid purchase from an existing immutable draft identified by operationId, creating the purchase and accounting effects. Requires mcp:purchase:record and an active grant matching the draft's user, church, client and grant. A pending operation requires a single original invoice file (PDF or supported image); an operation already confirming resumes its stored invoice without downloading another. Repeating a confirmed operationId with the same authorized grant returns its receipt without recording another purchase or replacing its invoice. Does not make payments, transfer funds, or record purchases on credit.",
+    inputSchema: z.strictObject({
+      operationId,
+      file: mcpReceiptFileInput.optional(),
+    }),
+    outputSchema: statusOutput,
+    _meta: { "openai/fileParams": ["file"] },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      openWorldHint: false,
+      idempotentHint: true,
+    },
+    requirement: MCP_PURCHASE_RECORD_TOOL_POLICY,
+    execute: async (args, identity, context) => {
+      const result = await preparation.confirmDelegated(
+        identity,
+        args.operationId,
+        args.file ? { file: args.file, signal: context.signal } : undefined
+      )
+      context.signal.throwIfAborted()
+      return mcpReadResult(statusOutput, result)
+    },
+  })
+}
+export function createMcpPurchaseTools(
+  preparation: Pick<
+    McpPurchasePreparation,
+    "prepare" | "status" | "confirmDelegated"
+  >,
+  confirmationPage: URL,
+  recordEnabled = false
+) {
+  const tools = [
     createPurchaseOptionsTool(),
-    createPreparePurchaseTool(preparation, confirmationPage),
+    createPreparePurchaseTool(preparation, confirmationPage, recordEnabled),
     createPurchaseOperationStatusTool(preparation),
-  ])
+  ]
+  if (recordEnabled) tools.push(createConfirmPurchaseTool(preparation))
+  return Object.freeze(tools)
 }

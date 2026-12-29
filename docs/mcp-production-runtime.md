@@ -28,6 +28,9 @@ never commit them, put secrets in command-line arguments or log them:
   `mcp:expense:prepare` and `mcp:expense:record` independently; existing grants
   do not gain the recording scope without explicit consent. See
   [delegated expense recording](mcp-expense-delegated-record.md).
+- `MCP_PURCHASE_ENABLED=false` by default. When enabled, the runtime advertises
+  `mcp:purchase:prepare` and `mcp:purchase:record` independently. Existing grants
+  require separate consent for delegated recording with the original invoice.
 - `MONGO_URI` (existing ERP database, explicitly named). MCP requires a writable
   replica set with `readPreference=primary&readConcernLevel=majority&w=majority&journal=true&wtimeoutMS=5000&timeoutMS=10000`.
   Validate the current production connection and approved credentials before

@@ -95,9 +95,16 @@ describe("MCP production environment", () => {
     expect(readMcpRuntimeConfig()!.oauth.scopes).toContain(
       "mcp:purchase:prepare"
     )
+    expect(readMcpRuntimeConfig()!.oauth.scopes).toContain(
+      "mcp:purchase:record"
+    )
     process.env.MCP_PURCHASE_ENABLED = "1"
     expect(() => readMcpRuntimeConfig()).toThrow("MCP_PURCHASE_ENABLED")
     process.env.MCP_PURCHASE_ENABLED = "false"
+    expect(readMcpRuntimeConfig()!.oauth.scopes).toEqual([
+      ...MCP_READ_OAUTH_SCOPES,
+    ])
+    expect(readMcpRuntimeConfig()!.purchaseConfirmationPage).toBeUndefined()
     process.env.MCP_INCOME_ENABLED = "true"
     expect(readMcpRuntimeConfig()!.oauth.scopes).toContain(
       MCP_INCOME_TOOL_POLICY.scope

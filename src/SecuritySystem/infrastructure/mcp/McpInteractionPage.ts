@@ -5,7 +5,10 @@ import type { McpInteractionPreview } from "../oauth/McpOAuthProvider"
 import { interactionCopy } from "./McpInteractionCopy"
 import { MCP_EXPENSE_TOOL_POLICY } from "./McpExpenseToolPolicy"
 import { MCP_EXPENSE_RECORD_TOOL_POLICY } from "./McpExpenseRecordToolPolicy"
-import { MCP_PURCHASE_TOOL_POLICY } from "./McpPurchaseToolPolicy"
+import {
+  MCP_PURCHASE_TOOL_POLICY,
+  MCP_PURCHASE_RECORD_TOOL_POLICY,
+} from "./McpPurchaseToolPolicy"
 import {
   MCP_INCOME_TOOL_POLICY,
   MCP_INCOME_RECORD_TOOL_POLICY,
@@ -202,32 +205,38 @@ export function interactionPage(
   const recordsIncome =
     preview.kind === "consent" &&
     preview.scopes.includes(MCP_INCOME_RECORD_TOOL_POLICY.scope)
+  const recordsPurchase =
+    preview.kind === "consent" &&
+    preview.scopes.includes(MCP_PURCHASE_RECORD_TOOL_POLICY.scope)
   const preparesBoth = preparesIncome && preparesExpense
   const title = login
     ? copy.loginTitle
-    : recordsIncome && recordsExpense
-      ? copy.combinedRecordConsentTitle
-      : recordsIncome
-        ? copy.incomeRecordConsentTitle
-        : recordsExpense
-          ? copy.expenseRecordConsentTitle
-          : preparesPurchase
-            ? copy.purchaseConsentTitle
-            : preparesBoth
-              ? copy.combinedConsentTitle
-              : preparesExpense
-                ? copy.expenseConsentTitle
-                : preparesIncome
-                  ? copy.incomeConsentTitle
-                  : copy.consentTitle
+    : recordsPurchase
+      ? copy.purchaseRecordConsentTitle
+      : recordsIncome && recordsExpense
+        ? copy.combinedRecordConsentTitle
+        : recordsIncome
+          ? copy.incomeRecordConsentTitle
+          : recordsExpense
+            ? copy.expenseRecordConsentTitle
+            : preparesPurchase
+              ? copy.purchaseConsentTitle
+              : preparesBoth
+                ? copy.combinedConsentTitle
+                : preparesExpense
+                  ? copy.expenseConsentTitle
+                  : preparesIncome
+                    ? copy.incomeConsentTitle
+                    : copy.consentTitle
   const intro = login
     ? copy.loginIntro
-    : recordsIncome || recordsExpense
+    : recordsPurchase || recordsIncome || recordsExpense
       ? copy.expenseRecordIntro
       : preparesIncome || preparesExpense || preparesPurchase
         ? copy.incomeConsentIntro
         : copy.consentIntro
   const choose =
+    recordsPurchase ||
     recordsIncome ||
     recordsExpense ||
     preparesIncome ||
@@ -251,11 +260,11 @@ export function interactionPage(
       ${preview.scopes
         .map((scope) => {
           const text = copy.scopes[scope]!
-          return `<label class="option"><input type="checkbox" name="scope" value="${escapeHtml(scope)}"><span><strong>${escapeHtml(text.label)}</strong><small>${escapeHtml(recordsExpense && scope === MCP_EXPENSE_TOOL_POLICY.scope ? copy.expensePrepareWithDelegationDetail : recordsIncome && scope === MCP_INCOME_TOOL_POLICY.scope ? copy.incomePrepareWithDelegationDetail : text.detail)}</small></span></label>`
+          return `<label class="option"><input type="checkbox" name="scope" value="${escapeHtml(scope)}"><span><strong>${escapeHtml(text.label)}</strong><small>${escapeHtml(recordsPurchase && scope === MCP_PURCHASE_TOOL_POLICY.scope ? copy.purchasePrepareWithDelegationDetail : recordsExpense && scope === MCP_EXPENSE_TOOL_POLICY.scope ? copy.expensePrepareWithDelegationDetail : recordsIncome && scope === MCP_INCOME_TOOL_POLICY.scope ? copy.incomePrepareWithDelegationDetail : text.detail)}</small></span></label>`
         })
         .join(
           ""
-        )}</fieldset><p class="muted">${escapeHtml(recordsIncome && recordsExpense ? copy.combinedRecordNote : recordsIncome ? copy.incomeRecordNote : recordsExpense ? copy.expenseRecordNote : preparesPurchase ? copy.purchaseNote : preparesBoth ? copy.combinedNote : preparesExpense ? copy.expenseNote : preparesIncome ? copy.incomeNote : copy.readOnly)}</p>`
+        )}</fieldset><p class="muted">${escapeHtml(recordsPurchase ? copy.purchaseRecordNote : recordsIncome && recordsExpense ? copy.combinedRecordNote : recordsIncome ? copy.incomeRecordNote : recordsExpense ? copy.expenseRecordNote : preparesPurchase ? copy.purchaseNote : preparesBoth ? copy.combinedNote : preparesExpense ? copy.expenseNote : preparesIncome ? copy.incomeNote : copy.readOnly)}</p>`
   }
   const content = `<h1>${escapeHtml(title)}</h1><p>${escapeHtml(intro)}</p>${details}
     <form id="interaction" method="post" data-kind="${preview.kind}" data-endpoint="${escapeHtml(endpoint)}" data-consent-path="${escapeHtml(consentPath)}" data-working="${escapeHtml(copy.working)}" data-restart="${escapeHtml(copy.restart)}" data-invalid-credentials="${escapeHtml(copy.invalidCredentials)}" data-choose="${escapeHtml(choose)}">

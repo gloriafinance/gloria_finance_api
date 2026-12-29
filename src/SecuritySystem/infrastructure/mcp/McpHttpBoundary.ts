@@ -1,5 +1,8 @@
 import { purchaseConfirmationPage } from "./McpPurchaseConfirmationPage"
-import { MCP_PURCHASE_TOOL_POLICY } from "./McpPurchaseToolPolicy"
+import {
+  MCP_PURCHASE_TOOL_POLICY,
+  MCP_PURCHASE_RECORD_TOOL_POLICY,
+} from "./McpPurchaseToolPolicy"
 import { McpPurchaseOperationError } from "../../domain/exceptions/McpPurchaseOperationError"
 import { randomUUID } from "node:crypto"
 import { z } from "zod"
@@ -502,6 +505,8 @@ export class McpHttpBoundary {
                 ...incomePaths,
               ].includes(path)
           ))) ||
+      (config.oauth.scopes.includes(MCP_PURCHASE_RECORD_TOOL_POLICY.scope) &&
+        !config.oauth.scopes.includes(MCP_PURCHASE_TOOL_POLICY.scope)) ||
       config.oauth.scopes.includes(MCP_PURCHASE_TOOL_POLICY.scope) !==
         (purchasePage !== null) ||
       (purchasePage !== null &&
@@ -568,7 +573,14 @@ export class McpHttpBoundary {
                 )
               )
             : []),
-          ...(purchasePage ? security.purchaseTools(purchasePage) : []),
+          ...(purchasePage
+            ? security.purchaseTools(
+                purchasePage,
+                config.oauth.scopes.includes(
+                  MCP_PURCHASE_RECORD_TOOL_POLICY.scope
+                )
+              )
+            : []),
         ],
         config.oauth.scopes
       )

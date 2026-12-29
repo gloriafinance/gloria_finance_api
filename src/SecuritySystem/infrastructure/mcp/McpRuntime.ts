@@ -11,7 +11,10 @@ import {
 } from "../oauth/McpOAuthConfig"
 import { MCP_EXPENSE_TOOL_POLICY } from "./McpExpenseToolPolicy"
 import { MCP_EXPENSE_RECORD_TOOL_POLICY } from "./McpExpenseRecordToolPolicy"
-import { MCP_PURCHASE_TOOL_POLICY } from "./McpPurchaseToolPolicy"
+import {
+  MCP_PURCHASE_TOOL_POLICY,
+  MCP_PURCHASE_RECORD_TOOL_POLICY,
+} from "./McpPurchaseToolPolicy"
 import {
   MCP_INCOME_TOOL_POLICY,
   MCP_INCOME_RECORD_TOOL_POLICY,
@@ -85,7 +88,10 @@ export function readMcpOAuthConfig(): McpOAuthConfig {
       MCP_EXPENSE_RECORD_TOOL_POLICY.scope
     )
   if (readFlag("MCP_PURCHASE_ENABLED", false))
-    scopes.push(MCP_PURCHASE_TOOL_POLICY.scope)
+    scopes.push(
+      MCP_PURCHASE_TOOL_POLICY.scope,
+      MCP_PURCHASE_RECORD_TOOL_POLICY.scope
+    )
   const erpMongoUri = required("MONGO_URI")
   const parsed = mcpOAuthConfigSchema.safeParse({
     mongoUri:
