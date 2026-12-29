@@ -27,6 +27,7 @@ import {
 import { McpExpenseOperationError } from "@/SecuritySystem/domain/exceptions/McpExpenseOperationError"
 import type { McpExpenseOperationMongoRepository } from "../persistence/McpExpenseOperationMongoRepository"
 import type { CreateFinancialRecord } from "@/Financial/applications/financeRecord/CreateFinancialRecord"
+import { MCP_EXPENSE_RECORD_TOOL_POLICY } from "./McpExpenseRecordToolPolicy"
 
 export type McpExpenseRequest = FinancialRecordRequest & {
   costCenterId: string
@@ -164,14 +165,40 @@ export class McpExpensePreparation {
   }
 
   async confirm(userId: string, operationId: string) {
-    // Resolve the current actor once before reading the person's own church
-    // draft. Only that persisted draft supplies the grant and client.
-    const actor = await this.identity.execute(userId)
-    const operation = await this.operations.one({
+    return this.confirmWithRequirement(userId, operationId, this.requirement)
+  }
+
+  /**
+   * MCP delegated recording.  The tool has already required the record scope,
+   * but this second fresh grant check binds the operation to the exact
+   * user/church/client/grant that created it.  It deliberately shares the CAS,
+   * ledger and durable receipt flow with first-party confirmation.
+   */
+  async confirmDelegated(reference: McpGrantReference, operationId: string) {
+    return this.confirmWithRequirement(
+      reference.userId,
       operationId,
-      userId,
-      churchId: actor.churchId,
-    })
+      MCP_EXPENSE_RECORD_TOOL_POLICY,
+      reference
+    )
+  }
+
+  private async confirmWithRequirement(
+    userId: string,
+    operationId: string,
+    requirement: McpToolRequirement,
+    reference?: McpGrantReference
+  ) {
+    // First-party uses the actor's current church and the persisted binding.
+    // Delegated calls must match the caller's complete binding from the start.
+    const actor = await this.identity.execute(userId)
+    if (reference && actor.churchId !== reference.churchId)
+      throw new McpExpenseOperationError("MCP_EXPENSE_NOT_FOUND")
+    const operation = await this.operations.one(
+      reference
+        ? { operationId, ...reference }
+        : { operationId, userId, churchId: actor.churchId }
+    )
     if (!operation) throw new McpExpenseOperationError("MCP_EXPENSE_NOT_FOUND")
     const draft = operation.toPrimitives()
     const filter = {
@@ -181,15 +208,19 @@ export class McpExpensePreparation {
       grantId: draft.grantId,
       clientId: draft.clientId,
     }
+    if (reference)
+      await this.authorization.authorizeHuman(actor, reference, requirement)
     if (operation.statusAt(new Date()) !== McpExpenseOperationStatus.PENDING) {
-      // Terminal replays and receipts belong to the person's current church,
-      // even if the originating app has since been disconnected.
+      // First-party terminal receipts remain available after disconnect.
+      // Delegated replays have already rechecked the exact active grant.
       return expenseOperationStatus(operation)
     }
-    await this.authorization.authorizeHuman(actor, draft, this.requirement)
+    if (!reference)
+      await this.authorization.authorizeHuman(actor, draft, requirement)
     this.logger.info("Confirming paid expense", {
       operationId,
       churchId: actor.churchId,
+      channel: reference ? "delegated" : "first-party",
     })
 
     try {

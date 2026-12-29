@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test"
 import { interactionPage } from "@/SecuritySystem/infrastructure/mcp/McpInteractionPage"
 import { MCP_INCOME_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpIncomeToolPolicy"
+import { MCP_EXPENSE_RECORD_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpExpenseRecordToolPolicy"
 import { MCP_EXPENSE_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpExpenseToolPolicy"
 
 describe("MCP combined income and expense consent", () => {
@@ -49,4 +50,48 @@ describe("MCP combined income and expense consent", () => {
         expect(html).toContain('name="scope" value="' + scope + '"')
     }
   )
+})
+
+describe("MCP delegated expense consent", () => {
+  it.each([
+    [
+      "pt-BR",
+      "Registrar despesas já pagas (delegado)",
+      "alterando os registros financeiros e saldos",
+      "não pode verificar",
+    ],
+    [
+      "es",
+      "Registrar gastos ya pagados (delegado)",
+      "cambiando registros financieros y saldos",
+      "no puede verificar",
+    ],
+    [
+      "en",
+      "Record already-paid expenses (delegated)",
+      "changing financial records and balances",
+      "cannot verify",
+    ],
+  ])("explains delegation in %s", async (language, label, effects, proof) => {
+    const response = interactionPage(
+      {
+        kind: "consent",
+        clientName: "Synthetic",
+        churchName: "Synthetic church",
+        scopes: [
+          MCP_EXPENSE_TOOL_POLICY.scope,
+          MCP_EXPENSE_RECORD_TOOL_POLICY.scope,
+        ],
+      },
+      language,
+      "/oauth",
+      "/consent"
+    )
+    expect(response.status).toBe(200)
+    const html = await response.text()
+    expect(html).toContain(label)
+    expect(html).toContain(effects)
+    expect(html).toContain(proof)
+    expect(html).toContain('name="scope" value="mcp:expense:record"')
+  })
 })
