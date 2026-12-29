@@ -45,7 +45,7 @@ class MemoryGrants implements IMcpGrantRepository {
           record.userId === data.userId &&
           record.churchId === data.churchId &&
           record.clientId === data.clientId &&
-          record.status !== McpGrantStatus.REVOKED
+          record.status === data.status
       )
     ) {
       throw new McpAuthorizationError("MCP_GRANT_CONFLICT")
@@ -62,6 +62,18 @@ class MemoryGrants implements IMcpGrantRepository {
     const data = grant.toPrimitives()
     const previous = this.records.get(data.grantId)
     if (previous?.status !== McpGrantStatus.PENDING) return false
+    for (const record of this.records.values()) {
+      if (
+        record.userId === data.userId &&
+        record.churchId === data.churchId &&
+        record.clientId === data.clientId &&
+        record.status === McpGrantStatus.ACTIVE
+      ) {
+        const old = McpGrant.fromPrimitives(record)
+        old.revoke()
+        this.records.set(record.grantId, old.toPrimitives())
+      }
+    }
     this.records.set(data.grantId, data)
     return true
   }
@@ -194,13 +206,22 @@ describe("MCP grant and trusted authorization", () => {
     f.users.one.mockClear()
     const actor = await f.identity.execute(reference.userId)
     expect(actor.name).toBe("Synthetic actor")
-    await expect(f.authorize.authorizeHuman(actor, reference, requirement)).resolves.toBeUndefined()
+    await expect(
+      f.authorize.authorizeHuman(actor, reference, requirement)
+    ).resolves.toBeUndefined()
     expect(f.users.one).toHaveBeenCalledTimes(1)
-    await expect(f.authorize.authorizeHuman(actor, reference, { ...requirement, scope: otherScope })).rejects.toMatchObject({
+    await expect(
+      f.authorize.authorizeHuman(actor, reference, {
+        ...requirement,
+        scope: otherScope,
+      })
+    ).rejects.toMatchObject({
       name: "MCP_SCOPE_NOT_GRANTED",
     })
     await f.revoke.execute(reference)
-    await expect(f.authorize.authorizeHuman(actor, reference, requirement)).rejects.toMatchObject({
+    await expect(
+      f.authorize.authorizeHuman(actor, reference, requirement)
+    ).rejects.toMatchObject({
       name: "MCP_INVALID_GRANT",
     })
   })
@@ -238,6 +259,37 @@ describe("MCP grant and trusted authorization", () => {
       grantId: fresh.grantId,
       clientId: fresh.clientId,
     })
+  })
+
+  it("keeps the active grant during pending reconsent and cancellation, replacing it only after consent", async () => {
+    const f = fixture()
+    const old = await f.createActive()
+    const pending = await f.create()
+    await expect(f.create()).rejects.toMatchObject({
+      name: "MCP_GRANT_CONFLICT",
+    })
+    expect(await f.authorize.execute(old, requirement)).toMatchObject({
+      grantId: old.grantId,
+    })
+    await expect(
+      f.authorize.execute(pending, requirement)
+    ).rejects.toMatchObject({ name: "MCP_INVALID_GRANT" })
+    await f.revoke.execute(pending)
+    expect(await f.authorize.execute(old, requirement)).toMatchObject({
+      grantId: old.grantId,
+    })
+    const next = await f.create()
+    const active = await f.activate.execute({
+      ...next,
+      consentedScopes: [scope],
+    })
+    expect(active.grantId).not.toBe(old.grantId)
+    await expect(f.authorize.execute(old, requirement)).rejects.toMatchObject({
+      name: "MCP_INVALID_GRANT",
+    })
+    await expect(
+      f.authorize.execute(active, requirement)
+    ).resolves.toMatchObject({ grantId: active.grantId })
   })
 
   it("revokes an abandoned pending generation without granting it", async () => {

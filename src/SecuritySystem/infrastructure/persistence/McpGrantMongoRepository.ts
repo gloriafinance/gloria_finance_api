@@ -1,5 +1,6 @@
 import {
   MongoRepository,
+  MongoClientFactory,
   type MongoReadOptions,
 } from "@abejarano/ts-mongodb-criteria"
 import { MongoServerError, type Collection, type ClientSession } from "mongodb"
@@ -75,10 +76,33 @@ export class McpGrantMongoRepository
   }
 
   async activate(grant: McpGrant): Promise<boolean> {
-    return activatePendingMcpGrant(
-      await this.collection<McpGrantPrimitives>(),
-      grant
-    )
+    const collection = await this.collection<McpGrantPrimitives>()
+    const client = await MongoClientFactory.createClient()
+    const session = client.startSession()
+    try {
+      await session.withTransaction(
+        async () => {
+          if (!(await activatePendingMcpGrant(collection, grant, session)))
+            throw new McpAuthorizationError("MCP_GRANT_INVALID_STATE")
+        },
+        {
+          readPreference: "primary",
+          readConcern: { level: "snapshot" },
+          writeConcern: GRANT_WRITE_OPTIONS.writeConcern,
+          timeoutMS: 5000,
+        }
+      )
+      return true
+    } catch (error) {
+      if (
+        error instanceof McpAuthorizationError &&
+        error.name === "MCP_GRANT_INVALID_STATE"
+      )
+        return false
+      throw error
+    } finally {
+      await session.endSession()
+    }
   }
 
   async revoke(grant: McpGrant): Promise<void> {
@@ -119,9 +143,9 @@ export async function ensureMcpGrantIndexes(
     { name: "idx_mcp_grant_id_unique", unique: true, ...GRANT_WRITE_OPTIONS }
   )
   await collection.createIndex(
-    { userId: 1, churchId: 1, clientId: 1 },
+    { userId: 1, churchId: 1, clientId: 1, status: 1 },
     {
-      name: "idx_mcp_grant_live_binding_unique",
+      name: "idx_mcp_grant_live_binding_status_unique",
       unique: true,
       ...GRANT_WRITE_OPTIONS,
       partialFilterExpression: {
@@ -129,6 +153,11 @@ export async function ensureMcpGrantIndexes(
       },
     }
   )
+  const indexes = await collection.listIndexes().toArray()
+  if (
+    indexes.some((index) => index.name === "idx_mcp_grant_live_binding_unique")
+  )
+    throw new Error("MCP grant reconsent index migration is required")
   await collection.createIndex(
     { userId: 1, status: 1, grantId: 1 },
     { name: "idx_mcp_grant_owner_active_cursor", ...GRANT_WRITE_OPTIONS }
@@ -158,15 +187,25 @@ export async function insertPendingMcpGrant(
   }
 }
 
+// Authorization is already approved for the exact PENDING generation. Both
+// writes MUST be in the caller's transaction; false means the caller aborts.
 export async function activatePendingMcpGrant(
   collection: Collection<McpGrantPrimitives>,
   grant: McpGrant,
-  session?: ClientSession
+  session: ClientSession
 ): Promise<boolean> {
   const { grantId, userId, churchId, clientId, status, scopes, updatedAt } =
     grant.toPrimitives()
   if (status !== McpGrantStatus.ACTIVE)
     throw new McpAuthorizationError("MCP_GRANT_INVALID_STATE")
+  // The status-specific unique index allows at most one previous ACTIVE
+  // grant for this exact binding; do not revoke a different tenant/client,
+  // or any PENDING grant. Roll back this change if activation CAS fails.
+  await collection.updateOne(
+    { userId, churchId, clientId, status: McpGrantStatus.ACTIVE },
+    { $set: { status: McpGrantStatus.REVOKED, updatedAt } },
+    { session }
+  )
   const result = await collection.updateOne(
     {
       grantId,
@@ -177,7 +216,7 @@ export async function activatePendingMcpGrant(
       scopes: { $all: scopes },
     },
     { $set: { status, scopes, updatedAt } },
-    session ? { session } : GRANT_WRITE_OPTIONS
+    { session }
   )
   return result.modifiedCount === 1
 }

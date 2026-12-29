@@ -23,6 +23,11 @@ const migration =
     down: (db: Db) => Promise<void>
   }
 
+const reconsentMigration =
+  require("../../../migrations/20261229163000-split-mcp-grant-live-binding-index.js") as {
+    up: (db: Db) => Promise<void>
+    down: (db: Db) => Promise<void>
+  }
 const binding = { userId: "user-1", churchId: "church-1", clientId: "client-1" }
 const scopes = ["context:read", "other:read"]
 const repo = McpGrantMongoRepository.getInstance()
@@ -47,6 +52,7 @@ suite("MCP grant persistence on an isolated MongoDB replica set", () => {
     const hello = await db.admin().command({ hello: 1 })
     expect(hello.setName).toBeDefined()
     await migration.up(db)
+    await reconsentMigration.up(db)
   })
 
   beforeEach(async () => {
@@ -61,8 +67,20 @@ suite("MCP grant persistence on an isolated MongoDB replica set", () => {
   })
 
   it("installs both indexes idempotently and the real repository accepts them", async () => {
-    await migration.up(db)
-    await migration.up(db)
+    await reconsentMigration.down(db)
+    const old = McpGrant.create(binding, scopes)
+    old.activate(scopes)
+    await db.collection(McpGrant.collectionName()).insertOne(old.toPrimitives())
+    const before = await db
+      .collection(McpGrant.collectionName())
+      .findOne({ grantId: old.toPrimitives().grantId })
+    await reconsentMigration.up(db)
+    await reconsentMigration.up(db)
+    expect(
+      await db
+        .collection(McpGrant.collectionName())
+        .findOne({ grantId: old.toPrimitives().grantId })
+    ).toEqual(before)
     const collection = db.collection<McpGrantPrimitives>(
       McpGrant.collectionName()
     )
@@ -76,17 +94,31 @@ suite("MCP grant persistence on an isolated MongoDB replica set", () => {
     )
     expect(indexes).toContainEqual(
       expect.objectContaining({
-        name: "idx_mcp_grant_live_binding_unique",
-        key: { userId: 1, churchId: 1, clientId: 1 },
+        name: "idx_mcp_grant_live_binding_status_unique",
+        key: { userId: 1, churchId: 1, clientId: 1, status: 1 },
         unique: true,
         partialFilterExpression: {
           status: { $in: [McpGrantStatus.PENDING, McpGrantStatus.ACTIVE] },
         },
       })
     )
+    expect(
+      indexes.some(
+        (index) => index.name === "idx_mcp_grant_live_binding_unique"
+      )
+    ).toBe(false)
     const grant = McpGrant.create(binding, scopes)
     await repo.provision(grant)
     await repo.initializeIndexes()
+    // A rollback cannot install the stricter old index while both states coexist.
+    await expect(reconsentMigration.down(db)).rejects.toMatchObject({
+      code: 11000,
+    })
+    expect(
+      (await collection.listIndexes().toArray()).some(
+        (index) => index.name === "idx_mcp_grant_live_binding_status_unique"
+      )
+    ).toBe(true)
     expect(await collection.listIndexes().toArray()).toContainEqual(
       expect.objectContaining({
         name: "idx_mcp_grant_owner_active_cursor",
@@ -167,7 +199,7 @@ suite("MCP grant persistence on an isolated MongoDB replica set", () => {
       if (["insert", "update", "find"].includes(event.commandName)) {
         const collection = event.command[event.commandName]
         if (collection === McpGrant.collectionName()) commands.push(event)
-      }
+      } else if (event.commandName === "commitTransaction") commands.push(event)
     }
     client.on("commandStarted", capture)
     try {
@@ -189,14 +221,32 @@ suite("MCP grant persistence on an isolated MongoDB replica set", () => {
     const writes = commands.filter((event) =>
       ["insert", "update"].includes(event.commandName)
     )
-    expect(writes).toHaveLength(3)
-    for (const write of writes) {
+    expect(writes).toHaveLength(4)
+    expect(
+      writes.filter((write) => write.command.autocommit === false)
+    ).toHaveLength(2)
+    const standalone = writes.filter(
+      (write) => write.command.autocommit !== false
+    )
+    expect(standalone).toHaveLength(2)
+    for (const write of standalone) {
       expect(write.command.writeConcern).toMatchObject({
         w: "majority",
         j: true,
         wtimeout: 5000,
       })
     }
+    // The Node MongoDB driver's commitTransaction strips wire wtimeout when
+    // CSOT timeoutMS is set (sessions.ts); majority+journal must still hold.
+    // The synthetic transaction-adapter test checks the 5000ms invocation.
+    const commits = commands.filter(
+      (event) => event.commandName === "commitTransaction"
+    )
+    expect(commits).toHaveLength(1)
+    expect(commits[0]?.command.writeConcern).toMatchObject({
+      w: "majority",
+      j: true,
+    })
     const read = commands.find((event) => event.commandName === "find")
     expect(read?.command.readConcern).toEqual({ level: "linearizable" })
     expect(read?.command.maxTimeMS).toBe(5000)
@@ -254,9 +304,35 @@ suite("MCP grant persistence on an isolated MongoDB replica set", () => {
     }))!.toPrimitives()
     expect(persisted.status).toBe(McpGrantStatus.ACTIVE)
     expect(persisted.scopes).toEqual(results[0] ? [scopes[0]] : [scopes[1]])
+    const next = McpGrant.create(binding, scopes)
+    await repo.provision(next)
+    expect((await repo.one({ grantId: record.grantId }))?.isActive()).toBe(true)
     await expect(
       repo.provision(McpGrant.create(binding, scopes))
     ).rejects.toMatchObject({ name: "MCP_GRANT_CONFLICT" })
+    // Real Mongo transaction must be able to release the old ACTIVE index key
+    // and activate the waiting generation atomically, with no duplicate usable grant.
+    const cancelled = next
+    cancelled.revoke()
+    await repo.revoke(cancelled)
+    expect((await repo.one({ grantId: record.grantId }))?.isActive()).toBe(true)
+    const replacement = McpGrant.create(binding, scopes)
+    await repo.provision(replacement)
+    replacement.activate([scopes[1]!])
+    expect(await repo.activate(replacement)).toBe(true)
+    expect((await repo.one({ grantId: record.grantId }))?.isRevoked()).toBe(
+      true
+    )
+    expect(
+      (
+        await repo.one({ grantId: replacement.toPrimitives().grantId })
+      )?.isActive()
+    ).toBe(true)
+    expect(
+      await db
+        .collection(McpGrant.collectionName())
+        .countDocuments({ ...binding, status: McpGrantStatus.ACTIVE })
+    ).toBe(1)
   })
 
   it("acknowledges a revoke no-op only after confirming the exact durable revoked generation", async () => {
