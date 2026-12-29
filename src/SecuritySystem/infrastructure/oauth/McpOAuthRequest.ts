@@ -188,6 +188,7 @@ export async function readTokenRequest(
 ): Promise<{
   clientId: string
   grantType: "authorization_code" | "refresh_token"
+  request: Request
 }> {
   if (
     !request.headers
@@ -218,6 +219,10 @@ export async function readTokenRequest(
   const grantType = required(params, "grant_type")
   if (grantType !== "authorization_code" && grantType !== "refresh_token")
     throw oauthError("unsupported_grant_type")
+  // Use the same predefined resource as the initial authorization request.
+  // Do not replace any explicit value, even an empty one.
+  const omittedResource = !params.has("resource")
+  if (omittedResource) params.set("resource", resource)
   if (required(params, "resource") !== resource)
     throw oauthError("invalid_target")
   if (grantType === "authorization_code") {
@@ -236,5 +241,11 @@ export async function readTokenRequest(
       throw oauthError("invalid_request")
     if (params.has("scope")) parseScopes(required(params, "scope"))
   }
-  return { clientId: required(params, "client_id"), grantType }
+  const clientId = required(params, "client_id")
+  if (omittedResource) {
+    const headers = new Headers(request.headers)
+    headers.delete("content-length")
+    request = new Request(request, { headers, body: params })
+  }
+  return { clientId, grantType, request }
 }

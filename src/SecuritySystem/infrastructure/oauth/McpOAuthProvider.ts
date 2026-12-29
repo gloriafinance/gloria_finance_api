@@ -440,6 +440,11 @@ export class McpOAuthProvider {
   }
 
   private async authorize(request: Request, url: URL): Promise<Response> {
+    // RFC 8707 §2.1 permits a predefined default when the client omits resource.
+    // This issuer serves exactly one configured MCP resource. Explicit values
+    // still undergo strict validation, and the SDK enforces the client link.
+    if (!url.searchParams.has("resource"))
+      url.searchParams.set("resource", this.#config.resource)
     const parameters = initialAuthorization(
       url.searchParams,
       this.#config.resource
@@ -733,7 +738,7 @@ export class McpOAuthProvider {
     const parsed = await readTokenRequest(request, this.#config.resource)
     await this.client(parsed.clientId, "host")
     return this.#tokenFlow.run({ clientId: parsed.clientId }, async () => {
-      const response = await this.#auth.handler(request)
+      const response = await this.#auth.handler(parsed.request)
       if (!response.ok) return response
       const current = this.#tokenFlow.getStore()
       if (!current?.grant || !current.scopes || !current.verified)

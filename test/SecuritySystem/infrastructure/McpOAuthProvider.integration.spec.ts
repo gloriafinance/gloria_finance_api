@@ -899,13 +899,16 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
   async function openFlow(
     hostClient: PilotClient,
     instance = provider,
-    redirectUri = host.redirectUris[0]!
+    redirectUri = host.redirectUris[0]!,
+    omitResource = false
   ): Promise<OAuthFlow> {
     const verifierValue = randomBytes(32).toString("base64url")
     const challenge = createHash("sha256")
       .update(verifierValue)
       .digest("base64url")
-    const state = randomUUID()
+    const state = omitResource
+      ? randomBytes(384).toString("base64url")
+      : randomUUID()
     const url = new URL(config.issuer + "/oauth2/authorize")
     url.search = new URLSearchParams({
       response_type: "code",
@@ -918,11 +921,14 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
       state,
       ui_locales: "en-US",
     }).toString()
+    if (omitResource) url.searchParams.delete("resource")
     const initial = await instance.handle(
       new Request(url.toString(), { headers: { accept: "text/html" } })
     )
     const loginUrl = await redirect(initial)
     expect(loginUrl.pathname).toBe("/login")
+    expect(loginUrl.searchParams.getAll("resource")).toEqual([config.resource])
+    expect(loginUrl.searchParams.get("ui_locales")).toBe("en-US")
     const loginResult = await submitJson(
       "/gloria/login",
       {
@@ -941,6 +947,9 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
     })
     const consentUrl = await redirect(loginResult)
     expect(consentUrl.pathname).toBe("/consent")
+    expect(consentUrl.searchParams.getAll("resource")).toEqual([
+      config.resource,
+    ])
     const id = consentUrl.searchParams.get("gloria_attempt")
     expect(id).toBeTruthy()
     return {
@@ -972,13 +981,16 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
 
   async function tokenRequest(
     fields: Record<string, string>,
-    instance = provider
+    instance = provider,
+    omitResource = false
   ): Promise<Response> {
+    const body = new URLSearchParams({ resource: config.resource, ...fields })
+    if (omitResource) body.delete("resource")
     return instance.handle(
       new Request(config.issuer + "/oauth2/token", {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ resource: config.resource, ...fields }),
+        body,
       })
     )
   }
@@ -986,16 +998,21 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
   async function exchange(
     flow: OAuthFlow,
     code: string,
-    options: Record<string, string> = {}
+    options: Record<string, string> = {},
+    omitResource = false
   ) {
-    const response = await tokenRequest({
-      grant_type: "authorization_code",
-      client_id: flow.client.clientId,
-      redirect_uri: host.redirectUris[0]!,
-      code,
-      code_verifier: flow.verifier,
-      ...options,
-    })
+    const response = await tokenRequest(
+      {
+        grant_type: "authorization_code",
+        client_id: flow.client.clientId,
+        redirect_uri: host.redirectUris[0]!,
+        code,
+        code_verifier: flow.verifier,
+        ...options,
+      },
+      provider,
+      omitResource
+    )
     return response
   }
 
@@ -1017,12 +1034,20 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
     return body
   }
 
-  async function refresh(client: PilotClient, refreshToken: string) {
-    return tokenRequest({
-      grant_type: "refresh_token",
-      client_id: client.clientId,
-      refresh_token: refreshToken,
-    })
+  async function refresh(
+    client: PilotClient,
+    refreshToken: string,
+    omitResource = false
+  ) {
+    return tokenRequest(
+      {
+        grant_type: "refresh_token",
+        client_id: client.clientId,
+        refresh_token: refreshToken,
+      },
+      provider,
+      omitResource
+    )
   }
 
   it("rejects runtime OAuth query in operator login and malformed interaction redirects", async () => {
@@ -1198,84 +1223,93 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
     }
   }, 25000)
 
-  it("performs real OAuth login, consent, PKCE code, opaque access and refresh with the exact durable grant", async () => {
-    const clients = await pilot()
-    const flow = await openFlow(clients.hostClient)
-    const pending = await erpDb
-      .collection(McpAuthorizationAttempt.collectionName())
-      .findOne({ attemptId: flow.attemptId })
-    expect(pending?.status).toBe(McpAttemptStatus.BOUND)
-    const reference = pending?.binding.grantId
-    expect(reference).toBeTruthy()
-    expect(
-      await erpDb
-        .collection(McpGrant.collectionName())
-        .findOne({ grantId: reference })
-    ).toMatchObject({
-      status: McpGrantStatus.PENDING,
-      userId: ordinary.userId,
-      churchId: "church-active",
-      clientId: clients.hostClient.clientId,
-    })
-    const code = await approve(flow)
-    expect(
-      (
-        await erpDb
-          .collection(McpAuthorizationAttempt.collectionName())
-          .findOne({ attemptId: flow.attemptId })
-      )?.status
-    ).toBe(McpAttemptStatus.COMPLETED)
-    expect(
-      (
+  for (const omitResource of [false, true])
+    it(`performs real OAuth login, consent, PKCE code, opaque access and refresh with the exact durable grant (${omitResource ? "omitted" : "explicit"} resource)`, async () => {
+      const clients = await pilot()
+      const flow = await openFlow(
+        clients.hostClient,
+        provider,
+        host.redirectUris[0]!,
+        omitResource
+      )
+      const pending = await erpDb
+        .collection(McpAuthorizationAttempt.collectionName())
+        .findOne({ attemptId: flow.attemptId })
+      expect(pending?.status).toBe(McpAttemptStatus.BOUND)
+      const reference = pending?.binding.grantId
+      expect(reference).toBeTruthy()
+      expect(
         await erpDb
           .collection(McpGrant.collectionName())
           .findOne({ grantId: reference })
-      )?.status
-    ).toBe(McpGrantStatus.ACTIVE)
-    const storedCode = await authDb.collection("verification").findOne({})
-    expect(storedCode?.identifier).not.toBe(code)
-    expect(JSON.parse(storedCode?.value).referenceId).toBe(reference)
-    const tokens = await issued(await exchange(flow, code))
-    const access = await provider.verifyAccessToken(
-      tokens.access_token,
-      clients.verifierClient
-    )
-    expect(access).toEqual({
-      grantId: reference,
-      userId: ordinary.userId,
-      churchId: "church-active",
-      clientId: clients.hostClient.clientId,
-      scopes,
-      expiresAt: expect.any(Number),
-      resource: config.resource,
-    })
-    expect(access!.expiresAt).toBeGreaterThan(Date.now() / 1000)
-    const rotated = await issued(
-      await refresh(clients.hostClient, tokens.refresh_token)
-    )
-    expect(
-      (
-        await provider.verifyAccessToken(
-          rotated.access_token,
-          clients.verifierClient
-        )
-      )?.grantId
-    ).toBe(reference)
-    expect(
-      await authDb
-        .collection("mcpRefreshUse")
-        .countDocuments({ grantId: reference })
-    ).toBe(1)
-    expect(
-      (await authDb.collection("mcpRefreshUse").findOne({ grantId: reference }))
-        ?.tokenHash
-    ).not.toBe(tokens.refresh_token)
-    expect(
-      await authDb
-        .collection("oauthRefreshToken")
-        .countDocuments({ referenceId: reference })
-    ).toBe(2)
-  }, 20000)
+      ).toMatchObject({
+        status: McpGrantStatus.PENDING,
+        userId: ordinary.userId,
+        churchId: "church-active",
+        clientId: clients.hostClient.clientId,
+      })
+      const code = await approve(flow)
+      expect(
+        (
+          await erpDb
+            .collection(McpAuthorizationAttempt.collectionName())
+            .findOne({ attemptId: flow.attemptId })
+        )?.status
+      ).toBe(McpAttemptStatus.COMPLETED)
+      expect(
+        (
+          await erpDb
+            .collection(McpGrant.collectionName())
+            .findOne({ grantId: reference })
+        )?.status
+      ).toBe(McpGrantStatus.ACTIVE)
+      const storedCode = await authDb.collection("verification").findOne({})
+      expect(storedCode?.identifier).not.toBe(code)
+      expect(JSON.parse(storedCode?.value).referenceId).toBe(reference)
+      const tokens = await issued(await exchange(flow, code, {}, omitResource))
+      const access = await provider.verifyAccessToken(
+        tokens.access_token,
+        clients.verifierClient
+      )
+      expect(access).toEqual({
+        grantId: reference,
+        userId: ordinary.userId,
+        churchId: "church-active",
+        clientId: clients.hostClient.clientId,
+        scopes,
+        expiresAt: expect.any(Number),
+        resource: config.resource,
+      })
+      expect(access!.expiresAt).toBeGreaterThan(Date.now() / 1000)
+      const rotated = await issued(
+        await refresh(clients.hostClient, tokens.refresh_token, omitResource)
+      )
+      expect(
+        (
+          await provider.verifyAccessToken(
+            rotated.access_token,
+            clients.verifierClient
+          )
+        )?.grantId
+      ).toBe(reference)
+      expect(
+        await authDb
+          .collection("mcpRefreshUse")
+          .countDocuments({ grantId: reference })
+      ).toBe(1)
+      expect(
+        (
+          await authDb
+            .collection("mcpRefreshUse")
+            .findOne({ grantId: reference })
+        )?.tokenHash
+      ).not.toBe(tokens.refresh_token)
+      expect(
+        await authDb
+          .collection("oauthRefreshToken")
+          .countDocuments({ referenceId: reference })
+      ).toBe(2)
+    }, 20000)
 
   it("rejects unsigned/stale/replayed consent and permits only one concurrent claim", async () => {
     const clients = await pilot()
@@ -1474,6 +1508,58 @@ suite("MCP OAuth provider infrastructure (real MongoDB replica set)", () => {
         clients.verifierClient
       )
     ).not.toBeNull()
+  }, 20000)
+
+  it("defaults only absent resources and rejects unknown or unlinked hosts", async () => {
+    const clients = await pilot()
+    const url = new URL(config.issuer + "/oauth2/authorize")
+    url.search = new URLSearchParams({
+      response_type: "code",
+      client_id: clients.hostClient.clientId,
+      redirect_uri: host.redirectUris[0]!,
+      scope: scopes.join(" "),
+      code_challenge: "a".repeat(43),
+      code_challenge_method: "S256",
+      state: randomUUID(),
+      ui_locales: "en-US",
+    }).toString()
+    for (const resources of [
+      [""],
+      ["https://wrong.example.test/mcp"],
+      [config.resource, config.resource],
+    ]) {
+      const bad = new URL(url)
+      for (const resource of resources)
+        bad.searchParams.append("resource", resource)
+      expect((await provider.handle(new Request(bad))).status).toBe(400)
+    }
+    const unknown = new URL(url)
+    unknown.searchParams.set("client_id", randomUUID())
+    expect((await provider.handle(new Request(unknown))).status).toBe(400)
+    const links = authDb.collection("oauthClientResource")
+    const unlinked = await provider.preregister(
+      await login(operator.email),
+      host
+    )
+    expect(
+      (await links.deleteOne({ clientId: unlinked.clientId })).deletedCount
+    ).toBe(1)
+    const unlinkedUrl = new URL(url)
+    unlinkedUrl.searchParams.set("client_id", unlinked.clientId)
+    expect((await provider.handle(new Request(unlinkedUrl))).status).toBe(400)
+    const flow = await openFlow(
+      clients.hostClient,
+      provider,
+      host.redirectUris[0]!,
+      true
+    )
+    const code = await approve(flow)
+    expect(
+      (await links.deleteOne({ clientId: clients.hostClient.clientId }))
+        .deletedCount
+    ).toBe(1)
+    expect((await exchange(flow, code, {}, true)).status).toBe(400)
+    expect(await authDb.collection("oauthAccessToken").countDocuments()).toBe(0)
   }, 20000)
 
   it("does not expose management, direct consent mutation or verifier flows, nor persist malformed authorization", async () => {
