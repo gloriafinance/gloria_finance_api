@@ -225,18 +225,28 @@ suite("MCP grant persistence on an isolated MongoDB replica set", () => {
     expect(
       writes.filter((write) => write.command.autocommit === false)
     ).toHaveLength(2)
-    const durable = [
-      ...writes.filter((write) => write.command.autocommit !== false),
-      ...commands.filter((event) => event.commandName === "commitTransaction"),
-    ]
-    expect(durable).toHaveLength(3)
-    for (const write of durable) {
+    const standalone = writes.filter(
+      (write) => write.command.autocommit !== false
+    )
+    expect(standalone).toHaveLength(2)
+    for (const write of standalone) {
       expect(write.command.writeConcern).toMatchObject({
         w: "majority",
         j: true,
         wtimeout: 5000,
       })
     }
+    // The Node MongoDB driver's commitTransaction strips wire wtimeout when
+    // CSOT timeoutMS is set (sessions.ts); majority+journal must still hold.
+    // The synthetic transaction-adapter test checks the 5000ms invocation.
+    const commits = commands.filter(
+      (event) => event.commandName === "commitTransaction"
+    )
+    expect(commits).toHaveLength(1)
+    expect(commits[0]?.command.writeConcern).toMatchObject({
+      w: "majority",
+      j: true,
+    })
     const read = commands.find((event) => event.commandName === "find")
     expect(read?.command.readConcern).toEqual({ level: "linearizable" })
     expect(read?.command.maxTimeMS).toBe(5000)
