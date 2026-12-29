@@ -43,6 +43,7 @@ export class McpToolRegistration {
     inputSchema: T
     outputSchema?: z.ZodObject
     annotations?: ToolAnnotations
+    _meta?: Readonly<Record<string, unknown>>
     requirement: McpToolRequirement
     execute(
       args: z.output<T>,
@@ -58,7 +59,7 @@ export class McpToolRegistration {
       throw new Error("MCP tool arguments cannot select authorization context")
     const inputSchema = definition.inputSchema.strict()
     const requirement = defineMcpToolRequirement(definition.requirement)
-    const { name, description, execute, outputSchema } = definition
+    const { name, description, execute, outputSchema, _meta } = definition
     const annotations =
       definition.annotations && Object.freeze({ ...definition.annotations })
     return new McpToolRegistration(
@@ -67,7 +68,13 @@ export class McpToolRegistration {
       (server, auth, authorize, runAuthorizedTool, audit) => {
         server.registerTool(
           name,
-          { description, inputSchema, outputSchema, annotations },
+          {
+            description,
+            inputSchema,
+            outputSchema,
+            annotations,
+            ...(_meta && { _meta }),
+          },
           async (args, context) => {
             try {
               const identity = await authorize(auth, requirement)

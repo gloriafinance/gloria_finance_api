@@ -27,6 +27,9 @@ import {
 import { McpExpenseOperationError } from "@/SecuritySystem/domain/exceptions/McpExpenseOperationError"
 import type { McpExpenseOperationMongoRepository } from "../persistence/McpExpenseOperationMongoRepository"
 import type { CreateFinancialRecord } from "@/Financial/applications/financeRecord/CreateFinancialRecord"
+import { StorageProviderService } from "@/Shared/infrastructure"
+import { FinanceRecordMongoRepository } from "@/Financial/infrastructure/persistence/FinanceRecordMongoRepository"
+import { McpReceiptDownload, type ReceiptReference } from "./McpReceiptDownload"
 import { MCP_EXPENSE_RECORD_TOOL_POLICY } from "./McpExpenseRecordToolPolicy"
 
 export type McpExpenseRequest = FinancialRecordRequest & {
@@ -55,7 +58,11 @@ export class McpExpensePreparation {
     private readonly createFinancialRecord: Pick<
       CreateFinancialRecord,
       "execute"
-    >
+    >,
+    private readonly receiptDownload: Pick<
+      McpReceiptDownload,
+      "download"
+    > = McpReceiptDownload.configured()
   ) {}
 
   private async selection(
@@ -174,12 +181,17 @@ export class McpExpensePreparation {
    * user/church/client/grant that created it.  It deliberately shares the CAS,
    * ledger and durable receipt flow with first-party confirmation.
    */
-  async confirmDelegated(reference: McpGrantReference, operationId: string) {
+  async confirmDelegated(
+    reference: McpGrantReference,
+    operationId: string,
+    attachment?: { file: ReceiptReference; signal: AbortSignal }
+  ) {
     return this.confirmWithRequirement(
       reference.userId,
       operationId,
       MCP_EXPENSE_RECORD_TOOL_POLICY,
-      reference
+      reference,
+      attachment
     )
   }
 
@@ -187,11 +199,12 @@ export class McpExpensePreparation {
     userId: string,
     operationId: string,
     requirement: McpToolRequirement,
-    reference?: McpGrantReference
+    reference?: McpGrantReference,
+    attachment?: { file: ReceiptReference; signal: AbortSignal }
   ) {
     // First-party uses the actor's current church and the persisted binding.
     // Delegated calls must match the caller's complete binding from the start.
-    const actor = await this.identity.execute(userId)
+    let actor = await this.identity.execute(userId)
     if (reference && actor.churchId !== reference.churchId)
       throw new McpExpenseOperationError("MCP_EXPENSE_NOT_FOUND")
     const operation = await this.operations.one(
@@ -208,23 +221,71 @@ export class McpExpensePreparation {
       grantId: draft.grantId,
       clientId: draft.clientId,
     }
+    const readLedgerRecord = () =>
+      FinanceRecordMongoRepository.getInstance()
+        .one({
+          churchId: draft.churchId,
+          financialRecordId: draft.financialRecordId,
+        })
+        .catch(() => null)
     if (reference)
       await this.authorization.authorizeHuman(actor, reference, requirement)
     if (operation.statusAt(new Date()) !== McpExpenseOperationStatus.PENDING) {
       // First-party terminal receipts remain available after disconnect.
       // Delegated replays have already rechecked the exact active grant.
-      return expenseOperationStatus(operation)
+      const status = expenseOperationStatus(operation)
+      if (reference && status.status === McpExpenseOperationStatus.CONFIRMED) {
+        const ledger = await readLedgerRecord()
+        return {
+          ...status,
+          ...(ledger && { voucherAttached: Boolean(ledger.getVoucher()) }),
+        }
+      }
+      return status
     }
     if (!reference)
       await this.authorization.authorizeHuman(actor, draft, requirement)
+    let voucher: string | undefined
+    const removeUpload = async () => {
+      if (!voucher) return
+      try {
+        await StorageProviderService.getInstance().deleteFile(voucher)
+      } catch {
+        this.logger.warn("Expense receipt cleanup failed")
+      }
+    }
+    if (attachment && reference) {
+      try {
+        const file = await this.receiptDownload.download(
+          attachment.file,
+          attachment.signal
+        )
+        attachment.signal.throwIfAborted()
+        // Storage receives only the sanitized file with unchanged bytes.
+        voucher = await StorageProviderService.getInstance().uploadFile(file)
+        if (!voucher)
+          throw new GenericException("Expense receipt upload failed")
+        attachment.signal.throwIfAborted()
+        actor = await this.identity.execute(userId)
+        if (actor.churchId !== reference.churchId)
+          throw new McpExpenseOperationError("MCP_EXPENSE_NOT_FOUND")
+        await this.authorization.authorizeHuman(actor, reference, requirement)
+      } catch (error) {
+        await removeUpload()
+        throw error
+      }
+    }
     this.logger.info("Confirming paid expense", {
       operationId,
       churchId: actor.churchId,
       channel: reference ? "delegated" : "first-party",
     })
 
+    let result: ReturnType<typeof expenseOperationStatus> & {
+      voucherAttached?: boolean
+    }
     try {
-      return await DatabaseTransaction.run(async (tx) => {
+      result = await DatabaseTransaction.run(async (tx) => {
         const confirmedAt = new Date()
         // Claim and durable receipt are written inside the same transaction
         // as the ledger. No observer can see a partial confirmation.
@@ -252,13 +313,14 @@ export class McpExpensePreparation {
         ) {
           throw new McpExpenseOperationError("MCP_EXPENSE_SELECTION_CHANGED")
         }
-        await this.createFinancialRecord.execute(
+        const recorded = await this.createFinancialRecord.execute(
           {
             financialRecordId: draft.financialRecordId,
             churchId: actor.churchId,
             amount: draft.amount,
             date: draft.date,
             description: draft.description,
+            ...(voucher && { voucher }),
             financialRecordType: FinancialRecordType.OUTGO,
             source: FinancialRecordSource.MANUAL,
             status: FinancialRecordStatus.CLEARED,
@@ -273,6 +335,8 @@ export class McpExpensePreparation {
           operationId,
           status: McpExpenseOperationStatus.CONFIRMED,
           expiresAt: draft.expiresAt.toISOString(),
+          ...(reference &&
+            recorded && { voucherAttached: Boolean(recorded.getVoucher()) }),
           receipt: {
             financialRecordId: draft.financialRecordId,
             confirmedAt: confirmedAt.toISOString(),
@@ -286,11 +350,45 @@ export class McpExpensePreparation {
       if (
         observed?.toPrimitives().status === McpExpenseOperationStatus.CONFIRMED
       ) {
-        return expenseOperationStatus(observed)
+        result = expenseOperationStatus(observed)
+      } else {
+        if (
+          voucher &&
+          observed &&
+          (observed.toPrimitives().status ===
+            McpExpenseOperationStatus.CANCELLED ||
+            (error instanceof DomainException &&
+              !(
+                error instanceof McpExpenseOperationError &&
+                error.name === "MCP_EXPENSE_OUTCOME_UNKNOWN"
+              )))
+        )
+          await removeUpload()
+        // If the commit outcome could not be established, keep the uploaded
+        // file: deleting it could destroy a committed financial voucher.
+        if (error instanceof DomainException) throw error
+        throw new McpExpenseOperationError("MCP_EXPENSE_OUTCOME_UNKNOWN")
       }
-      if (error instanceof DomainException) throw error
-      throw new McpExpenseOperationError("MCP_EXPENSE_OUTCOME_UNKNOWN")
     }
+    if (voucher) {
+      if (result.status === McpExpenseOperationStatus.CONFIRMED) {
+        // The ledger is the source of truth. Inspect the exact record only
+        // to reconcile the upload: a concurrent confirmation may have won.
+        const record = await readLedgerRecord()
+        if (!record)
+          throw new McpExpenseOperationError("MCP_EXPENSE_OUTCOME_UNKNOWN")
+        if (record.getVoucher() !== voucher) await removeUpload()
+        result.voucherAttached = Boolean(record.getVoucher())
+      } else await removeUpload()
+    } else if (
+      reference &&
+      result.status === McpExpenseOperationStatus.CONFIRMED &&
+      result.voucherAttached === undefined
+    ) {
+      const record = await readLedgerRecord()
+      if (record) result.voucherAttached = Boolean(record.getVoucher())
+    }
+    return result
   }
 
   async cancel(userId: string, operationId: string) {

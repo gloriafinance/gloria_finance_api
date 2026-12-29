@@ -1,6 +1,13 @@
 import { describe, expect, it, mock, spyOn } from "bun:test"
-import { Client } from "@modelcontextprotocol/client"
-import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server"
+import {
+  Client,
+  StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client"
+import {
+  InMemoryTransport,
+  McpServer,
+  createMcpHandler,
+} from "@modelcontextprotocol/server"
 import {
   AccountType,
   AvailabilityAccount,
@@ -28,6 +35,9 @@ import {
 } from "@/SecuritySystem/domain/McpExpenseOperation"
 import { createGloriaMcpExpenseCatalog } from "@/SecuritySystem/infrastructure/mcp/McpExpenseTools"
 import { MCP_READ_OAUTH_SCOPES } from "@/SecuritySystem/infrastructure/mcp/GloriaMcpReadCatalog"
+import { StorageProviderService } from "@/Shared/infrastructure"
+import { FinanceRecordMongoRepository } from "@/Financial/infrastructure/persistence/FinanceRecordMongoRepository"
+import type { McpReceiptDownload } from "@/SecuritySystem/infrastructure/mcp/McpReceiptDownload"
 import { DatabaseTransaction } from "@/Shared/adapter"
 import { McpToolRegistry } from "@/SecuritySystem/infrastructure/mcp/McpToolRegistry"
 
@@ -54,7 +64,7 @@ const selection = {
   costCenterName: "Administration",
   accountType: AccountType.CASH,
 }
-function fixture() {
+function fixture(download?: Pick<McpReceiptDownload, "download">) {
   const account = AvailabilityAccount.fromPrimitives({
     availabilityAccountId: request.availabilityAccountId,
     churchId: reference.churchId,
@@ -117,7 +127,8 @@ function fixture() {
     new FindCostCenterByCostCenterId({
       findCostCenterByCostCenterId: centerOne,
     } as unknown as IFinancialConfigurationRepository),
-    { execute: record }
+    { execute: record },
+    download
   )
   return {
     preparation,
@@ -134,6 +145,270 @@ function fixture() {
 }
 
 describe("MCP expense adapter", () => {
+  it("downloads only an authorized pending attachment and persists its voucher within the existing transaction", async () => {
+    const file = new File([new Uint8Array([1, 2, 3])], "receipt.png", {
+      type: "image/png",
+    })
+    const download = mock(async () => file)
+    const f = fixture({ download })
+    const operation = McpExpenseOperation.create(
+      reference,
+      selection,
+      new Date()
+    )
+    const data = operation.toPrimitives()
+    const attached = {
+      file: {
+        file_id: "synthetic-id",
+        download_url: "https://example.invalid/synthetic",
+      },
+      signal: new AbortController().signal,
+    }
+    const upload = mock(async () => "synthetic-voucher")
+    const remove = mock(async () => {})
+    const storage = spyOn(
+      StorageProviderService,
+      "getInstance"
+    ).mockReturnValue({ uploadFile: upload, deleteFile: remove } as never)
+    const record = spyOn(
+      FinanceRecordMongoRepository.getInstance(),
+      "one"
+    ).mockResolvedValue({ getVoucher: () => "synthetic-voucher" } as never)
+    const tx = {} as never
+    const run = spyOn(DatabaseTransaction, "run").mockImplementation(
+      async (callback) => callback(tx)
+    )
+    try {
+      await expect(
+        f.preparation.confirmDelegated(
+          { ...reference, clientId: "different" },
+          data.operationId,
+          attached
+        )
+      ).rejects.toThrow()
+      expect(download).not.toHaveBeenCalled()
+      f.read.mockResolvedValueOnce(operation)
+      f.authorizeHuman.mockRejectedValueOnce(new Error("Revoked"))
+      await expect(
+        f.preparation.confirmDelegated(reference, data.operationId, attached)
+      ).rejects.toThrow()
+      expect(download).not.toHaveBeenCalled()
+      const expired = McpExpenseOperation.fromPrimitives({
+        ...data,
+        status: McpExpenseOperationStatus.PENDING,
+        expiresAt: new Date(0),
+      })
+      f.read.mockResolvedValueOnce(expired)
+      expect(
+        (
+          await f.preparation.confirmDelegated(
+            reference,
+            data.operationId,
+            attached
+          )
+        ).status
+      ).toBe("EXPIRED")
+      expect(download).not.toHaveBeenCalled()
+      f.read.mockResolvedValueOnce(operation)
+      download.mockRejectedValueOnce(new Error("Download failed"))
+      await expect(
+        f.preparation.confirmDelegated(reference, data.operationId, attached)
+      ).rejects.toThrow()
+      expect(upload).not.toHaveBeenCalled()
+      expect(f.record).not.toHaveBeenCalled()
+      f.read.mockResolvedValueOnce(operation)
+      f.record.mockResolvedValueOnce(undefined as never)
+      const result = await f.preparation.confirmDelegated(
+        reference,
+        data.operationId,
+        attached
+      )
+      expect(result.status).toBe("CONFIRMED")
+      expect(result.voucherAttached).toBe(true)
+      expect(upload).toHaveBeenCalledWith(file)
+      expect(f.record).toHaveBeenCalledWith(
+        expect.objectContaining({
+          financialRecordId: data.financialRecordId,
+          voucher: "synthetic-voucher",
+        }),
+        tx
+      )
+      expect(record).toHaveBeenCalledWith({
+        churchId: reference.churchId,
+        financialRecordId: data.financialRecordId,
+      })
+      expect(remove).not.toHaveBeenCalled()
+      const committed = McpExpenseOperation.fromPrimitives({
+        ...data,
+        status: McpExpenseOperationStatus.CONFIRMED,
+        receipt: {
+          financialRecordId: data.financialRecordId,
+          confirmedAt: new Date(result.receipt!.confirmedAt),
+        },
+      })
+      f.read.mockResolvedValueOnce(committed)
+      expect(
+        await f.preparation.confirmDelegated(
+          reference,
+          data.operationId,
+          attached
+        )
+      ).toEqual(result)
+      expect(upload).toHaveBeenCalledTimes(1)
+    } finally {
+      run.mockRestore()
+      storage.mockRestore()
+      record.mockRestore()
+    }
+  })
+  it("cleans only a known losing voucher, retaining the committed voucher on an uncertain outcome", async () => {
+    const download = mock(
+      async () => new File(["synthetic"], "receipt.png", { type: "image/png" })
+    )
+    const f = fixture({ download })
+    const operation = McpExpenseOperation.create(
+      reference,
+      selection,
+      new Date()
+    )
+    const data = operation.toPrimitives()
+    const committed = McpExpenseOperation.fromPrimitives({
+      ...data,
+      status: McpExpenseOperationStatus.CONFIRMED,
+      receipt: {
+        financialRecordId: data.financialRecordId,
+        confirmedAt: new Date(),
+      },
+    })
+    const attached = {
+      file: {
+        file_id: "synthetic",
+        download_url: "https://example.invalid/test",
+      },
+      signal: new AbortController().signal,
+    }
+    const remove = mock(async () => {})
+    const storage = spyOn(
+      StorageProviderService,
+      "getInstance"
+    ).mockReturnValue({
+      uploadFile: async () => "candidate",
+      deleteFile: remove,
+    } as never)
+    const record = spyOn(
+      FinanceRecordMongoRepository.getInstance(),
+      "one"
+    ).mockResolvedValue({ getVoucher: () => "winner" } as never)
+    const run = spyOn(DatabaseTransaction, "run").mockImplementation(
+      async (callback) => callback({} as never)
+    )
+    try {
+      f.read.mockResolvedValueOnce(operation)
+      f.confirmPending.mockResolvedValueOnce(false)
+      f.read.mockResolvedValueOnce(committed)
+      expect(
+        (
+          await f.preparation.confirmDelegated(
+            reference,
+            data.operationId,
+            attached
+          )
+        ).status
+      ).toBe("CONFIRMED")
+      expect(remove).toHaveBeenCalledWith("candidate")
+      expect(f.record).not.toHaveBeenCalled()
+      // Retry with an unknown transaction outcome; absence of a durable
+      // observation is not proof it is safe to delete the uploaded file.
+      f.read.mockResolvedValueOnce(operation)
+      run.mockRejectedValueOnce(new Error("Unknown transaction result"))
+      await expect(
+        f.preparation.confirmDelegated(reference, data.operationId, attached)
+      ).rejects.toThrow()
+      expect(remove).toHaveBeenCalledTimes(1)
+    } finally {
+      run.mockRestore()
+      storage.mockRestore()
+      record.mockRestore()
+    }
+  })
+  for (const version of ["2025-11-25", "2026-07-28"]) {
+    it(
+      "exposes optional expense fileParams only on confirmation over MCP " +
+        version,
+      async () => {
+        const f = fixture()
+        const tools = createGloriaMcpExpenseCatalog(
+          f.preparation,
+          new URL("https://gloria.example.test/expense-confirmation"),
+          true
+        )
+        const handler = createMcpHandler(
+          () => {
+            const server = new McpServer({
+              name: "synthetic-expense",
+              version: "1.0.0",
+            })
+            for (const tool of tools)
+              tool.register(
+                server,
+                {
+                  token: "test",
+                  clientId: reference.clientId,
+                  scopes: [tool.requirement.scope],
+                },
+                async () => reference,
+                async (work) => work(),
+                () => {}
+              )
+            return server
+          },
+          { legacy: "stateless" }
+        )
+        const server = Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          fetch: (request) => handler.fetch(request),
+        })
+        const client = new Client(
+          { name: "synthetic-expense-client", version: "1.0.0" },
+          {
+            supportedProtocolVersions: [version],
+            versionNegotiation: {
+              mode: version === "2026-07-28" ? { pin: version } : "legacy",
+            },
+          }
+        )
+        try {
+          await client.connect(
+            new StreamableHTTPClientTransport(
+              new URL(`http://127.0.0.1:${server.port}/mcp`)
+            )
+          )
+          const { tools } = await client.listTools()
+          const confirm = tools.find((t) => t.name === "confirm_expense")!
+          expect(confirm._meta?.["openai/fileParams"]).toEqual(["file"])
+          const schema = confirm.inputSchema as any
+          expect(schema.required).toEqual(["operationId"])
+          expect(schema.properties.file.required.sort()).toEqual([
+            "download_url",
+            "file_id",
+          ])
+          expect(Object.keys(schema.properties.file.properties).sort()).toEqual(
+            ["download_url", "file_id", "file_name", "mime_type"]
+          )
+          expect(
+            tools.find((t) => t.name === "prepare_expense")?._meta?.[
+              "openai/fileParams"
+            ]
+          ).toBeUndefined()
+        } finally {
+          await client.close()
+          await handler.close()
+          await server.stop(true)
+        }
+      }
+    )
+  }
   it("registers only the three explicitly scoped tools", () => {
     const f = fixture()
     const tools = createGloriaMcpExpenseCatalog(
@@ -234,7 +509,11 @@ describe("MCP expense adapter", () => {
     )
     const data = operation.toPrimitives()
     f.read.mockResolvedValueOnce(operation)
-    f.record.mockResolvedValueOnce(undefined as never)
+    f.record.mockResolvedValueOnce({ getVoucher: () => undefined } as never)
+    const ledger = spyOn(
+      FinanceRecordMongoRepository.getInstance(),
+      "one"
+    ).mockResolvedValue({ getVoucher: () => undefined } as never)
     const tx = {} as never
     const run = spyOn(DatabaseTransaction, "run").mockImplementation(
       async (callback) => callback(tx)
@@ -245,6 +524,7 @@ describe("MCP expense adapter", () => {
         data.operationId
       )
       expect(result.status).toBe("CONFIRMED")
+      expect(result.voucherAttached).toBe(false)
       expect(f.record).toHaveBeenCalledTimes(1)
       const confirmed = McpExpenseOperation.fromPrimitives({
         ...data,
@@ -261,6 +541,7 @@ describe("MCP expense adapter", () => {
       expect(f.record).toHaveBeenCalledTimes(1)
     } finally {
       run.mockRestore()
+      ledger.mockRestore()
     }
   })
   it("executes the registered confirm tool over the actual SDK and passes the exact reference", async () => {
@@ -295,6 +576,9 @@ describe("MCP expense adapter", () => {
     try {
       await server.connect(serverTransport)
       await client.connect(clientTransport)
+      expect(
+        (await client.listTools()).tools[0]?._meta?.["openai/fileParams"]
+      ).toEqual(["file"])
       const result = await client.callTool({
         name: "confirm_expense",
         arguments: { operationId },

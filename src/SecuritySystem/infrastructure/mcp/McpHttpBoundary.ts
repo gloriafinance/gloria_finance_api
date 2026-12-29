@@ -8,6 +8,7 @@ import { connectionsPage } from "./McpConnectionsPage"
 import { expenseConfirmationPage } from "./McpExpenseConfirmationPage"
 import { MCP_EXPENSE_TOOL_POLICY } from "./McpExpenseToolPolicy"
 import { McpExpenseOperationError } from "@/SecuritySystem/domain/exceptions/McpExpenseOperationError"
+import { matchesMcpReceiptMedia } from "./McpReceiptMedia"
 import { incomeConfirmationPage } from "./McpIncomeConfirmationPage"
 import {
   MCP_INCOME_TOOL_POLICY,
@@ -1084,19 +1085,7 @@ export class McpHttpBoundary {
         return errorResponse(413, "payload_too_large")
       // Same formats as FormPurchaseCash; the ERP uploader already accepts PDF/image MIME types.
       const header = Buffer.from(await invoice.arrayBuffer()).subarray(0, 12)
-      const allowed =
-        invoice.type === "application/pdf"
-          ? header.subarray(0, 5).equals(Buffer.from("%PDF-"))
-          : invoice.type === "image/jpeg"
-            ? header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff
-            : invoice.type === "image/png"
-              ? header
-                  .subarray(0, 8)
-                  .equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
-              : invoice.type === "image/webp"
-                ? header.toString("ascii", 0, 4) === "RIFF" &&
-                  header.toString("ascii", 8, 12) === "WEBP"
-                : false
+      const allowed = matchesMcpReceiptMedia(invoice.type, header)
       if (!allowed || !/\.(pdf|jpe?g|png|webp)$/i.test(invoice.name))
         return errorResponse(415, "unsupported_media_type")
       const result = await this.#security.confirmPurchase(
