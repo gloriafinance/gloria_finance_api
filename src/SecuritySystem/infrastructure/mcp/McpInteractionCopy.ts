@@ -1,7 +1,10 @@
 import { MCP_READ_TOOL_POLICIES } from "./McpReadToolPolicy"
 import { MCP_EXPENSE_TOOL_POLICY } from "./McpExpenseToolPolicy"
 import { MCP_EXPENSE_RECORD_TOOL_POLICY } from "./McpExpenseRecordToolPolicy"
-import { MCP_PURCHASE_TOOL_POLICY } from "./McpPurchaseToolPolicy"
+import {
+  MCP_PURCHASE_TOOL_POLICY,
+  MCP_PURCHASE_RECORD_TOOL_POLICY,
+} from "./McpPurchaseToolPolicy"
 import {
   MCP_INCOME_TOOL_POLICY,
   MCP_INCOME_RECORD_TOOL_POLICY,
@@ -36,6 +39,9 @@ type InteractionCopy = {
   expenseRecordNote: string
   purchaseConsentTitle: string
   purchaseNote: string
+  purchaseRecordConsentTitle: string
+  purchaseRecordNote: string
+  purchasePrepareWithDelegationDetail: string
   incomeConsentTitle: string
   incomeConsentIntro: string
   incomeChoose: string
@@ -91,6 +97,11 @@ const copies: Record<Language, InteractionCopy> = {
     expenseRecordNote:
       "Preparar não altera saldos. Autorizar o registro delegado permite contabilizar despesas já pagas e reduzir saldos, sem efetuar pagamentos. O Gloria Finance não pode verificar uma aprovação pessoal por operação no aplicativo. Receitas e compras continuam exigindo confirmação pessoal no Gloria Finance.",
     purchaseConsentTitle: "Autorizar acesso e preparações",
+    purchaseRecordConsentTitle: "Autorizar registro delegado de operações",
+    purchaseRecordNote:
+      "Preparar não altera saldos. Se concedida, a autorização de compra permite registrar compras já pagas com a factura original, alterando registros financeiros e saldos. O Gloria Finance não pode verificar uma aprovação pessoal por operação no aplicativo. As demais autorizações delegadas selecionadas têm os efeitos descritos em cada permissão. Sem autorização delegada de registro, a confirmação pessoal no Gloria Finance é necessária. Não realiza pagamentos nem compras a crédito.",
+    purchasePrepareWithDelegationDetail:
+      "Preparar compras já pagas; exige a factura original e confirmação pessoal ou autorização separada de registro delegado. Não realiza pagamentos.",
     purchaseNote:
       "Preparar operações não modifica saldos. A confirmação pessoal no Gloria Finance é obrigatória. O acesso depende das suas permissões atuais.",
     incomeConsentTitle: "Autorizar acesso e preparação de receitas",
@@ -167,6 +178,11 @@ const copies: Record<Language, InteractionCopy> = {
         detail:
           "Preparar compras já pagas; exige fatura e confirmação pessoal. Não realiza pagamentos.",
       },
+      [MCP_PURCHASE_RECORD_TOOL_POLICY.scope]: {
+        label: "Registrar compras já pagas (delegado)",
+        detail:
+          "Permite ao aplicativo registrar uma compra preparada com a factura original, alterando registros financeiros e saldos. Não exige confirmação pessoal no Gloria Finance; não efetua pagamentos, transferências ou compras a crédito.",
+      },
       offline_access: {
         label: "Manter a conexão",
         detail:
@@ -208,6 +224,11 @@ const copies: Record<Language, InteractionCopy> = {
     expenseRecordNote:
       "Preparar no modifica saldos. Autorizar el registro delegado permite contabilizar gastos ya pagados y reducir saldos, sin realizar pagos. Gloria Finance no puede verificar una aprobación personal por operación dentro de la aplicación. Los ingresos y las compras siguen requiriendo confirmación personal en Gloria Finance.",
     purchaseConsentTitle: "Autorizar acceso y preparaciones",
+    purchaseRecordConsentTitle: "Autorizar registro delegado de operaciones",
+    purchaseRecordNote:
+      "Preparar no modifica saldos. Si se concede, la autorización de compras permite registrar compras ya pagadas con la factura original, cambiando registros financieros y saldos. Gloria Finance no puede verificar una aprobación personal por operación dentro de la aplicación. Las demás autorizaciones delegadas seleccionadas tienen los efectos descritos en cada permiso. Sin autorización delegada de registro se requiere confirmación personal en Gloria Finance. No realiza pagos ni compras a crédito.",
+    purchasePrepareWithDelegationDetail:
+      "Preparar compras ya pagadas; exige factura original y confirmación personal o autorización separada de registro delegado. No realiza pagos.",
     purchaseNote:
       "Preparar operaciones no modifica saldos. La confirmación personal en Gloria Finance es obligatoria. El acceso depende de tus permisos actuales.",
     incomeConsentTitle: "Autorizar acceso y preparación de ingresos",
@@ -283,6 +304,11 @@ const copies: Record<Language, InteractionCopy> = {
         detail:
           "Preparar compras ya pagadas; exige factura y confirmación personal. No realiza pagos.",
       },
+      [MCP_PURCHASE_RECORD_TOOL_POLICY.scope]: {
+        label: "Registrar compras ya pagadas (delegado)",
+        detail:
+          "Permite a la aplicación registrar una compra preparada con la factura original, cambiando registros financieros y saldos. No requiere confirmación personal en Gloria Finance; no efectúa pagos, transferencias ni compras a crédito.",
+      },
       offline_access: {
         label: "Mantener la conexión",
         detail:
@@ -324,6 +350,11 @@ const copies: Record<Language, InteractionCopy> = {
     expenseRecordNote:
       "Preparation does not change balances. Authorizing delegated recording allows recording already-paid expenses and reducing balances without making payments. Gloria Finance cannot verify personal approval of each operation within the application. Income and purchases still require personal confirmation in Gloria Finance.",
     purchaseConsentTitle: "Authorize access and preparations",
+    purchaseRecordConsentTitle: "Authorize delegated recording of operations",
+    purchaseRecordNote:
+      "Preparation does not change balances. If granted, purchase recording authorization allows recording already-paid purchases with the original invoice, changing financial records and balances. Gloria Finance cannot verify personal approval of each operation within the application. Other selected delegated authorizations have the effects described in each permission. Without delegated recording authorization, personal confirmation in Gloria Finance is required. No payments or credit purchases are made.",
+    purchasePrepareWithDelegationDetail:
+      "Prepare already-paid purchases; requires the original invoice and personal confirmation or separate delegated recording authorization. No payments are made.",
     purchaseNote:
       "Preparing operations does not change balances. Personal confirmation in Gloria Finance is required. Access depends on your current permissions.",
     incomeConsentTitle: "Authorize access and income preparation",
@@ -399,6 +430,11 @@ const copies: Record<Language, InteractionCopy> = {
         label: "Prepare paid purchases",
         detail:
           "Prepare already-paid purchases; requires an invoice and personal confirmation. No payments are made.",
+      },
+      [MCP_PURCHASE_RECORD_TOOL_POLICY.scope]: {
+        label: "Record already-paid purchases (delegated)",
+        detail:
+          "Allows the application to record a prepared purchase with the original invoice, changing financial records and balances. Does not require personal confirmation in Gloria Finance; does not make payments, transfers or credit purchases.",
       },
       offline_access: {
         label: "Keep the connection",

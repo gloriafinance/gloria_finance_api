@@ -4,7 +4,8 @@ import { McpPurchaseOperationMongoRepository } from "@/SecuritySystem/infrastruc
 import { IdentifyEntity } from "@/Shared/adapter"
 import { PDFDocument } from "pdf-lib"
 import { StorageProviderService } from "@/Shared/infrastructure"
-import { MCP_PURCHASE_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpPurchaseToolPolicy"
+import { McpReceiptDownload } from "@/SecuritySystem/infrastructure/mcp/McpReceiptDownload"
+import { MCP_PURCHASE_TOOL_POLICY, MCP_PURCHASE_RECORD_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpPurchaseToolPolicy"
 import { MCP_EXPENSE_RECORD_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpExpenseRecordToolPolicy"
 import { MCP_EXPENSE_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpExpenseToolPolicy"
 import {
@@ -289,13 +290,13 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
 
   // Explicitly select the product composition or fault-injection fixture.
   // Both reuse the same real local OAuth, Mongo and Bun listener setup.
-  async function startBoundary(mode: "catalog" | "fixture" | "income" | "expense" | "purchase", nestedIncome = false, delegatedExpense = false, delegatedIncome = false) {
+  async function startBoundary(mode: "catalog" | "fixture" | "income" | "expense" | "purchase", nestedIncome = false, delegatedExpense = false, delegatedIncome = false, delegatedPurchase = false) {
     // Nested paths exercise the boundary with the actual loopback Bun peer,
     // independently of the fixture's fixed Nginx path allowlist.
     if (testTlsEdge && !nestedIncome)
       tlsEdge = await McpTlsEdge.prepare("/login", "/consent", edgePort, mode === "income")
     const enabledScopes =
-      mode === "purchase" ? [...MCP_READ_OAUTH_SCOPES, MCP_PURCHASE_TOOL_POLICY.scope] : mode === "expense" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES, MCP_EXPENSE_TOOL_POLICY.scope, ...(delegatedExpense ? [MCP_EXPENSE_RECORD_TOOL_POLICY.scope] : [])] : mode === "catalog" ? [...MCP_READ_OAUTH_SCOPES] : mode === "income" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES, ...(delegatedIncome ? [MCP_INCOME_RECORD_TOOL_POLICY.scope] : [])] : scopes
+      mode === "purchase" ? [...MCP_READ_OAUTH_SCOPES, MCP_PURCHASE_TOOL_POLICY.scope, ...(delegatedPurchase ? [MCP_PURCHASE_RECORD_TOOL_POLICY.scope] : [])] : mode === "expense" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES, MCP_EXPENSE_TOOL_POLICY.scope, ...(delegatedExpense ? [MCP_EXPENSE_RECORD_TOOL_POLICY.scope] : [])] : mode === "catalog" ? [...MCP_READ_OAUTH_SCOPES] : mode === "income" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES, ...(delegatedIncome ? [MCP_INCOME_RECORD_TOOL_POLICY.scope] : [])] : scopes
     const oauth = {
       mongoUri: uri,
       issuer: nestedIncome ? publicOrigin + "/interaction/oauth" : issuer,
@@ -3942,6 +3943,173 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         await otherSdk.close()
         await narrowSdk.close()
         clientId = original
+      }
+    },
+    60000
+  )
+
+  ;(testTlsEdge ? it.skip : it)(
+    "records a delegated paid purchase once with the original invoice and resumes the durable claim",
+    async () => {
+      const ids = spyOn(IdentifyEntity, "get").mockImplementation(
+        (prefix) => "urn:" + prefix + ":" + randomUUID()
+      )
+      const doc = await PDFDocument.create()
+      doc.addPage()
+      const pdf = new Uint8Array(await doc.save())
+      const download = spyOn(
+        McpReceiptDownload.prototype,
+        "download"
+      ).mockResolvedValue(
+        new File([pdf], "invoice.pdf", { type: "application/pdf" })
+      )
+      let uploads = 0
+      const storage = spyOn(
+        StorageProviderService,
+        "getInstance"
+      ).mockReturnValue({
+        uploadFile: async (file: File) => {
+          expect(new Uint8Array(await file.arrayBuffer())).toEqual(pdf)
+          uploads++
+          return "synthetic-delegated-invoice"
+        },
+        deleteFile: async () => {
+          throw new Error("Unexpected winner cleanup")
+        },
+      } as never)
+      try {
+        await startBoundary("purchase", false, false, false, true)
+        const { date } = await seedIncomeFixture()
+        const permission = MCP_PURCHASE_TOOL_POLICY.permissionsAnyOf[0]
+        await storePermissions([permission])
+        await RolePermissionMongoRepository.getInstance().replacePermissions(
+          churchId,
+          roleId,
+          [permission, contextPermission]
+        )
+        await erp
+          .collection("financial_concepts")
+          .updateOne(
+            { financialConceptId: "outgo" },
+            { $set: { type: "PURCHASE" } }
+          )
+        await erp
+          .collection(Church.collectionName())
+          .updateOne(
+            { churchId },
+            {
+              $set: {
+                costCenters: [
+                  {
+                    costCenterId: "purchase-center",
+                    name: "Purchase center",
+                    active: true,
+                    churchId,
+                    category: "ESPECIAL_PROJECT",
+                    description: "",
+                    createdAt: new Date(),
+                  },
+                ],
+              },
+            }
+          )
+        const scopes = [
+          MCP_PURCHASE_TOOL_POLICY.scope,
+          MCP_PURCHASE_RECORD_TOOL_POLICY.scope,
+          "offline_access",
+        ]
+        const token = await issue(scopes)
+        const sdk = await connectForToken(token.access_token, modern)
+        const original = clientId
+        const host = await book!.preregister(registrar, {
+          kind: "host",
+          name: "Other synthetic purchase client",
+          redirectUris: [redirectUri],
+          applicationType: "web",
+          authMethod: "none",
+          scopes,
+        })
+        clientId = host.clientId
+        const other = await issue(scopes)
+        const otherSdk = await connectForToken(other.access_token, modern)
+        clientId = original
+        try {
+          const draft = await sdk.callTool({
+            name: "prepare_purchase",
+            arguments: {
+              availabilityAccountId: "income-cash-brl",
+              financialConceptId: "outgo",
+              costCenterId: "purchase-center",
+              symbol: "R$",
+              purchaseDate: date,
+              total: 10,
+              tax: 0,
+              description: "Synthetic delegated purchase",
+              items: [{ name: "Item", quantity: 1, price: 10, total: 10 }],
+            },
+          })
+          expect(draft.isError).not.toBe(true)
+          expect(draft.structuredContent?.description).toBe(
+            "Synthetic delegated purchase"
+          )
+          const id = draft.structuredContent!.operationId as string
+          const file = {
+            file_id: "synthetic-invoice",
+            download_url: "https://receipt.example.invalid/synthetic",
+            mime_type: "application/pdf",
+          }
+          const call = (client = sdk, includeFile = true) =>
+            client.callTool({
+              name: "confirm_purchase",
+              arguments: { operationId: id, ...(includeFile && { file }) },
+            })
+          expect((await call(sdk, false)).isError).toBe(true)
+          expect((await call(otherSdk)).isError).toBe(true)
+          expect(download).not.toHaveBeenCalled()
+          expect(await erp.collection("purchases").countDocuments()).toBe(0)
+          const interrupted = spyOn(
+            McpPurchaseOperationMongoRepository.prototype,
+            "completeConfirmation"
+          ).mockRejectedValueOnce(new Error("Synthetic receipt interruption"))
+          try {
+            const first = await call()
+            expect(first.isError).not.toBe(true)
+            expect(first.structuredContent?.status).toBe("CONFIRMING")
+          } finally {
+            interrupted.mockRestore()
+          }
+          const resumed = await call(sdk, false)
+          expect(resumed.isError).not.toBe(true)
+          expect(resumed.structuredContent?.status).toBe("CONFIRMED")
+          expect((await call()).structuredContent).toEqual(
+            resumed.structuredContent
+          )
+          expect((await call(otherSdk)).isError).toBe(true)
+          expect(download).toHaveBeenCalledTimes(1)
+          expect(uploads).toBe(1)
+          expect(await erp.collection("purchases").countDocuments()).toBe(1)
+          expect(await erp.collection("financial_records").countDocuments()).toBe(
+            1
+          )
+          expect(
+            (await erp.collection("purchases").findOne({ churchId }))?.invoice
+          ).toBe("synthetic-delegated-invoice")
+          expect(
+            (
+              await erp
+                .collection("availability_accounts")
+                .findOne({ churchId, availabilityAccountId: "income-cash-brl" })
+            )?.balance
+          ).toBe(90)
+        } finally {
+          await sdk.close()
+          await otherSdk.close()
+          clientId = original
+        }
+      } finally {
+        ids.mockRestore()
+        download.mockRestore()
+        storage.mockRestore()
       }
     },
     60000
