@@ -981,6 +981,33 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
           clientId,
           scopes: expanded,
         })
+        // A different OAuth client for the same actor/church remains limited.
+        const otherHost = await book!.preregister(registrar, {
+          kind: "host",
+          name: "Synthetic independently limited host",
+          redirectUris: [redirectUri],
+          applicationType: "web",
+          authMethod: "none",
+          scopes: baseScopes,
+        })
+        clientId = otherHost.clientId
+        const other = await issue(baseScopes)
+        const otherSdk = await connectForToken(other.access_token, version)
+        try {
+          expect((await otherSdk.listTools()).tools.map((t) => t.name)).toEqual([
+            "list_upcoming_events",
+          ])
+          const forbidden = await mcp(
+            "Bearer " + other.access_token,
+            "tools/call",
+            { name: "search_agenda_options", arguments: search },
+            version
+          )
+          expect(forbidden.status).toBe(403)
+        } finally {
+          await otherSdk.close()
+          clientId = host.clientId
+        }
         const menu = await sdk.listTools()
         expect(menu.tools.map((t) => t.name)).toEqual([
           "list_upcoming_events",
@@ -1011,6 +1038,16 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         if (version === legacy) {
           const read = spyOn(ScheduleEventMongoRepository.getInstance(), "list")
           try {
+            const readArgs = {
+              to: new Date(Date.now() + 3600000).toISOString(),
+              page: 1,
+              perPage: 20,
+            }
+            const validRead = await call("list_upcoming_events", readArgs)
+            expect(validRead.isError).not.toBe(true)
+            expect(validRead.structuredContent).toBeDefined()
+            expect(read).toHaveBeenCalledTimes(1)
+            read.mockClear()
             const mixed = await request("/mcp", {
               method: "POST",
               headers: {
@@ -1026,11 +1063,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
                   method: "tools/call",
                   params: {
                     name: "list_upcoming_events",
-                    arguments: {
-                      to: new Date(Date.now() + 3600000).toISOString(),
-                      page: 1,
-                      perPage: 20,
-                    },
+                    arguments: readArgs,
                   },
                 },
                 {
@@ -1108,6 +1141,10 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         expect(
           await book!.verifyAccessToken(old.access_token, config.verifier)
         ).toBeNull()
+        expect(
+          (await book!.verifyAccessToken(other.access_token, config.verifier))
+            ?.scopes
+        ).toEqual(baseScopes)
         const newSdk = await connectForToken(fresh.access_token, version)
         try {
           const result = await newSdk.callTool({
