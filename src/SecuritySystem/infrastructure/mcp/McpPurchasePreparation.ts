@@ -1,3 +1,5 @@
+import { McpReceiptDownload, type ReceiptReference } from "./McpReceiptDownload"
+import { MCP_PURCHASE_RECORD_TOOL_POLICY } from "./McpPurchaseToolPolicy"
 import type { ResolveMcpIdentity } from "@/SecuritySystem/applications/mcp/ResolveMcpIdentity"
 import type {
   AuthorizeMcpTool,
@@ -37,7 +39,11 @@ export class McpPurchasePreparation {
     private operations: IMcpPurchaseOperationRepository,
     private identity: ResolveMcpIdentity,
     private authorization: AuthorizeMcpTool,
-    private requirement: McpToolRequirement
+    private requirement: McpToolRequirement,
+    private readonly receiptDownload: Pick<
+      McpReceiptDownload,
+      "download"
+    > = McpReceiptDownload.configured()
   ) {}
 
   async prepare(
@@ -163,13 +169,54 @@ export class McpPurchasePreparation {
     }
   }
 
-  async confirm(userId: string, operationId: string, invoiceFile?: File) {
+  async confirmDelegated(
+    reference: McpGrantReference,
+    operationId: string,
+    attachment?: { file: ReceiptReference; signal: AbortSignal }
+  ) {
+    const actor = await this.identity.execute(reference.userId)
+    if (actor.churchId !== reference.churchId)
+      throw new McpPurchaseOperationError("MCP_PURCHASE_NOT_FOUND")
+    const status = await this.status(reference, operationId)
+    await this.authorization.authorizeHuman(
+      actor,
+      reference,
+      MCP_PURCHASE_RECORD_TOOL_POLICY
+    )
+    if (
+      status.status !== McpPurchaseOperationStatus.PENDING &&
+      status.status !== McpPurchaseOperationStatus.CONFIRMING
+    )
+      return status
+    // Only an unclaimed draft needs the original file. CONFIRMING already
+    // has an immutable invoice; retries resume the existing purchase.
+    let invoiceFile: File | undefined
+    if (status.status === McpPurchaseOperationStatus.PENDING) {
+      if (!attachment)
+        throw new GenericException("Original invoice is required")
+      invoiceFile = await this.receiptDownload.download(
+        attachment.file,
+        attachment.signal
+      )
+      attachment.signal.throwIfAborted()
+    }
+    return this.confirm(reference.userId, operationId, invoiceFile, reference)
+  }
+
+  async confirm(
+    userId: string,
+    operationId: string,
+    invoiceFile?: File,
+    reference?: McpGrantReference
+  ) {
     let actor = await this.identity.execute(userId)
-    let operation = await this.operations.one({
-      operationId,
-      userId,
-      churchId: actor.churchId,
-    })
+    if (reference && actor.churchId !== reference.churchId)
+      throw new McpPurchaseOperationError("MCP_PURCHASE_NOT_FOUND")
+    let operation = await this.operations.one(
+      reference
+        ? { operationId, ...reference }
+        : { operationId, userId, churchId: actor.churchId }
+    )
     if (!operation)
       throw new McpPurchaseOperationError("MCP_PURCHASE_NOT_FOUND")
     const draft = operation.toPrimitives()
@@ -182,12 +229,18 @@ export class McpPurchasePreparation {
     }
     const current = () => this.operations.one(filter).catch(() => null)
     const status = operation.statusAt(new Date())
+    const requirement = reference
+      ? MCP_PURCHASE_RECORD_TOOL_POLICY
+      : this.requirement
+    if (reference)
+      await this.authorization.authorizeHuman(actor, reference, requirement)
     if (
       status !== McpPurchaseOperationStatus.PENDING &&
       status !== McpPurchaseOperationStatus.CONFIRMING
     )
       return purchaseOperationStatus(operation)
-    await this.authorization.authorizeHuman(actor, draft, this.requirement)
+    if (!reference)
+      await this.authorization.authorizeHuman(actor, draft, requirement)
     const payload = {
       availabilityAccountId: draft.availabilityAccountId,
       financialConceptId: draft.financialConceptId,
@@ -215,7 +268,9 @@ export class McpPurchasePreparation {
       try {
         // An upload may outlive the grant. Re-resolve prior to the protocol claim.
         actor = await this.identity.execute(userId)
-        await this.authorization.authorizeHuman(actor, draft, this.requirement)
+        if (reference && actor.churchId !== reference.churchId)
+          throw new McpPurchaseOperationError("MCP_PURCHASE_NOT_FOUND")
+        await this.authorization.authorizeHuman(actor, draft, requirement)
         const selection = await this.select(actor.churchId, draft)
         this.assertSelectionMatchesDraft(selection, draft)
       } catch (error) {

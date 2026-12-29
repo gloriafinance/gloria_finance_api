@@ -2,10 +2,14 @@
 
 Herramientas list_purchase_options, prepare_purchase, get_purchase_operation_status.
 Permiso ERP existente purchases:manage; scope mcp:purchase:prepare.
-El borrador no crea movimientos. La persona confirma en Gloria Finance con el
+La flag única `MCP_PURCHASE_ENABLED` habilita preparación y registro delegado;
+`mcp:purchase:record` exige consentimiento OAuth independiente. No se amplían
+los permisos de conexiones existentes. La confirmación first-party sigue
+disponible sin autorización de registro delegado.
+El borrador no crea movimientos. La persona puede confirmar en Gloria Finance con el
 comprobante original; los tipos del formulario manual son PDF/JPG/JPEG/PNG/WebP
-y límite de 10 MiB, sujeto a los límites de carga del ERP. No se admite una URL,
-ruta ni identidad enviada por el agente. La lectura de PDF fiscal del formulario
+y límite de 10 MiB, sujeto a los límites de carga del ERP. La preparación no
+admite una URL, ruta ni identidad enviada por el agente. La lectura de PDF fiscal del formulario
 manual sigue siendo readPurchaseFromPdfs; el MCP no crea un extractor paralelo.
 
 La selección reutiliza SearchAvailabilityAccountByChurchId,
@@ -37,3 +41,28 @@ reanudar la misma operación, no crear otro borrador. La autorización se exige
 nuevamente. Si el grant original fue revocado de forma permanente, no se reasigna
 el borrador a una nueva conexión: consultar el registro en ERP antes de intentar
 otra operación, pues una confirmación anterior podría haber sido comprometida.
+
+
+## Registro delegado (DEV11.3)
+
+`confirm_purchase({operationId,file?})` utiliza solo el borrador inmutable de la
+misma conexión (usuario, iglesia, cliente y grant). Para PENDING el comprobante
+original es obligatorio; `file` es opcional en el schema de protocolo porque
+CONFIRMING reanuda el archivo ya persistido, y CONFIRMED devuelve su recibo
+sin redescargar ni reemplazarlo. El grant/identidad/RBAC se revalida antes y
+después de la descarga y antes del claim después del upload. No se aceptan
+valores contables nuevos en la confirmación. El scope nuevo exige
+`purchases:manage`. La autorización OAuth delegada no permite comprobar
+un gesto humano por cada acción.
+
+La descarga utiliza el adaptador de comprobantes DEV11.9
+([seguridad del archivo](mcp-expense-receipt-download.md)). La factura
+original única conserva los bytes entregados por el host; el servicio
+`mergePdfFilesService` retorna el archivo sin conversión cuando recibe
+exactamente uno. Se reutilizan `McpPurchasePreparation.confirm`,
+`preparePurchasePayload`, la carga y claim CONFIRMING existentes y
+`RecordPurchase`. No se duplica almacenamiento ni contabilidad.
+
+El test SDK/Mongo local sintético adicional verifica comprobante obligatorio,
+cliente/grant exacto, saldo, mismo recibo y un único upload/registro incluso si
+se interrumpe la persistencia del recibo. Aún requiere replica set descartable.

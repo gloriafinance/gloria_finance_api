@@ -302,9 +302,13 @@ export class McpSecurity {
     )
   }
 
-  purchaseTools(confirmationPage: URL) {
+  purchaseTools(confirmationPage: URL, recordEnabled = false) {
     if (!this.#purchase) throw new Error("Purchase interaction unavailable")
-    return createMcpPurchaseTools(this.#purchase, confirmationPage)
+    return createMcpPurchaseTools(
+      this.#purchase,
+      confirmationPage,
+      recordEnabled
+    )
   }
 
   private purchaseSession<T>(

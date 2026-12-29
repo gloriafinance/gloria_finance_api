@@ -58,6 +58,9 @@ describe("MCP paid purchase", () => {
         status: async () => {
           throw new Error("Not invoked")
         },
+        confirmDelegated: async () => {
+          throw new Error("Not invoked")
+        },
       },
       new URL("https://example.test/purchase-confirmation")
     )

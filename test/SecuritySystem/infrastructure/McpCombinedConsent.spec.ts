@@ -1,3 +1,7 @@
+import {
+  MCP_PURCHASE_TOOL_POLICY,
+  MCP_PURCHASE_RECORD_TOOL_POLICY,
+} from "@/SecuritySystem/infrastructure/mcp/McpPurchaseToolPolicy"
 import { describe, expect, it } from "bun:test"
 import { interactionPage } from "@/SecuritySystem/infrastructure/mcp/McpInteractionPage"
 import {
@@ -152,6 +156,64 @@ describe("MCP delegated income consent", () => {
         expect(html).toContain('name="scope" value="mcp:income:record"')
         if (expenseScopes.length)
           expect(html).toContain("<h1>" + combined + "</h1>")
+      }
+    }
+  )
+})
+
+describe("MCP delegated purchase consent", () => {
+  it.each([
+    [
+      "pt-BR",
+      "Registrar compras já pagas (delegado)",
+      "factura original",
+      "não pode verificar",
+    ],
+    [
+      "es",
+      "Registrar compras ya pagadas (delegado)",
+      "factura original",
+      "no puede verificar",
+    ],
+    [
+      "en",
+      "Record already-paid purchases (delegated)",
+      "original invoice",
+      "cannot verify",
+    ],
+  ])(
+    "explains purchase recording alongside other scopes in %s",
+    async (language, label, invoice, proof) => {
+      for (const others of [
+        [],
+        [
+          MCP_INCOME_TOOL_POLICY.scope,
+          MCP_INCOME_RECORD_TOOL_POLICY.scope,
+          MCP_EXPENSE_TOOL_POLICY.scope,
+          MCP_EXPENSE_RECORD_TOOL_POLICY.scope,
+        ],
+      ]) {
+        const response = interactionPage(
+          {
+            kind: "consent",
+            clientName: "Synthetic",
+            churchName: "Synthetic church",
+            scopes: [
+              MCP_PURCHASE_TOOL_POLICY.scope,
+              MCP_PURCHASE_RECORD_TOOL_POLICY.scope,
+              ...others,
+            ],
+          },
+          language,
+          "/oauth",
+          "/consent"
+        )
+        expect(response.status).toBe(200)
+        const html = await response.text()
+        expect(html).toContain(label)
+        expect(html).toContain(invoice)
+        expect(html).toContain(proof)
+        expect(html).toContain('name="scope" value="mcp:purchase:record"')
       }
     }
   )
