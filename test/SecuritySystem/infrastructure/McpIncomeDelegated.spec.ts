@@ -9,16 +9,14 @@ import {
   McpIncomeOperation,
   McpIncomeOperationStatus,
 } from "@/Financial/domain/McpIncomeOperation"
-import {
-  GetMcpIncomeOperationStatus,
-  incomeOperationStatus,
-} from "@/Financial/applications/financeRecord/GetMcpIncomeOperationStatus"
+import { incomeOperationStatus } from "@/Financial/applications/financeRecord/GetMcpIncomeOperationStatus"
 import type { McpToolRequirement } from "@/SecuritySystem/applications/mcp/AuthorizeMcpTool"
 import { createConfirmIncomeTool } from "@/SecuritySystem/infrastructure/mcp/McpIncomeTools"
 import { createGloriaMcpIncomeCatalog } from "@/SecuritySystem/infrastructure/mcp/GloriaMcpIncomeCatalog"
 import {
   MCP_INCOME_TOOL_POLICY,
   MCP_INCOME_RECORD_TOOL_POLICY,
+  MCP_INCOME_BANK_TOOL_POLICY,
 } from "@/SecuritySystem/infrastructure/mcp/McpIncomeToolPolicy"
 import {
   McpToolDenied,
@@ -46,7 +44,7 @@ describe("MCP delegated received CASH income", () => {
   it("registers the separate write scope only with delegated composition", () => {
     const page = new URL("https://gloria.example.test/income-confirmation")
     const management = {
-      confirm: mock(async () => {
+      confirmDelegated: mock(async () => {
         throw new Error("Unexpected confirmation")
       }),
     }
@@ -83,20 +81,25 @@ describe("MCP delegated received CASH income", () => {
         ? operation
         : null
     )
-    const status = new GetMcpIncomeOperationStatus({ one: read })
-    const confirm = mock(async (userId: string, operationId: string) => {
-      expect(userId).toBe(binding.userId)
-      expect(operationId).toBe(id)
-      operation = McpIncomeOperation.fromPrimitives({
-        ...data,
-        status: McpIncomeOperationStatus.CONFIRMED,
-        receipt: {
-          financialRecordId: data.financialRecordId,
-          confirmedAt: new Date(),
-        },
-      })
-      return incomeOperationStatus(operation)
-    })
+    const confirm = mock(
+      async (reference: typeof binding, operationId: string) => {
+        expect(operationId).toBe(id)
+        const current = await read({ operationId, ...reference })
+        if (!current) throw new Error("not found")
+        if (current.statusAt(new Date()) !== McpIncomeOperationStatus.PENDING)
+          return incomeOperationStatus(current)
+        expect(reference).toEqual(binding)
+        operation = McpIncomeOperation.fromPrimitives({
+          ...data,
+          status: McpIncomeOperationStatus.CONFIRMED,
+          receipt: {
+            financialRecordId: data.financialRecordId,
+            confirmedAt: new Date(),
+          },
+        })
+        return incomeOperationStatus(operation)
+      }
+    )
     let current = binding
     let revoked = false
     const authorize = mock(
@@ -106,7 +109,7 @@ describe("MCP delegated received CASH income", () => {
         return current
       }
     )
-    const tool = createConfirmIncomeTool(status, { confirm })
+    const tool = createConfirmIncomeTool({ confirmDelegated: confirm })
     const server = new McpServer({ name: "income-test", version: "1.0.0" })
     tool.register(
       server,
@@ -128,6 +131,7 @@ describe("MCP delegated received CASH income", () => {
       await server.connect(serverTransport)
       await client.connect(clientTransport)
       const { tools } = await client.listTools()
+      expect(tools[0]?._meta?.["openai/fileParams"]).toEqual(["file"])
       expect(tools[0]?.annotations).toEqual({
         readOnlyHint: false,
         destructiveHint: true,
@@ -148,10 +152,10 @@ describe("MCP delegated received CASH income", () => {
       expect((await call({ operationId: id, confirmed: true })).isError).toBe(
         true
       )
-      expect(confirm).not.toHaveBeenCalled()
+      expect(confirm).toHaveBeenCalledTimes(4)
       revoked = true
       expect((await call()).isError).toBe(true)
-      expect(confirm).not.toHaveBeenCalled()
+      expect(confirm).toHaveBeenCalledTimes(4)
       revoked = false
       const result = await call()
       expect(result.isError).not.toBe(true)
@@ -160,13 +164,13 @@ describe("MCP delegated received CASH income", () => {
         financialRecordId: data.financialRecordId,
       })
       expect((await call()).structuredContent).toEqual(result.structuredContent)
-      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(confirm).toHaveBeenCalledTimes(6)
       current = { ...binding, grantId: "new-generation" }
       expect((await call()).isError).toBe(true)
       current = binding
       revoked = true
       expect((await call()).isError).toBe(true)
-      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(confirm).toHaveBeenCalledTimes(7)
       revoked = false
       operation = McpIncomeOperation.fromPrimitives({
         ...data,
@@ -179,10 +183,89 @@ describe("MCP delegated received CASH income", () => {
         status: McpIncomeOperationStatus.CANCELLED,
       })
       expect((await call()).structuredContent?.status).toBe("CANCELLED")
-      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(confirm).toHaveBeenCalledTimes(9)
     } finally {
       await client.close()
       await server.close()
+    }
+  })
+})
+
+describe("MCP income additional bank scope", () => {
+  it("checks BANK permission using the actual token before passing it to the adapter", async () => {
+    const operation = McpIncomeOperation.create(binding, selection, new Date())
+    const data = operation.toPrimitives()
+    for (const allowBank of [false, true]) {
+      let revoked = false
+      const confirmDelegated = mock(
+        async (
+          _ref: typeof binding,
+          _id: string,
+          bank: boolean,
+          attachment?: { upload: () => Promise<string> }
+        ) => {
+          expect(bank).toBe(allowBank)
+          expect(attachment?.upload).toBeFunction()
+          return incomeOperationStatus(operation)
+        }
+      )
+      const authorize = mock(
+        async (_auth: AuthInfo, policy: McpToolRequirement) => {
+          if (policy.scope === MCP_INCOME_BANK_TOOL_POLICY.scope && revoked)
+            throw new McpToolDenied()
+          return binding
+        }
+      )
+      const server = new McpServer({ name: "scope-test", version: "1" })
+      createConfirmIncomeTool({ confirmDelegated } as never).register(
+        server,
+        {
+          token: "synthetic",
+          clientId: binding.clientId,
+          scopes: [
+            MCP_INCOME_RECORD_TOOL_POLICY.scope,
+            ...(allowBank ? [MCP_INCOME_BANK_TOOL_POLICY.scope] : []),
+          ],
+        },
+        authorize,
+        async (work) => work(),
+        () => {}
+      )
+      const [clientTransport, serverTransport] =
+        InMemoryTransport.createLinkedPair()
+      const client = new Client({ name: "scope-test", version: "1" })
+      try {
+        await server.connect(serverTransport)
+        await client.connect(clientTransport)
+        const args = {
+          operationId: data.operationId,
+          file: {
+            download_url: "https://example.invalid/file",
+            file_id: "synthetic",
+          },
+        }
+        expect(
+          (await client.callTool({ name: "confirm_income", arguments: args }))
+            .isError
+        ).not.toBe(true)
+        expect(confirmDelegated).toHaveBeenCalledTimes(1)
+        expect(authorize).toHaveBeenCalledTimes(allowBank ? 2 : 1)
+        if (allowBank) {
+          expect(authorize).toHaveBeenLastCalledWith(
+            expect.anything(),
+            MCP_INCOME_BANK_TOOL_POLICY
+          )
+          revoked = true
+          expect(
+            (await client.callTool({ name: "confirm_income", arguments: args }))
+              .isError
+          ).toBe(true)
+          expect(confirmDelegated).toHaveBeenCalledTimes(1)
+        }
+      } finally {
+        await client.close()
+        await server.close()
+      }
     }
   })
 })

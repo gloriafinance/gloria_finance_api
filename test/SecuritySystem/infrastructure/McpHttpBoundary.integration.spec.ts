@@ -4,6 +4,7 @@ import { McpPurchaseOperationMongoRepository } from "@/SecuritySystem/infrastruc
 import { IdentifyEntity } from "@/Shared/adapter"
 import { PDFDocument } from "pdf-lib"
 import { StorageProviderService } from "@/Shared/infrastructure"
+import { McpReceiptDownload } from "@/SecuritySystem/infrastructure/mcp/McpReceiptDownload"
 import { MCP_PURCHASE_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpPurchaseToolPolicy"
 import { MCP_EXPENSE_RECORD_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpExpenseRecordToolPolicy"
 import { MCP_EXPENSE_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpExpenseToolPolicy"
@@ -68,7 +69,7 @@ import {
 } from "@/SecuritySystem/infrastructure/mcp/GloriaMcpReadCatalog"
 import { MCP_READ_RESULT_BYTES } from "@/SecuritySystem/infrastructure/mcp/McpReadResult"
 import { MCP_INCOME_OAUTH_SCOPES } from "@/SecuritySystem/infrastructure/mcp/GloriaMcpIncomeCatalog"
-import { MCP_INCOME_TOOL_POLICY, MCP_INCOME_RECORD_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpIncomeToolPolicy"
+import { MCP_INCOME_TOOL_POLICY, MCP_INCOME_RECORD_TOOL_POLICY, MCP_INCOME_BANK_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpIncomeToolPolicy"
 import { McpIncomeOperationMongoRepository } from "@/Financial/infrastructure/persistence/McpIncomeOperationMongoRepository"
 import { CreateFinancialRecord } from "@/Financial/applications/financeRecord/CreateFinancialRecord"
 import { DatabaseTransaction } from "@/Shared/adapter"
@@ -295,7 +296,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     if (testTlsEdge && !nestedIncome)
       tlsEdge = await McpTlsEdge.prepare("/login", "/consent", edgePort, mode === "income")
     const enabledScopes =
-      mode === "purchase" ? [...MCP_READ_OAUTH_SCOPES, MCP_PURCHASE_TOOL_POLICY.scope] : mode === "expense" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES, MCP_EXPENSE_TOOL_POLICY.scope, ...(delegatedExpense ? [MCP_EXPENSE_RECORD_TOOL_POLICY.scope] : [])] : mode === "catalog" ? [...MCP_READ_OAUTH_SCOPES] : mode === "income" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES, ...(delegatedIncome ? [MCP_INCOME_RECORD_TOOL_POLICY.scope] : [])] : scopes
+      mode === "purchase" ? [...MCP_READ_OAUTH_SCOPES, MCP_PURCHASE_TOOL_POLICY.scope] : mode === "expense" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES, MCP_EXPENSE_TOOL_POLICY.scope, ...(delegatedExpense ? [MCP_EXPENSE_RECORD_TOOL_POLICY.scope] : [])] : mode === "catalog" ? [...MCP_READ_OAUTH_SCOPES] : mode === "income" ? [...MCP_READ_SCOPES, ...MCP_INCOME_OAUTH_SCOPES, ...(delegatedIncome ? [MCP_INCOME_RECORD_TOOL_POLICY.scope, MCP_INCOME_BANK_TOOL_POLICY.scope] : [])] : scopes
     const oauth = {
       mongoUri: uri,
       issuer: nestedIncome ? publicOrigin + "/interaction/oauth" : issuer,
@@ -4457,6 +4458,167 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     60000
   )
 
+  ;(testTlsEdge ? it.skip : it)(
+    "records BANK income with original synthetic receipt and no widened CASH-only grant",
+    async () => {
+      await startBoundary("income", false, false, true)
+      const { date } = await seedIncomeFixture()
+      await erp.collection(Church.collectionName()).updateOne(
+        { churchId },
+        {
+          $set: {
+            banks: [
+              {
+                churchId,
+                bankId: "synthetic-manual-bank",
+                active: true,
+                name: "Manual bank",
+                accountType: "CURRENT",
+              },
+            ],
+          },
+        }
+      )
+      await erp
+        .collection("availability_accounts")
+        .updateOne(
+          { churchId, availabilityAccountId: "income-bank" },
+          { $set: { source: { bankId: "synthetic-manual-bank" } } }
+        )
+      const scope = [
+        MCP_INCOME_TOOL_POLICY.scope,
+        MCP_INCOME_RECORD_TOOL_POLICY.scope,
+        "offline_access",
+      ]
+      const old = await connectForToken(
+        (await issue(scope)).access_token,
+        modern
+      )
+      // Consent creates a new grant; verify old catalog before authorizing BANK.
+      const previous = await old.callTool({
+        name: "list_income_options",
+        arguments: {},
+      })
+      expect((previous.structuredContent as {accounts:unknown[]})?.accounts).toHaveLength(2)
+      const args = {
+        availabilityAccountId: "income-bank",
+        financialConceptId: "income-concept-a",
+        symbol: "R$",
+        amount: 200,
+        date,
+      }
+      expect(
+        (await old.callTool({ name: "prepare_income", arguments: args }))
+          .isError
+      ).toBe(true)
+      const sdk = await connectForToken(
+        (await issue([...scope, MCP_INCOME_BANK_TOOL_POLICY.scope]))
+          .access_token,
+        modern
+      )
+      const synthetic = new File(["%PDF-1.4 fake receipt"], "receipt.pdf", {
+        type: "application/pdf",
+      })
+      const download = spyOn(
+        McpReceiptDownload.prototype,
+        "download"
+      ).mockResolvedValue(synthetic)
+      const uploads: string[] = []
+      const storage = spyOn(
+        StorageProviderService,
+        "getInstance"
+      ).mockReturnValue({
+        uploadFile: async (file: File) => {
+          expect(file).toBe(synthetic)
+          uploads.push("synthetic-income-voucher")
+          return uploads.at(-1)!
+        },
+        deleteFile: async () => {
+          throw new Error("winning voucher must remain")
+        },
+      } as never)
+      try {
+        const options = await sdk.callTool({
+          name: "list_income_options",
+          arguments: {},
+        })
+        expect((options.structuredContent as {accounts:unknown[]})?.accounts).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              availabilityAccountId: "income-bank",
+              accountType: "BANK",
+            }),
+          ])
+        )
+        const prepared = await sdk.callTool({
+          name: "prepare_income",
+          arguments: args,
+        })
+        expect(prepared.isError).not.toBe(true)
+        expect((prepared.structuredContent as {accountType:string})?.accountType).toBe("BANK")
+        expect(prepared.structuredContent).not.toHaveProperty("confirmationUrl")
+        const operationId = (prepared.structuredContent as {operationId:string}).operationId
+        const call = (file?: object) =>
+          sdk.callTool({
+            name: "confirm_income",
+            arguments: { operationId, ...(file && { file }) },
+          })
+        expect((await call()).isError).toBe(true)
+        expect(
+          (
+            await json(
+              "/income-confirmation/confirm",
+              { operationId, confirm: true },
+              registrar
+            )
+          ).status
+        ).toBe(409)
+        expect(
+          await erp.collection("financial_records").countDocuments({})
+        ).toBe(0)
+        expect(download).not.toHaveBeenCalled()
+        const file = {
+          file_id: "synthetic",
+          download_url: "https://example.invalid/synthetic",
+        }
+        const confirmed = await call(file)
+        expect(confirmed.isError).not.toBe(true)
+        expect((confirmed.structuredContent as {voucherAttached:boolean})?.voucherAttached).toBe(true)
+        expect((await call(file)).structuredContent).toEqual(
+          confirmed.structuredContent
+        )
+        expect(download).toHaveBeenCalledTimes(1)
+        expect(uploads).toHaveLength(1)
+        const ledger = await erp
+          .collection("financial_records")
+          .find({ churchId, type: "INCOME" })
+          .toArray()
+        expect(ledger).toHaveLength(1)
+        expect(ledger[0]).toMatchObject({
+          voucher: "synthetic-income-voucher",
+          status: "CLEARED",
+          amount: 200,
+        })
+        expect(
+          (
+            await erp
+              .collection("availability_accounts")
+              .findOne({ churchId, availabilityAccountId: "income-bank" })
+          )?.balance
+        ).toBe(300)
+        expect(
+          await erp.collection("movement_bank").countDocuments({ churchId })
+        ).toBe(1)
+      } finally {
+        download.mockRestore()
+        storage.mockRestore()
+        await old.close()
+        await sdk.close()
+      }
+    },
+    60000
+  )
+
   it("confirms or cancels income only through the first-party session and atomically commits the exact ledger receipt", async () => {
     await startBoundary("income")
     const { date, permission } = await seedIncomeFixture()
@@ -4936,11 +5098,13 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
               availabilityAccountId: "income-cash-brl",
               name: "Same synthetic name",
               symbol: "R$",
+              accountType: "CASH",
             },
             {
               availabilityAccountId: "income-cash-usd",
               name: "Same synthetic name",
               symbol: "US$",
+              accountType: "CASH",
             },
           ])
         )
@@ -4967,6 +5131,7 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
               availabilityAccountId: "foreign-cash",
               name: "Same synthetic name",
               symbol: "US$",
+              accountType: "CASH",
             },
           ],
           concepts: [

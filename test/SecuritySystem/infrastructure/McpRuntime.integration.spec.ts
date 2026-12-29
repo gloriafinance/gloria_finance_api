@@ -103,6 +103,7 @@ describe("MCP production environment", () => {
       MCP_INCOME_TOOL_POLICY.scope
     )
     expect(readMcpRuntimeConfig()!.oauth.scopes).toContain("mcp:income:record")
+    expect(readMcpRuntimeConfig()!.oauth.scopes).toContain("mcp:income:bank")
     expect(readMcpRuntimeConfig()!.incomeConfirmationPage).toBe(
       origin + "/income-confirmation"
     )

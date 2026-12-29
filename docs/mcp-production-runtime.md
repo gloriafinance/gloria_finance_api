@@ -21,8 +21,8 @@ never commit them, put secrets in command-line arguments or log them:
 - `MCP_BROWSER_ORIGINS` (optional exact HTTPS origins, comma-separated; empty
   initially).
 - `MCP_INCOME_ENABLED=false` initially. When enabled, the runtime advertises
-  `mcp:income:prepare` and `mcp:income:record` independently. Existing grants
-  require explicit consent for delegated recording. See
+  `mcp:income:prepare`, `mcp:income:record` and optional `mcp:income:bank` independently. Existing grants
+  require explicit consent for delegated recording or manual BANK income; bank recording requires all three relevant authorization scopes (prepare for draft, record for commit, bank for manual BANK). See
   [income preparation and recording](mcp-income-preparation.md).
 - `MCP_EXPENSE_ENABLED=false` by default. When enabled, the runtime advertises
   `mcp:expense:prepare` and `mcp:expense:record` independently; existing grants
@@ -150,6 +150,7 @@ directly.
 Use the tested edge contract in
 [test/SecuritySystem/infrastructure/fixtures/mcp-edge.nginx.conf](../test/SecuritySystem/infrastructure/fixtures/mcp-edge.nginx.conf)
 and [TLS runbook](mcp-tls-edge-staging.md) as the source of truth:
+
 - An exact dedicated host and the raw-path allowlist of /mcp,
   /oauth/oauth2/authorize, /oauth/gloria/login, /oauth/oauth2/consent,
   /oauth/oauth2/token, /login, /consent, /connections,

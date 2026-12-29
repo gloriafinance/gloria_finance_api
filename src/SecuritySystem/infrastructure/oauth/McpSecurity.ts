@@ -1,3 +1,6 @@
+import { BankMongoRepository } from "@/Banking/infrastructure/persistence/BankMongoRepository"
+import { FinanceRecordMongoRepository } from "@/Financial/infrastructure/persistence/FinanceRecordMongoRepository"
+import { StorageProviderService } from "@/Shared/infrastructure"
 import { McpPurchasePreparation } from "../mcp/McpPurchasePreparation"
 import { createMcpPurchaseTools } from "../mcp/McpPurchaseTools"
 import { McpPurchaseOperationMongoRepository } from "../persistence/McpPurchaseOperationMongoRepository"
@@ -18,7 +21,11 @@ import { createCreateFinancialRecord } from "@/Financial/infrastructure/factorie
 import { AvailabilityAccountMongoRepository } from "@/FinanceConfig/infrastructure/presistence/AvailabilityAccountMongoRepository"
 import { FinancialConceptMongoRepository } from "@/FinanceConfig/infrastructure/presistence/FinancialConceptMongoRepository"
 import { McpIncomeOperationMongoRepository } from "@/Financial/infrastructure/persistence/McpIncomeOperationMongoRepository"
-import { MCP_INCOME_TOOL_POLICY } from "../mcp/McpIncomeToolPolicy"
+import {
+  MCP_INCOME_TOOL_POLICY,
+  MCP_INCOME_RECORD_TOOL_POLICY,
+  MCP_INCOME_BANK_TOOL_POLICY,
+} from "../mcp/McpIncomeToolPolicy"
 import { createGloriaMcpIncomeCatalog } from "../mcp/GloriaMcpIncomeCatalog"
 import { ChurchMongoRepository } from "@/Church/infrastructure/persistence/ChurchMongoRepository"
 import { CacheProviderService } from "@/Shared/infrastructure/services/CacheProvider.service"
@@ -136,7 +143,15 @@ export class McpSecurity {
               MCP_INCOME_TOOL_POLICY,
               AvailabilityAccountMongoRepository.getInstance(),
               FinancialConceptMongoRepository.getInstance(),
-              createCreateFinancialRecord()
+              createCreateFinancialRecord(),
+              BankMongoRepository.getInstance(),
+              FinanceRecordMongoRepository.getInstance(),
+              {
+                deleteFile: (path) =>
+                  StorageProviderService.getInstance().deleteFile(path),
+              },
+              MCP_INCOME_RECORD_TOOL_POLICY,
+              MCP_INCOME_BANK_TOOL_POLICY
             )
           : null,
         config.scopes.includes(MCP_EXPENSE_TOOL_POLICY.scope)

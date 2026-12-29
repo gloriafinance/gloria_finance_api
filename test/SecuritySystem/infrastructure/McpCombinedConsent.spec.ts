@@ -3,6 +3,7 @@ import { interactionPage } from "@/SecuritySystem/infrastructure/mcp/McpInteract
 import {
   MCP_INCOME_TOOL_POLICY,
   MCP_INCOME_RECORD_TOOL_POLICY,
+  MCP_INCOME_BANK_TOOL_POLICY,
 } from "@/SecuritySystem/infrastructure/mcp/McpIncomeToolPolicy"
 import { MCP_EXPENSE_RECORD_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpExpenseRecordToolPolicy"
 import { MCP_EXPENSE_TOOL_POLICY } from "@/SecuritySystem/infrastructure/mcp/McpExpenseToolPolicy"
@@ -153,6 +154,49 @@ describe("MCP delegated income consent", () => {
         if (expenseScopes.length)
           expect(html).toContain("<h1>" + combined + "</h1>")
       }
+    }
+  )
+})
+
+describe("MCP manual bank income consent", () => {
+  it.each([
+    [
+      "pt-BR",
+      "Receitas recebidas em banco manual (delegado)",
+      "comprovante original",
+    ],
+    [
+      "es",
+      "Ingresos recibidos en banco manual (delegado)",
+      "comprobante original",
+    ],
+    [
+      "en",
+      "Received income in manual bank accounts (delegated)",
+      "original receipt",
+    ],
+  ])(
+    "discloses distinct bank scope in %s",
+    async (language, label, receipt) => {
+      const response = interactionPage(
+        {
+          kind: "consent",
+          clientName: "Synthetic client",
+          churchName: "Synthetic church",
+          scopes: [
+            MCP_INCOME_TOOL_POLICY.scope,
+            MCP_INCOME_RECORD_TOOL_POLICY.scope,
+            MCP_INCOME_BANK_TOOL_POLICY.scope,
+          ],
+        },
+        language,
+        "/oauth",
+        "/consent"
+      )
+      const html = await response.text()
+      expect(html).toContain('name="scope" value="mcp:income:bank"')
+      expect(html).toContain(label)
+      expect(html).toContain(receipt)
     }
   )
 })

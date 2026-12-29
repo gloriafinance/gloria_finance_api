@@ -13,6 +13,7 @@ import { incomeConfirmationPage } from "./McpIncomeConfirmationPage"
 import {
   MCP_INCOME_TOOL_POLICY,
   MCP_INCOME_RECORD_TOOL_POLICY,
+  MCP_INCOME_BANK_TOOL_POLICY,
 } from "./McpIncomeToolPolicy"
 import { McpIncomeOperationError } from "@/Financial/domain/exceptions/McpIncomeOperationError"
 import { DomainException } from "@/Shared/domain/exceptions/domain-exception"
@@ -517,6 +518,8 @@ export class McpHttpBoundary {
                 ...expensePaths,
               ].includes(path)
           ))) ||
+      (config.oauth.scopes.includes(MCP_INCOME_BANK_TOOL_POLICY.scope) &&
+        !config.oauth.scopes.includes(MCP_INCOME_RECORD_TOOL_POLICY.scope)) ||
       (config.oauth.scopes.includes(MCP_INCOME_RECORD_TOOL_POLICY.scope) &&
         !config.oauth.scopes.includes(MCP_INCOME_TOOL_POLICY.scope)) ||
       config.oauth.scopes.includes(MCP_INCOME_TOOL_POLICY.scope) !==

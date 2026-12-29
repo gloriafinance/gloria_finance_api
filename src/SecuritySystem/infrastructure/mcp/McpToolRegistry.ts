@@ -12,6 +12,7 @@ import {
 import type { McpGrantReference } from "../../domain/McpGrant"
 export type McpToolContext = {
   signal: AbortSignal
+  authorizeAdditional(requirement: McpToolRequirement): Promise<boolean>
   progress: (progress: number, total: number) => Promise<void>
 }
 type Authorize = (
@@ -84,6 +85,11 @@ export class McpToolRegistration {
                 context.mcpReq.signal.throwIfAborted()
                 return execute(args as z.output<T>, identity, {
                   signal: context.mcpReq.signal,
+                  authorizeAdditional: async (additional) => {
+                    if (!auth.scopes.includes(additional.scope)) return false
+                    await authorize(auth, additional)
+                    return true
+                  },
                   progress: async (progress, total) => {
                     if (progressToken !== undefined)
                       await context.mcpReq.notify({
