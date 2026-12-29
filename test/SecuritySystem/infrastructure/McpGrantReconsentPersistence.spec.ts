@@ -52,15 +52,17 @@ describe("MCP reconsent persistence contract (synthetic transaction adapter)", (
       }
     )
     const session = {
-      withTransaction: async (work: () => Promise<void>) => {
-        const snapshot = structuredClone(rows)
-        try {
-          await work()
-        } catch (error) {
-          rows = snapshot
-          throw error
+      withTransaction: mock(
+        async (work: () => Promise<void>, _options: unknown) => {
+          const snapshot = structuredClone(rows)
+          try {
+            await work()
+          } catch (error) {
+            rows = snapshot
+            throw error
+          }
         }
-      },
+      ),
       endSession: async () => {},
     }
     const client = spyOn(MongoClientFactory, "createClient").mockResolvedValue({
@@ -78,6 +80,15 @@ describe("MCP reconsent persistence contract (synthetic transaction adapter)", (
         scopes: ["unapproved"],
       })
       expect(await repo.activate(forged)).toBe(false)
+      expect(session.withTransaction).toHaveBeenCalledWith(
+        expect.any(Function),
+        {
+          readPreference: "primary",
+          readConcern: { level: "snapshot" },
+          writeConcern: { w: "majority", journal: true, wtimeoutMS: 5000 },
+          timeoutMS: 5000,
+        }
+      )
       expect(rows).toEqual(initial)
       expect(updateOne.mock.calls[0]?.[0]).toEqual({
         ...binding,
