@@ -28,7 +28,6 @@ const keys = [
   "MCP_ENABLED",
   "MCP_INCOME_ENABLED",
   "MCP_EXPENSE_ENABLED",
-  "MCP_EXPENSE_RECORD_ENABLED",
   "MCP_PURCHASE_ENABLED",
   "MCP_PUBLIC_ORIGIN",
   "MCP_OAUTH_SECRET",
@@ -117,19 +116,14 @@ describe("MCP production environment", () => {
     expect(readMcpRuntimeConfig()!.expenseConfirmationPage).toBe(
       origin + "/expense-confirmation"
     )
-    expect(readMcpRuntimeConfig()!.oauth.scopes).not.toContain(
-      "mcp:expense:record"
-    )
-    process.env.MCP_EXPENSE_RECORD_ENABLED = "true"
     expect(readMcpRuntimeConfig()!.oauth.scopes).toContain("mcp:expense:record")
-    process.env.MCP_EXPENSE_RECORD_ENABLED = "1"
-    expect(() => readMcpRuntimeConfig()).toThrow("MCP_EXPENSE_RECORD_ENABLED")
     process.env.MCP_EXPENSE_ENABLED = "1"
     expect(() => readMcpRuntimeConfig()).toThrow("MCP_EXPENSE_ENABLED")
     process.env.MCP_EXPENSE_ENABLED = "false"
-    process.env.MCP_EXPENSE_RECORD_ENABLED = "true"
-    expect(() => readMcpRuntimeConfig()).toThrow("MCP_EXPENSE_RECORD_ENABLED")
-    process.env.MCP_EXPENSE_RECORD_ENABLED = "false"
+    expect(readMcpRuntimeConfig()!.oauth.scopes).toEqual([
+      ...MCP_READ_OAUTH_SCOPES,
+    ])
+    expect(readMcpRuntimeConfig()!.expenseConfirmationPage).toBeUndefined()
     process.env.MCP_BROWSER_ORIGINS = "https://browser.example.test/"
     expect(() => readMcpRuntimeConfig()).toThrow("MCP_BROWSER_ORIGINS")
     delete process.env.MCP_BROWSER_ORIGINS

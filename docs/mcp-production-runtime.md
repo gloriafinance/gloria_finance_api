@@ -3,8 +3,8 @@
 The MCP runtime is mounted in the API only when `MCP_ENABLED=true`.
 The default is disabled: no MCP OAuth provider, database initialization or
 boundary is opened on behalf of MCP. Normal ERP bootstrap is unchanged.
-`MCP_INCOME_ENABLED` is independently disabled by default. Both flags accept
-only the literal strings `true` and `false`.
+Income, expense and purchase capabilities are independently disabled by default.
+The MCP flags accept only the literal strings `true` and `false`.
 
 ## Required production configuration
 
@@ -21,6 +21,10 @@ never commit them, put secrets in command-line arguments or log them:
 - `MCP_BROWSER_ORIGINS` (optional exact HTTPS origins, comma-separated; empty
   initially).
 - `MCP_INCOME_ENABLED=false` initially.
+- `MCP_EXPENSE_ENABLED=false` by default. When enabled, the runtime advertises
+  `mcp:expense:prepare` and `mcp:expense:record` independently; existing grants
+  do not gain the recording scope without explicit consent. See
+  [delegated expense recording](mcp-expense-delegated-record.md).
 - `MONGO_URI` (existing ERP database, explicitly named). MCP requires a writable
   replica set with `readPreference=primary&readConcernLevel=majority&w=majority&journal=true&wtimeoutMS=5000&timeoutMS=10000`.
   Validate the current production connection and approved credentials before
@@ -55,7 +59,8 @@ disconnect a grant if its prior consent must be revoked permanently.
 Do this from the installed API checkout using a legitimate operator account,
 with the same restricted service configuration as the target runtime and MCP
 still disabled. Any private preregistration or preflight process must use the
-same `MCP_INCOME_ENABLED` value as the currently running production runtime,
+same capability flags as the currently running production runtime,
+including `MCP_INCOME_ENABLED`, `MCP_EXPENSE_ENABLED` and `MCP_PURCHASE_ENABLED`,
 because startup persists the resource policy. This command opens the existing
 security composition and
 creates a client through its operator-authorized preregistration operation. It
