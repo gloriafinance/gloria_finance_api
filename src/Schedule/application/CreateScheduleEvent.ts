@@ -19,7 +19,7 @@ export class CreateScheduleEvent {
   ) {}
 
   async execute(request: CreateScheduleEventRequest): Promise<ScheduleEvent> {
-    this.logger.info("Creating schedule event", request)
+    this.logger.info("Creating schedule event")
 
     const church = await this.churchRepository.one({
       churchId: request.churchId,
