@@ -15,6 +15,7 @@ const initialFields = new Set([
   "code_challenge_method",
   "prompt",
   "ui_locales",
+  "login_hint",
 ])
 
 export function oauthError(
@@ -87,6 +88,9 @@ export function initialAuthorization(
   }
   const locales = params.getAll("ui_locales")
   if (locales.length > 1 || (locales.length === 1 && !locales[0]))
+    throw oauthError("invalid_request")
+  const loginHints = params.getAll("login_hint")
+  if (loginHints.length > 1 || (loginHints.length === 1 && !loginHints[0]))
     throw oauthError("invalid_request")
   return authorizationRequest(params, resource)
 }
