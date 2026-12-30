@@ -485,6 +485,9 @@ export class McpOAuthProvider {
       url.searchParams,
       this.#config.resource
     )
+    // A login hint is optional presentation data, never an authenticated
+    // identity. Do not forward it or retain it in the signed interaction URL.
+    url.searchParams.delete("login_hint")
     await this.hostRequest(parameters)
     const id = await this.#lifecycle.start(parameters)
     url.searchParams.set(ATTEMPT_PARAMETER, id)

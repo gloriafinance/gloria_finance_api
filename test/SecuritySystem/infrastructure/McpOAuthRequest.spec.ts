@@ -49,6 +49,33 @@ describe("MCP OAuth authorization request compatibility", () => {
     })
   })
 
+  it("accepts Muse login_hint with prompt=login without binding an identity", () => {
+    const expected = initialAuthorization(openAiParameters(), resource)
+    const params = openAiParameters({
+      prompt: "login",
+      login_hint: "other-synthetic-user@example.test",
+    })
+    expect(initialAuthorization(params, resource)).toEqual(expected)
+  })
+
+  it("rejects empty or duplicate login_hint values", () => {
+    for (const hints of [[""], ["one@example.test", "two@example.test"]]) {
+      const params = openAiParameters({ prompt: "login" })
+      for (const hint of hints) params.append("login_hint", hint)
+      let failure: unknown
+      try {
+        initialAuthorization(params, resource)
+      } catch (error) {
+        failure = error
+      }
+      expect(failure).toBeInstanceOf(APIError)
+      expect(failure).toMatchObject({
+        statusCode: 400,
+        body: { error: "invalid_request" },
+      })
+    }
+  })
+
   it("still rejects an authorization request without the configured resource", () => {
     const params = openAiParameters()
     params.delete("resource")

@@ -555,7 +555,8 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
     })
   }
   async function begin(
-    requestedScopes: readonly string[] = ["context:read", "offline_access"]
+    requestedScopes: readonly string[] = ["context:read", "offline_access"],
+    hints?: { prompt: "login"; login_hint: string }
   ) {
     const codeVerifier = randomBytes(32).toString("base64url"),
       state = randomUUID()
@@ -571,11 +572,16 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
         .digest("base64url"),
       code_challenge_method: "S256",
       state,
+      ...hints,
     }).toString()
     const login = await redirect(
       await edgeFetch(start, { headers: { accept: "text/html" } })
     )
     expect(login.href.startsWith(config.oauth.loginPage + "?")).toBe(true)
+    if (hints) {
+      expect(login.searchParams.has("login_hint")).toBe(false)
+      expect(login.searchParams.get("prompt")).toBe("login consent")
+    }
     return { login, codeVerifier, state }
   }
   async function logged(
@@ -612,10 +618,12 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
   }
   async function issue(
     requestedScopes?: readonly string[],
-    loginEmail = email
+    loginEmail = email,
+    hints?: { prompt: "login"; login_hint: string }
   ) {
-    const start = await begin(requestedScopes),
+    const start = await begin(requestedScopes, hints),
       flow = await logged(start, loginEmail)
+    if (hints) expect(new URLSearchParams(flow.query).has("login_hint")).toBe(false)
     const target = await redirect(
       await json(
         new URL(config.oauth.issuer).pathname + "/oauth2/consent",
@@ -6066,7 +6074,12 @@ suite("secure MCP HTTP boundary with real Bun adapter and Mongo OAuth", () => {
       expect(as?.scopes_supported?.slice().sort()).toEqual(capabilities)
       expect(prm.scopes_supported?.slice().sort()).toEqual(capabilities)
 
-      const tokensA = await issue(MCP_READ_OAUTH_SCOPES)
+      // Muse sends prompt=login and an email hint. The signed interaction
+      // must omit that hint; authenticate tenant A even though it names B.
+      const tokensA = await issue(MCP_READ_OAUTH_SCOPES, email, {
+        prompt: "login",
+        login_hint: financeOtherEmail,
+      })
       const tokensB = await issue(MCP_READ_OAUTH_SCOPES, financeOtherEmail)
       const a = await connectForToken(tokensA.access_token, version)
       const b = await connectForToken(tokensB.access_token, version)
