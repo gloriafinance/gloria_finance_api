@@ -1,5 +1,16 @@
 # Engineering Guidelines
 
+## Design and engineering skills for agents
+
+Before implementing or reviewing code, verify local skills with `bash scripts/install-agent-skills.sh --check`. In a new checkout, if missing, run `bash scripts/install-agent-skills.sh` to install the pinned official skills for Codex and Claude Code. If the environment blocks installation, report it and use available skills; do not claim they ran.
+
+- **Ponytail** (`.agents/skills/ponytail/SKILL.md`): mandatory for coding and review. Reuse existing patterns, avoid unnecessary abstractions/dependencies, and make the smallest complete change with risk-proportionate tests.
+- **Frontend Design** (`.agents/skills/frontend-design/SKILL.md`) and **Hallmark** (`.agents/skills/hallmark/SKILL.md`): mandatory for design, UX/UI, components and visual reviews. Use Hallmark for new UI or requested audit/redesign; use only relevant criteria for small existing UI maintenance. Do not redesign existing UI without an explicit request. Verify actual mobile/desktop or relevant native sizes.
+- Repository rules, architecture, approved brand/tokens and flows prevail. Never omit security, accessibility, validation, tests or requested requirements to reduce code. Do not run optional hooks, external image generation or external asset downloads without specific authorization; do not add paid APIs/services, private-data transmission or production dependencies to use these skills.
+
+These are development tools; generated local files are ignored in Git. They do not run during build or deployment.
+
+
 This repository implements a **pure Domain-Driven Design (DDD)** service-oriented architecture for the Church Financial API using **TypeScript with Bun Platform Kit** (no NestJS or other heavy frameworks). The application uses **Bun Platform Kit** for HTTP routing and **MongoDB** with the custom `@abejarano/ts-mongodb-criteria` library for data persistence.
 
 Follow the conventions below when extending or modifying the codebase.
