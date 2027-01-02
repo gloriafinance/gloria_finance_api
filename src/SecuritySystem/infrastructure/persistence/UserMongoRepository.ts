@@ -3,6 +3,7 @@ import {
   type LinkTelegramAccountInput,
   type LinkTelegramAccountPersistenceResult,
   type RecordSuccessfulPasswordLoginInput,
+  type RecordSuccessfulSocialLoginInput,
   User,
 } from "../../domain"
 import { Collection, MongoServerError, ObjectId } from "mongodb"
@@ -107,6 +108,32 @@ export class UserMongoRepository
         email: input.email,
         isActive: true,
         password: input.passwordHash,
+      },
+      { $set: { lastLogin: input.lastLogin } },
+      {
+        returnDocument: "after",
+        upsert: false,
+        writeConcern: { w: "majority", journal: true, wtimeoutMS: 5000 },
+      }
+    )
+    if (!document) return null
+    const user = User.fromPrimitives(document)
+    user.assignId(document._id.toString())
+    return user
+  }
+
+  // The verified provider proves the email, not the local password.
+  async recordSuccessfulSocialLogin(
+    input: RecordSuccessfulSocialLoginInput
+  ): Promise<User | null> {
+    if (!ObjectId.isValid(input.recordId)) return null
+    const collection = await this.collection()
+    const document = await collection.findOneAndUpdate(
+      {
+        _id: new ObjectId(input.recordId),
+        userId: input.userId,
+        email: input.email,
+        isActive: true,
       },
       { $set: { lastLogin: input.lastLogin } },
       {

@@ -40,6 +40,10 @@ class InMemoryUserRepository implements IUserRepository {
     return null
   }
 
+  async recordSuccessfulSocialLogin(): Promise<User | null> {
+    return null
+  }
+
   async linkTelegramAccount(): Promise<
     "LINKED" | "USER_NOT_FOUND_OR_ALREADY_CONNECTED" | "TELEGRAM_ALREADY_LINKED"
   > {
