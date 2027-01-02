@@ -100,6 +100,10 @@ class InMemoryTelegramUserRepository implements IUserRepository {
     return null
   }
 
+  async recordSuccessfulSocialLogin(): Promise<User | null> {
+    return null
+  }
+
   async linkTelegramAccount(
     input: LinkTelegramAccountInput
   ): Promise<LinkTelegramAccountPersistenceResult> {

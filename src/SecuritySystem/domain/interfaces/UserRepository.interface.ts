@@ -11,6 +11,13 @@ export type LinkTelegramAccountInput = {
 export type LinkTelegramAccountPersistenceResult =
   "LINKED" | "USER_NOT_FOUND_OR_ALREADY_CONNECTED" | "TELEGRAM_ALREADY_LINKED"
 
+export type RecordSuccessfulSocialLoginInput = {
+  recordId: string
+  userId: string
+  email: string
+  lastLogin: Date
+}
+
 export type RecordSuccessfulPasswordLoginInput = {
   recordId: string
   userId: string
@@ -37,6 +44,10 @@ export interface IUserRepository extends IRepository<User> {
 
   recordSuccessfulPasswordLogin(
     input: RecordSuccessfulPasswordLoginInput
+  ): Promise<User | null>
+
+  recordSuccessfulSocialLogin(
+    input: RecordSuccessfulSocialLoginInput
   ): Promise<User | null>
 
   linkTelegramAccount(

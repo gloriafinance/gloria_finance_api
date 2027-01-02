@@ -7,6 +7,7 @@ import {
   UserNotFound,
 } from "../domain"
 import { Logger } from "@/Shared/adapter"
+import { DateBR } from "@/Shared/helpers"
 
 export class MakeSocialLogin {
   private logger = Logger("MakeSocialLogin")
@@ -16,7 +17,7 @@ export class MakeSocialLogin {
     private readonly socialTokenAdapter: ISocialTokenAdapter
   ) {}
 
-  async execute(idToken: string) {
+  async execute(idToken: string): Promise<User> {
     let payload
     try {
       payload = await this.socialTokenAdapter.verifyIdToken(idToken)
@@ -31,7 +32,7 @@ export class MakeSocialLogin {
       throw new InvalidSocialToken()
     }
 
-    const user: User | undefined = await this.userRepository.findByEmail(email)
+    const user = await this.userRepository.one({ email })
 
     if (!user) {
       this.logger.error(`User with email ${email} not found`)
@@ -43,10 +44,17 @@ export class MakeSocialLogin {
       throw new UserDisabled(email)
     }
 
-    user.updateLastLogin()
+    const recordId = user.getId()
+    if (!recordId) throw new InvalidSocialToken()
 
-    await this.userRepository.upsert(user)
-
-    return user
+    const authenticated =
+      await this.userRepository.recordSuccessfulSocialLogin({
+        recordId,
+        userId: user.getUserId(),
+        email,
+        lastLogin: DateBR(),
+      })
+    if (!authenticated) throw new InvalidSocialToken()
+    return authenticated
   }
 }
